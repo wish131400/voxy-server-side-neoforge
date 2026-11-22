@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 import dev.xantha.vss.client.prediction.feature.FeatureStampLevel;
+import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile;
 import dev.xantha.vss.testutil.TerrainPredictionFixtures;
 import dev.xantha.vss.testutil.VoxyMixinHarness;
 import java.lang.reflect.InvocationTargetException;
@@ -18,6 +19,7 @@ import net.minecraft.server.level.WorldGenRegion;
 import net.minecraft.util.valueproviders.ConstantInt;
 import net.minecraft.world.level.LevelReader;
 import net.minecraft.world.level.ServerLevelAccessor;
+import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.levelgen.structure.templatesystem.CappedProcessor;
 import net.minecraft.world.level.levelgen.structure.templatesystem.StructurePlaceSettings;
@@ -120,6 +122,28 @@ class CappedProcessorPredictionSeedTest {
         assertEquals(5, real.size());
         assertEquals(real, gilded(processor(woven), prediction(SEED)));
         assertNotEquals(real, gilded(processor(woven), prediction(OTHER_SEED)), "the prediction level's own seed is used");
+    }
+
+    @Test
+    void predictionDecorationLevelUsesItsOwnSeed() throws Throwable {
+        var terrain = mock(ClientTerrainSampler.class);
+        var profile = mock(DimensionProfile.class);
+        when(profile.seed()).thenReturn(OTHER_SEED);
+        when(terrain.profile()).thenReturn(profile);
+        var level = new PredictionDecorationLevel(terrain, terrain, TerrainPredictionFixtures.access(), 0, 0);
+        var vanilla = gilded(processor(CappedProcessor.class), region(OTHER_SEED));
+        assertEquals(vanilla, gilded(processor(woven), level));
+    }
+
+    @Test
+    void thirdPartyWorldGenWrapperKeepsTheVanillaServerSeed() throws Throwable {
+        var wrapper = mock(WorldGenLevel.class);
+        var realServer = server(SEED);
+        when(wrapper.getLevel()).thenReturn(realServer);
+        when(wrapper.getSeed()).thenReturn(OTHER_SEED);
+        var vanilla = gilded(processor(CappedProcessor.class), wrapper);
+        assertEquals(vanilla, gilded(processor(woven), wrapper),
+                "A non-VSS WorldGenLevel wrapper must keep vanilla's server-seed behavior");
     }
 
     @Test
