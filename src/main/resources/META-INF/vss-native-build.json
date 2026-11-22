@@ -1,21 +1,14 @@
 {
   "schema": 1,
-  "commit": "4656eb13a5cd005762fe8e6a0de2548ddb76b9be",
+  "commit": "1c6637cc919e0a566c941746e7ebaccbae662792",
   "workingTreeModified": true,
   "buildKind": "local-cross",
-  "sourceSha256": "da5722f215527dec005569c5daa7fb0c49419e8af4d95349d2e74ffa574c2248",
+  "sourceSha256": "ee92e7864bf77a4cf885b488ecd4e34926d32375f94810d864d8f6b13e75c9f3",
   "libraries": {
-    "windows-x86_64/vss_native_core.dll": "e2df11018731f31a9ee630082837573759da71dc9965145a863e2c2cafe98561",
-    "linux-x86_64/libvss_native_core.so": "3ce87cc59ceac46299bf931827902702c96a497b040d143bd3a03c6e05db8ed1",
-    "linux-aarch64/libvss_native_core.so": "5c998d094ea7469926190c9039b94132706ba9246eb64f9a91000a06b5404e79",
-    "macos-x86_64/libvss_native_core.dylib": "175839baf95f8b90619ccfb185c7b7a28cf9721141ab591e63b808c79651a690",
-    "macos-aarch64/libvss_native_core.dylib": "34959d96e3d4e8c558e9a7b9781e1aae79479365693372aaa5a997f6e0a7e341"
-  },
-  "validation": {
-    "buildId": "chunk-refinement-20261115-r3",
-    "executedPlatform": "windows-x86_64",
-    "regressionScope": "Raw chunk JNI layout and occupancy compared with independent columns; bounded surface refinement regressions and actual Terrestria runtime fixture",
-    "otherPlatforms": "Linux x86_64/aarch64 and macOS x86_64/aarch64 cross compiled; architectures, exports, dependencies, deployment and hashes audited. No execution on those platforms.",
-    "gameplay": "No live gameplay validation of this build yet"
+    "windows-x86_64/vss_native_core.dll": "dd2869b910388a8334c407d08acff3aa85ba72ce8b82490b7945019f8ea4a666",
+    "linux-x86_64/libvss_native_core.so": "24a6ca834c48d17866e48763929984fcebcac35c3b2bdc90ef3bc2cdab642f80",
+    "linux-aarch64/libvss_native_core.so": "f4f1a511c8ce5271a66b7112bf4314824ec2507fff16d7160a00deeb4d5ba485",
+    "macos-x86_64/libvss_native_core.dylib": "2bcdf176722dcf561123c0b81ba9630318ef4a163d94ed03deaf455d4e0c14fd",
+    "macos-aarch64/libvss_native_core.dylib": "16da73921f96a36aaebe5088bc0216fd29c81798c6b436ad5df47ecacd9cb910"
   }
 }

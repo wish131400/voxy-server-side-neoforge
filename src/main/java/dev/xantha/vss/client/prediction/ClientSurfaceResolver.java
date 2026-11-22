@@ -68,8 +68,6 @@ final class ClientSurfaceResolver {
         worker.terrain = terrain;
         return worker;
     }
-    /** Twilight Forest's biome source; its written surface was measured against the seeded zoom below. */
-    static final String TWILIGHT_BIOME_SOURCE = "twilightforest:twilight_biomes";
     /** Null keeps the raw quart lookup; bound for profiles whose surface follows the seeded zoom. */
     private volatile BiomeZoom zoom;
 
@@ -91,12 +89,8 @@ final class ClientSurfaceResolver {
         this.previewBiomeCache = new PredictionBiomeCache(generator.getBiomeSource(), randomState.sampler());
     }
 
-    /** True for a generator whose surface was measured against vanilla's seeded biome zoom: Twilight Forest's source. */
     static boolean seededZoomSurface(com.google.gson.JsonObject generatorRoot) {
-        if (generatorRoot == null || !(generatorRoot.get("biome_source") instanceof com.google.gson.JsonObject source)) return false;
-        var type = source.get("type");
-        return type != null && type.isJsonPrimitive() && type.getAsJsonPrimitive().isString()
-                && TWILIGHT_BIOME_SOURCE.equals(type.getAsString());
+        return TwilightSurfaceCompat.seededZoomSurface(generatorRoot);
     }
 
     /**

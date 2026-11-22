@@ -13,12 +13,12 @@ import net.minecraft.world.level.biome.BiomeSource;
 final class BlueprintBiomeCompat {
     private BlueprintBiomeCompat() { }
 
-    static BiomeSource decode(JsonObject section, long seed, ClientWorldgenRegistries registries) {
+    static BiomeSource decode(JsonObject section, long seed, ClientWorldgenRegistries registries,
+                              java.util.function.BiFunction<JsonObject, BiomeSource, BiomeSource> wrappedRouting) {
         BiomeSource original = BiomeSource.CODEC.parse(registries.ops(), section.get("original_biome_source"))
                 .getOrThrow();
         if (section.has("original_terrablender")) {
-            original = TerraBlenderBackend.buildRoutingSource(section.getAsJsonObject("original_terrablender"),
-                    original, seed, registries);
+            original = wrappedRouting.apply(section.getAsJsonObject("original_terrablender"), original);
             if (original == null) throw new IllegalArgumentException("Missing wrapped TerraBlender routing");
         }
         try {

@@ -63,6 +63,25 @@ enum Condition {
         threshold: f64,
     },
 }
+impl Rule {
+    fn uses_steep(&self) -> bool {
+        match self {
+            Self::Sequence(rules) | Self::Weighted { rules, .. } => rules.iter().any(Self::uses_steep),
+            Self::Condition(condition, rule) => condition.uses_steep() || rule.uses_steep(),
+            Self::Namespaced { base, sources } => base.uses_steep() || sources.iter().any(|(_, rule)| rule.uses_steep()),
+            _ => false,
+        }
+    }
+}
+impl Condition {
+    fn uses_steep(&self) -> bool {
+        match self {
+            Self::Steep => true,
+            Self::Not(condition) => condition.uses_steep(),
+            _ => false,
+        }
+    }
+}
 struct Context<'a> {
     p: Pos,
     biome: &'a str,
@@ -77,6 +96,7 @@ struct Context<'a> {
 }
 pub struct Surface {
     rule: Rule,
+    pub(crate) uses_steep: bool,
     // Rules and their palette IDs are immutable for this world. Analyse their
     // reachable writes once rather than walking the tree for every neighbour.
     summaries: std::collections::HashMap<String, [bool; 6]>,
@@ -172,6 +192,7 @@ impl Surface {
             i += r.next_bounded(16) as usize + 4;
         }
         let mut surface = Self {
+            uses_steep: rule.uses_steep(),
             rule,
             summaries: std::collections::HashMap::new(),
             global_summary: [false; 6],

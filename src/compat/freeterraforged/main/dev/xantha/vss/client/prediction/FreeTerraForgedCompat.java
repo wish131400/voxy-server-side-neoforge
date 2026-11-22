@@ -3,10 +3,7 @@ package dev.xantha.vss.client.prediction;
 import dev.xantha.vss.common.worldgen.FreeTerraForgedVariant;
 import java.lang.reflect.Method;
 import java.util.function.Supplier;
-import net.minecraft.core.MappedRegistry;
-import net.minecraft.core.RegistrationInfo;
 import net.minecraft.core.RegistryAccess;
-import net.minecraft.core.registries.Registries;
 import net.minecraft.world.level.chunk.ChunkAccess;
 import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import net.minecraft.world.level.levelgen.RandomState;
@@ -64,7 +61,7 @@ final class FreeTerraForgedCompat {
             // registered overworld value by identity.
             boolean neoTerra = variant == FreeTerraForgedVariant.LEGACY && !api.legacyRtf;
             if (neoTerra && !rtfOverworldSettings) return factory.get();
-            RegistryAccess initializerRegistries = neoTerra ? withOverworldSettings(registries, settings) : registries;
+            RegistryAccess initializerRegistries = neoTerra ? NeoTerraForgedRegistries.withOverworldSettings(registries, settings) : registries;
             return scoped(api.overworld, overworld, () -> {
                 RandomState state = factory.get();
                 api.initialize(state, initializerRegistries);
@@ -73,17 +70,6 @@ final class FreeTerraForgedCompat {
         } catch (ReflectiveOperationException failure) {
             throw new IllegalStateException("FreeTerraForged prediction API unavailable", failure);
         }
-    }
-
-    private static RegistryAccess withOverworldSettings(RegistryAccess registries, NoiseGeneratorSettings settings) {
-        var noiseSettings = new MappedRegistry<NoiseGeneratorSettings>(Registries.NOISE_SETTINGS,
-                com.mojang.serialization.Lifecycle.stable());
-        noiseSettings.register(NoiseGeneratorSettings.OVERWORLD, settings, RegistrationInfo.BUILT_IN);
-        var entries = new java.util.ArrayList<net.minecraft.core.Registry<?>>();
-        registries.registries().filter(entry -> !entry.key().equals(Registries.NOISE_SETTINGS))
-                .forEach(entry -> entries.add(entry.value()));
-        entries.add(noiseSettings.freeze());
-        return new RegistryAccess.ImmutableRegistryAccess(entries);
     }
 
     static <T> T scoped(ThreadLocal<Boolean> context, boolean overworld, Supplier<T> action) {

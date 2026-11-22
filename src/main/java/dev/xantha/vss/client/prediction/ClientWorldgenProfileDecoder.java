@@ -306,7 +306,8 @@ final class ClientWorldgenProfileDecoder {
     private static BiomeSource decodeBiomeSource(DimensionProfile profile,
             JsonObject generatorRoot, ClientWorldgenRegistries registries) {
         BiomeSource biomeSource = generatorRoot.has("vss_blueprint")
-                ? BlueprintBiomeCompat.decode(generatorRoot.getAsJsonObject("vss_blueprint"), profile.seed(), registries)
+                ? BlueprintBiomeCompat.decode(generatorRoot.getAsJsonObject("vss_blueprint"), profile.seed(), registries,
+                        (routing, original) -> TerraBlenderBackend.buildRoutingSource(routing, original, profile.seed(), registries))
                 : BiomeSource.CODEC
                 .parse(registries.ops(), generatorRoot.get("biome_source"))
                 .getOrThrow();

@@ -53,7 +53,7 @@ final class BlueprintBiomeSnapshot {
     }
 
     static JsonObject capture(BiomeSource source, RegistryAccess access, RegistryOps<JsonElement> ops,
-                              String terrablenderRegionType) {
+                              java.util.function.Supplier<JsonObject> wrappedRegions) {
         if (source == null) return null;
         try {
             Class<?> type = Class.forName(MODDED_SOURCE);
@@ -76,9 +76,9 @@ final class BlueprintBiomeSnapshot {
             section.add("original_biome_source", WorldgenCodecSnapshot.encodeBiomeSource(original, access, ops));
             // Blueprint hides the initialized MultiNoise source from the outer
             // generator check. Its codec loses TerraBlender's positional trees.
-            if (terrablenderRegionType != null
+            if (wrappedRegions != null
                     && original instanceof net.minecraft.world.level.biome.MultiNoiseBiomeSource) {
-                JsonObject regions = TerraBlenderRegionSnapshot.capture(terrablenderRegionType, access);
+                JsonObject regions = wrappedRegions.get();
                 if (regions == null) throw new IllegalStateException("Missing wrapped TerraBlender regions");
                 section.add("original_terrablender", regions);
             }

@@ -1,0 +1,15 @@
+allprojects { afterEvaluate {
+    tasks.register('predictionCoreAffinityTest', Test) {
+        dependsOn tasks.named('testClasses')
+        testClassesDirs = sourceSets.test.output.classesDirs
+        classpath = sourceSets.test.runtimeClasspath
+        useJUnitPlatform()
+        include '**/PredictionCoreAffinityTest.class'
+        include '**/PredictionPerformanceProfileTest.class'
+        include '**/VSSPredictionThreadOptionsTest.class'
+        maxParallelForks = 1
+        forkEvery = 1
+        maxHeapSize = '2G'
+        testLogging { events 'failed'; exceptionFormat 'full' }
+    }
+} }

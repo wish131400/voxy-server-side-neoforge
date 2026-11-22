@@ -11,59 +11,10 @@ public final class DensityFunctionSnapshot {
         while (function instanceof DensityFunctions.HolderHolder holder) {
             function = holder.function().value();
         }
-        return legacyTectonic(normalizeUnvisitedChildren(function));
+        return TectonicDensitySnapshot.capture(normalizeUnvisitedChildren(function));
     };
 
     private DensityFunctionSnapshot() { }
-
-    private static DensityFunction legacyTectonic(DensityFunction function) {
-        String name = function.getClass().getName();
-        String prefix = "dev.worldgen.tectonic.worldgen.densityfunction.";
-        try {
-            if (name.equals(prefix + "ConfigConstant")) {
-                return DensityFunctions.constant((double) function.getClass().getMethod("value").invoke(function));
-            }
-            if (name.equals(prefix + "ConfigNoise")) {
-                // 3.0.28 retains ConfigNoise when smootherScaling is enabled;
-                // its mapAll does not call Visitor.apply for that branch.
-                // Read the optional accessor instead of requiring a legacy constructor.
-                var type = function.getClass();
-                var noise = (DensityFunction.NoiseHolder) type.getMethod("noise").invoke(function);
-                var shiftX = (DensityFunction) type.getMethod("shiftX").invoke(function);
-                var shiftZ = (DensityFunction) type.getMethod("shiftZ").invoke(function);
-                double scale = (double) type.getMethod("scale").invoke(function);
-                double multiplier = (double) type.getMethod("multiplier").invoke(function);
-                double offset = (double) type.getMethod("offset").invoke(function);
-                boolean smootherScaling;
-                try {
-                    smootherScaling = (boolean) type.getMethod("smootherScaling").invoke(function);
-                } catch (NoSuchMethodException legacyRelease) {
-                    smootherScaling = false;
-                }
-                shiftX = applied(shiftX);
-                shiftZ = applied(shiftZ);
-                if (smootherScaling) {
-                    // Tectonic: (coordinate + shift) * scale.
-                    // Vanilla shiftedNoise: coordinate * scale + shift.
-                    // Scale the shift too; omitting it changes the generated terrain.
-                    shiftX = DensityFunctions.mul(shiftX, DensityFunctions.constant(scale));
-                    shiftZ = DensityFunctions.mul(shiftZ, DensityFunctions.constant(scale));
-                }
-                var shifted = DensityFunctions.shiftedNoise2d(shiftX, shiftZ, scale, noise.noiseData())
-                        .mapAll(new DensityFunction.Visitor() {
-                            public DensityFunction apply(DensityFunction value) { return value; }
-                            public DensityFunction.NoiseHolder visitNoise(DensityFunction.NoiseHolder value) {
-                                return value.noiseData() == noise.noiseData() && value.noise() == null ? noise : value;
-                            }
-                        });
-                return DensityFunctions.add(DensityFunctions.mul(shifted, DensityFunctions.constant(multiplier)),
-                        DensityFunctions.constant(offset));
-            }
-            return function;
-        } catch (ReflectiveOperationException failure) {
-            throw new IllegalStateException("Cannot capture applied Tectonic density function " + name, failure);
-        }
-    }
 
     private record RecordInputs(java.lang.reflect.Method[] accessors,
                                 java.lang.reflect.Constructor<?> constructor) { }
@@ -100,9 +51,8 @@ public final class DensityFunctionSnapshot {
             boolean changed = false;
             for (int i = 0; i < values.length; i++) {
                 values[i] = inputs.accessors()[i].invoke(function);
-                if (values[i] instanceof DensityFunction child && child.getClass().getName().startsWith(
-                        "dev.worldgen.tectonic.worldgen.densityfunction.")) {
-                    DensityFunction replacement = legacyTectonic(child);
+                if (values[i] instanceof DensityFunction child && TectonicDensitySnapshot.owns(child)) {
+                    DensityFunction replacement = TectonicDensitySnapshot.capture(child);
                     changed |= replacement != child;
                     values[i] = replacement;
                 }

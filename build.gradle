@@ -162,4 +162,8 @@ tasks.named('test', Test).configure {
 apply from: 'tools/prediction/compat-tests.gradle'
 
 // Shared verification entry points; test-only dependencies never enter the mod JAR.
+apply from: 'gradle/worldgen-compat.gradle'
+sourceSets.main.java.srcDirs(worldgenAdapterRoots('main'))
+sourceSets.test.java.srcDirs(worldgenAdapterRoots('test'))
+
 apply from: 'tools/verification/modules.gradle'
