@@ -8,17 +8,22 @@ use std::collections::HashMap;
 struct Cell {
     values: [f32; 8],
     flags: u32,
+    strength: f32,
 }
 impl Cell {
-    fn modify(&self, amount: f32, min: f32, max: f32, inverse: bool) -> f32 {
+    fn strength(values: &[f32; 8]) -> f32 {
         let mut strength = 1.;
-        if self.values[4] != 1. {
-            let alpha = map(self.values[5], 0., 0.15, 0.15);
-            strength = 1. + alpha * (self.values[4] - 1.);
+        if values[4] != 1. {
+            let alpha = map(values[5], 0., 0.15, 0.15);
+            strength = 1. + alpha * (values[4] - 1.);
         }
-        if self.values[6] < 0.1 {
-            strength *= map(self.values[6], 0.002, 0.1, 0.098);
+        if values[6] < 0.1 {
+            strength *= map(values[6], 0.002, 0.1, 0.098);
         }
+        strength
+    }
+
+    fn modify(&self, amount: f32, min: f32, max: f32, inverse: bool) -> f32 {
         let h = self.values[0];
         let factor = if h > max {
             1.
@@ -27,7 +32,7 @@ impl Cell {
         } else {
             (h - min) / (max - min)
         };
-        (if inverse { 1. - factor } else { factor }) * strength * amount
+        (if inverse { 1. - factor } else { factor }) * self.strength * amount
     }
     fn deposit(&mut self, amount: f32, min: f32, max: f32) {
         if self.flags & 1 == 0 {
@@ -172,11 +177,15 @@ pub fn run(input: &[u8], document: &Value) -> Result<Vec<u8>> {
     }
     let mut cells: Vec<Cell> = input
         .chunks_exact(36)
-        .map(|v| Cell {
-            values: std::array::from_fn(|i| {
+        .map(|v| {
+            let values = std::array::from_fn(|i| {
                 f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap())
-            }),
-            flags: u32::from_le_bytes(v[32..36].try_into().unwrap()),
+            });
+            Cell {
+                values,
+                flags: u32::from_le_bytes(v[32..36].try_into().unwrap()),
+                strength: Cell::strength(&values),
+            }
         })
         .collect();
     if cells
