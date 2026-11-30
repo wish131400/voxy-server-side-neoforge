@@ -32,7 +32,6 @@ tasks.register('moduleRegressionTest', Test) {
     include '**/ClientLodSessionAdapterTest.class', '**/ClientConnectionIdentityTest.class'
     include '**/StrictVoxyNodeIndexTest.class', '**/WorldgenProfileCacheTest.class'
     include '**/PredictionPlanningPipelineTest.class', '**/PredictionPlanningValidityTest.class'
-    include '**/CappedProcessorPredictionSeedTest.class'
     include '**/PredictionLoadingReadSetTest.class'
     include '**/PredictionCaptureCancellationTest.class'
     include '**/PredictionCoarsePlanHandoffTest.class', '**/PredictionTeleportLoadingTest.class'
@@ -96,10 +95,23 @@ tasks.register('columnFilterTest', Test) {
     testLogging { events 'failed', 'skipped'; exceptionFormat 'full' }
 }
 
+
+// Mixin keeps a process-wide transformer, so the two fixtures need separate JVMs.
+tasks.register('predictionStructureCompatTest', Test) {
+    group = 'verification'
+    description = 'Tests the woven CappedProcessor and optional RoadWeaver structure hooks.'
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    include '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class'
+    forkEvery = 1
+}
+
+
 tasks.register('verifyModules') {
     group = 'verification'
     description = 'Required module dependency checks and CPU handoff regressions.'
-    dependsOn tasks.named('architectureTest'), tasks.named('moduleRegressionTest'), tasks.named('columnFilterTest')
+    dependsOn tasks.named('architectureTest'), tasks.named('moduleRegressionTest'), tasks.named('columnFilterTest'), tasks.named('predictionStructureCompatTest')
 }
-tasks.named('test', Test).configure { exclude '**/architecture/*Test.class' }
+tasks.named('test', Test).configure { exclude '**/architecture/*Test.class', '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class' }
 tasks.named('check').configure { dependsOn tasks.named('verifyModules') }
