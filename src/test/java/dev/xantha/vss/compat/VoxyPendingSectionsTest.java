@@ -6,6 +6,24 @@ import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 
 class VoxyPendingSectionsTest {
+    @Test void localRootCoveragePrecedesFineUpdatesAfterExplicitMeshDemand() {
+        var queue = new VoxyPendingSections();
+        queue.view(128, 128, 1, 0);
+        long fine = VoxyPredictionBridge.position(0, 0, 0, 0);
+        long requested = VoxyPredictionBridge.position(0, 1, 0, 0);
+        long localRoot = VoxyPredictionBridge.position(4, 0, 0, 0);
+        long distantRoot = VoxyPredictionBridge.position(4, 2, 0, 0);
+        queue.add(fine);
+        queue.add(distantRoot);
+        queue.add(localRoot);
+        queue.add(requested);
+        queue.promote(requested);
+        assertEquals(requested, queue.poll());
+        assertEquals(localRoot, queue.poll());
+        assertEquals(fine, queue.poll());
+        assertEquals(distantRoot, queue.poll());
+    }
+
     @Test void teleportReprioritizesPromotedOldMeshesBeforeSelectingAnUrgentUpdate() {
         var queue=new VoxyPendingSections();
         for(int i=0;i<4096;i++) {

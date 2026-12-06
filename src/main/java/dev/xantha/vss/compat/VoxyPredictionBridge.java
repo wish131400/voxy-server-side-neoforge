@@ -61,6 +61,8 @@ public final class VoxyPredictionBridge {
         default boolean compareNotificationFaces() { return false; }
         /** False proves the section and its lighting halo have no prediction coverage. */
         default boolean mayHavePrediction(long position, Mapper mapper) { return true; }
+        /** An empty source will invalidate affected sections when its first tile is published. */
+        default boolean hasPublishedSections() { return true; }
         /** Cache-only immutable input evidence, or null to use final composition.
          * Covers center and six neighbor planes, including light and biome.
          * Must not construct missing voxels or wait for an in-flight build. */
@@ -100,6 +102,16 @@ public final class VoxyPredictionBridge {
         }
     }
     private static final ThreadLocal<Object> NOTIFICATION_SECTION=new ThreadLocal<>();
+    private static final ThreadLocal<Boolean> NATIVE_EVENT = new ThreadLocal<>();
+    private static final LongAdder predictionMeshTasks = new LongAdder(), nativeEventMeshTasks = new LongAdder(),
+            otherMeshTasks = new LongAdder(), emptyAfterDelivery = new LongAdder(), emptyAfterComposition = new LongAdder();
+
+    /** Called by the existing mesh hook only when Voxy inserts a new queue entry. */
+    public static void meshTaskQueued() {
+        if (NOTIFICATION_SECTION.get() != null) predictionMeshTasks.increment();
+        else if (NATIVE_EVENT.get() != null) nativeEventMeshTasks.increment();
+        else otherMeshTasks.increment();
+    }
     private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
     private static final Map<Object, BuildStamp> BUILDS = Collections.synchronizedMap(new WeakHashMap<>());
     private static final Map<Object, BuildStamp> SNAPSHOTS = Collections.synchronizedMap(new WeakHashMap<>());
@@ -463,8 +475,15 @@ public final class VoxyPredictionBridge {
                         snapshot = compose(ctx.engine, pos, ctx.acquireReal.invoke(ctx.engine, pos));
                 }
             }
-            invoke(router.getClass().getMethod("forwardEvent", borrowed.getClass(), int.class), router,
-                    snapshot == null ? borrowed : snapshot, flags);
+            Boolean previousEvent = NATIVE_EVENT.get();
+            NATIVE_EVENT.set(Boolean.TRUE);
+            try {
+                invoke(router.getClass().getMethod("forwardEvent", borrowed.getClass(), int.class), router,
+                        snapshot == null ? borrowed : snapshot, flags);
+            } finally {
+                if (previousEvent == null) NATIVE_EVENT.remove();
+                else NATIVE_EVENT.set(previousEvent);
+            }
         } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
         finally { if (snapshot != null) try { ctx.release.invoke(snapshot); } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); } }
     }
@@ -569,7 +588,10 @@ public final class VoxyPredictionBridge {
             ctx.source = source;
             ctx.delivered.clear();
             if (previous != null) previous.releaseMapper(ctx);
-            changed(source, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE);
+            // Publish the source before checking its contents so a concurrent first
+            // publication either sees the attachment or is included in this refresh.
+            if (previous != null || source.hasPublishedSections())
+                changed(source, Integer.MIN_VALUE, Integer.MIN_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE);
             VSSLogger.info("VSS prediction now uses Voxy voxel meshing and rendering: " + dimension.location());
         }
         return true;
@@ -878,6 +900,10 @@ public final class VoxyPredictionBridge {
                 Map.entry("unwatchedNotifications",unwatchedNotifications.sum()),
                 Map.entry("updateBatches", updateBatches.sum()), Map.entry("updateNanos", updateNanos.sum()),
                 Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
+                Map.entry("meshTasksQueued", Map.of("predictionNotification", predictionMeshTasks.sum(),
+                        "nativeSectionEvent", nativeEventMeshTasks.sum(), "other", otherMeshTasks.sum())),
+                Map.entry("emptyAfterDelivery", emptyAfterDelivery.sum()),
+                Map.entry("emptyAfterComposition", emptyAfterComposition.sum()),
                 Map.entry("nativeMeshBacklog", ctx == null ? -1 : ctx.nativeMeshBacklog),
                 Map.entry("traversalCapacity", ctx == null || ctx.capacity == null ? Map.of() : ctx.capacity.snapshot()));
     }
@@ -1189,7 +1215,10 @@ public final class VoxyPredictionBridge {
                                     if (closed) break;
                                     if (version != version(pos) || owner != (enabled() ? source : null)) { dirty.add(pos); continue; }
                                     notifySection(empty, 3); VoxyRenderAccess.withdraw(nodes, pos);
-                                    notified.increment(); emptyWithdrawals.increment(); predictionOnly.remove(pos); delivered.remove(pos);
+                                    notified.increment(); emptyWithdrawals.increment();
+                                    if (delivered.remove(pos) != null) emptyAfterDelivery.increment();
+                                    else if (predictionOnly.contains(pos)) emptyAfterComposition.increment();
+                                    predictionOnly.remove(pos);
                                 } } finally { if (real == null) release.invoke(empty); }
                             } finally { if (real != null) release.invoke(real); notifying = null; }
                             continue;

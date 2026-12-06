@@ -1151,6 +1151,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         return result;
     }
 
+    @Override public synchronized boolean hasPublishedSections() { return !tiles.isEmpty(); }
+
     @Override public synchronized boolean mayHavePrediction(long pos, VoxyPredictionBridge.Mapper mapper) {
         if (closed) return false;
         int span = 32 << VoxyPredictionBridge.level(pos);

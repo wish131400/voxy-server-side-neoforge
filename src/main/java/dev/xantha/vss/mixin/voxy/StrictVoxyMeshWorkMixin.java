@@ -3,6 +3,7 @@ package dev.xantha.vss.mixin.voxy;
 import dev.xantha.vss.compat.RoxyRenderPatchBridge;
 import dev.xantha.vss.compat.StrictLodVisibility;
 import dev.xantha.vss.compat.StrictVoxyPipeline;
+import dev.xantha.vss.compat.VoxyPredictionBridge;
 import java.util.concurrent.PriorityBlockingQueue;
 import java.util.function.Consumer;
 import org.spongepowered.asm.mixin.Mixin;
@@ -25,7 +26,9 @@ public abstract class StrictVoxyMeshWorkMixin implements StrictVoxyPipeline.Sour
             target = "Ljava/util/concurrent/PriorityBlockingQueue;add(Ljava/lang/Object;)Z"), require = 1)
     private boolean vss$queued(PriorityBlockingQueue<Object> queue, Object task) {
         vss$pipeline.queued(StrictLodVisibility.meshPosition(task));
-        return queue.add(task);
+        boolean added = queue.add(task);
+        if (added) VoxyPredictionBridge.meshTaskQueued();
+        return added;
     }
 
     @Redirect(method = "processJob", at = @At(value = "INVOKE",

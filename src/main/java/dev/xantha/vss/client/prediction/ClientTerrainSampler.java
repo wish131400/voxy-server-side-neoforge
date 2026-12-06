@@ -555,6 +555,8 @@ public class ClientTerrainSampler implements AutoCloseable {
         return biomeCache == null ? "unavailable" : biomeCache.diagnostics();
     }
 
+    java.util.Map<String, ?> samplingPerformance() { return java.util.Map.of(); }
+
     String densityCompilerDiagnostics() {
         return densityCompilation == null ? "state=unavailable" : densityCompilation.diagnostics();
     }

@@ -10,6 +10,22 @@ final class FreeTerraForgedCells implements AutoCloseable {
     private final Object context, cache;
     private final MethodHandle provide, lookup;
     private final boolean tiled;
+    private final java.util.concurrent.atomic.LongAdder storageReads = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder storageNanos = new java.util.concurrent.atomic.LongAdder();
+
+    java.util.Map<String, Long> performanceSnapshot() {
+        return java.util.Map.of("requests", storageReads.sum(), "nanos", storageNanos.sum());
+    }
+
+    private Object readStorage(int x, int z) throws Throwable {
+        if (!PredictionPerformanceMonitor.active()) return (Object) provide.invokeExact(x >> 4, z >> 4);
+        long started = System.nanoTime();
+        try { return (Object) provide.invokeExact(x >> 4, z >> 4); }
+        finally {
+            storageReads.increment();
+            storageNanos.add(System.nanoTime() - started);
+        }
+    }
     private final FreeTerraForgedRegions regions = new FreeTerraForgedRegions();
 
     FreeTerraForgedCells(Object context) throws ReflectiveOperationException {
@@ -46,7 +62,7 @@ final class FreeTerraForgedCells implements AutoCloseable {
             long key = (long) (x >> 4) << 32 | (z >> 4) & 0xffffffffL;
             Object storage = tiled ? null : FreeTerraForgedRegions.get(context, key);
             if (storage == null) {
-                storage = (Object) provide.invokeExact(x >> 4, z >> 4);
+                storage = readStorage(x, z);
                 if (!tiled) FreeTerraForgedRegions.put(context, key, storage);
             }
             return (Object) lookup.invokeExact(storage, tiled ? x : x & 15, tiled ? z : z & 15);

@@ -53,6 +53,11 @@ final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
             int fromX,int toX,int fromZ,int toZ,java.util.function.BooleanSupplier current) {
         surfaces.refineChunk(baseX,baseZ,step,grid,samples,fromX,toX,fromZ,toZ,current);
     }
+    @Override java.util.Map<String, ?> samplingPerformance() {
+        var statistics = new java.util.LinkedHashMap<String, Object>(source.samplingPerformance());
+        statistics.put("surfaceChunks", surfaces.performanceSnapshot());
+        return statistics;
+    }
     @Override String densityCompilerDiagnostics(){return source.densityCompilerDiagnostics()+",surfaceChunks={"+surfaces.diagnostics()+"},surfaceTerrain={"+terrain.diagnostics()+"}";}
     @Override boolean basicInteriorTerrain(){return source.interiorTerrain();}
     @Override ClientColumnSample sampleBasicInterior(int x,int z){return PredictionSurfaceRefinement.basic(source.sampleInterior(x,z));}

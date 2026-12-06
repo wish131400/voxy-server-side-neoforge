@@ -16,7 +16,8 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
     private final FreeTerraForgedWater water;
     private final FreeTerraForgedSurfaceRules previewRules;
     private final FreeTerraForgedSamples exactSamples = new FreeTerraForgedSamples(32768);
-    private final FreeTerraForgedSamples previewSamples = new FreeTerraForgedSamples(8192);
+    // Neighbouring tiles and their refinement grids revisit these small, surface-only samples.
+    private final FreeTerraForgedSamples previewSamples = new FreeTerraForgedSamples(32768);
     private volatile FreeTerraForgedExterior exterior;
     private volatile boolean closed;
 
@@ -85,6 +86,15 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
         return sample == null || sample.captured() || !sample.reusableFor(false)
                 || sample.floating() || PredictionExteriorColumns.interiorVolume(sample)
                 ? null : sample;
+    }
+
+    private final java.util.concurrent.atomic.LongAdder surfaceRuleNanos = new java.util.concurrent.atomic.LongAdder();
+
+    @Override java.util.Map<String, ?> samplingPerformance() {
+        return java.util.Map.of("ftf", java.util.Map.of(
+                "exact", exactSamples.performanceSnapshot(), "preview", previewSamples.performanceSnapshot(),
+                "filteredStorage", cells == null ? java.util.Map.of() : cells.performanceSnapshot(),
+                "columnSurfaceRuleNanos", surfaceRuleNanos.sum()));
     }
 
     @Override String densityCompilerDiagnostics() {
@@ -177,7 +187,9 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
             } catch (RuntimeException | Error failure) { throw failure; }
             catch (Throwable failure) { throw new IllegalStateException("FreeTerraForged surface water sampling failed", failure); }
         }
-        return super.resolveSurface(sample, x, z, terrain);
+        long started = System.nanoTime();
+        try { return super.resolveSurface(sample, x, z, terrain); }
+        finally { surfaceRuleNanos.add(System.nanoTime() - started); }
     }
 
     @Override public void close() {

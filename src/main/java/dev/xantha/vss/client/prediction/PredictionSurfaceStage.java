@@ -33,6 +33,15 @@ final class PredictionSurfaceStage implements AutoCloseable {
     private final java.util.concurrent.atomic.LongAdder failures=new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder builds=new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder hits=new java.util.concurrent.atomic.LongAdder(),evictions=new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder terrainNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder rulesNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder waitNanos = new java.util.concurrent.atomic.LongAdder();
+
+    java.util.Map<String, Long> performanceSnapshot() {
+        return java.util.Map.of("builds", builds.sum(), "hits", hits.sum(), "evictions", evictions.sum(),
+                "terrainNanos", terrainNanos.sum(), "rulesNanos", rulesNanos.sum(), "waitNanos", waitNanos.sum());
+    }
+
     long builds(){return builds.sum();}
     private record Result(PredictionColumnVolume[] columns,long bytes) { }
 
@@ -55,11 +64,12 @@ final class PredictionSurfaceStage implements AutoCloseable {
             var future=new CompletableFuture<Result>();
             var previous=pending.putIfAbsent(key,future);
             if(previous!=null) {
+                long started = System.nanoTime();
                 try { result=previous.join(); }
                 catch(CompletionException failure) {
                     if(failure.getCause() instanceof RuntimeException runtime)throw runtime;
                     throw failure;
-                }
+                } finally { waitNanos.add(System.nanoTime() - started); }
             } else try {
                 // A producer may have completed between the first lookup and admission.
                 synchronized(completed){result=completed.get(key);}
@@ -116,9 +126,9 @@ final class PredictionSurfaceStage implements AutoCloseable {
         active();builds.increment();
         var chunk=new ProtoChunk(pos,UpgradeData.EMPTY,heights,
                 context.decorationAccess().registryOrThrow(Registries.BIOME),null);
-        terrain.accept(pos,chunk);
+        fillTerrain(pos, chunk);
         chunk.fillBiomesFromNoise((x,y,z,sampler)->context.noiseBiome(x,y,z),context.randomStateContext().sampler());
-        try { apply(chunk); }
+        try { applyTimed(chunk); }
         catch(CancellationException cancelled){throw cancelled;}
         catch(RuntimeException failure) {
             failures.increment();
@@ -127,10 +137,22 @@ final class PredictionSurfaceStage implements AutoCloseable {
             // Discard partially changed geometry before applying the rule-only fallback.
             chunk=new ProtoChunk(pos,UpgradeData.EMPTY,heights,
                     context.decorationAccess().registryOrThrow(Registries.BIOME),null);
-            terrain.accept(pos,chunk);
+            fillTerrain(pos, chunk);
             return extract(chunk,true);
         }
         active();return extract(chunk,false);
+    }
+
+    private void applyTimed(ProtoChunk chunk) {
+        long started = System.nanoTime();
+        try { apply(chunk); }
+        finally { rulesNanos.add(System.nanoTime() - started); }
+    }
+
+    private void fillTerrain(ChunkPos pos, ProtoChunk chunk) {
+        long started = System.nanoTime();
+        try { terrain.accept(pos, chunk); }
+        finally { terrainNanos.add(System.nanoTime() - started); }
     }
     private Result extract(ProtoChunk chunk,boolean fallback) {
         var result=new PredictionColumnVolume[256];long bytes=48+256*8;

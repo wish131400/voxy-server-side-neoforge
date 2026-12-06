@@ -2932,6 +2932,8 @@ public final class PredictionTileManager implements AutoCloseable {
         result.put("generationQueued",executor.getQueue().size()); result.put("cachePending",cachePending.size());
         result.put("cacheWorkerLimit",cacheExecutor.getCorePoolSize());
         result.put("cacheQueued",cacheExecutor.getQueue().size()); result.put("cacheInFlightLimit",CACHE_RESTORE_IN_FLIGHT);
+        var currentSampler = sampler;
+        if (currentSampler != null) result.put("terrainSampling", currentSampler.samplingPerformance());
         result.put("sampleNanos",samplingNanos.sum()); result.put("surfaceNanos",decorationNanos.sum());
         result.put("meshNanos",meshingNanos.sum());
         result.put("diskNanos",diskReadNanos.sum()); result.put("nativeNanos",nativeSampleNanos.sum());

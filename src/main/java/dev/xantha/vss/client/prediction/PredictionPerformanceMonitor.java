@@ -27,7 +27,8 @@ public final class PredictionPerformanceMonitor {
     private static final PredictionPerformanceService service = new PredictionPerformanceService();
     private static Object levelIdentity;
     private static long lastFrame, lastSample, epoch, captureStartedNanos;
-    private static boolean enabled, gameplayBefore, hud, autoStarted;
+    private static volatile boolean enabled;
+    private static boolean gameplayBefore, hud, autoStarted;
     private static String label = "default", previousMode = "";
     private static Map<String, Object> previousLoading = Map.of(), previousStages = Map.of(), previousSystem = Map.of();
     private static Map<String, Object> latest = Map.of();
