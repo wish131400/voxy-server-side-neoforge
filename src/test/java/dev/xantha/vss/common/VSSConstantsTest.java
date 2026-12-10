@@ -10,7 +10,7 @@ class VSSConstantsTest {
     @Test
     void protocolVersionIncludesScopedColumnMetadata() {
         // Current worldgen/template wire format; incompatible peers must not handshake.
-        assertEquals(53, VSSConstants.PROTOCOL_VERSION);
+        assertEquals(62, VSSConstants.PROTOCOL_VERSION);
     }
 
     @Test

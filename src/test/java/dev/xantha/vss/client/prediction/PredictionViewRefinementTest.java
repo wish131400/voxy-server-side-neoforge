@@ -41,8 +41,7 @@ class PredictionViewRefinementTest {
             f.keys("voxyDetailTargets").addAll(List.of(FRONT, REAR));
             f.ready().remove(FRONT); f.ready().remove(REAR);
             f.face(1);
-            assertEquals(16, invoke(f.manager,"terrainCellAxis",
-                    new Class<?>[]{PredictionTileKey.class,PredictionTile.class},FRONT,null));
+            assertEquals(16, f.terrainAxis(FRONT, null));
             f.enqueue(FRONT); f.awaitIdle();
             assertEquals(64,f.ready().get(FRONT).cellAxis(),"visible preview hands back its unfinished native demand");
             f.enqueue(REAR); f.awaitIdle();
@@ -73,10 +72,8 @@ class PredictionViewRefinementTest {
             // Exercise a capture at each refinement stage. The worker may
             // hand off the next clean upgrade before the test regains control.
             f.keys("dirtyTiles").addAll(List.of(FRONT, REAR));
-            assertEquals(residentAxis * 2, invoke(f.manager, "terrainCellAxis",
-                    new Class<?>[]{PredictionTileKey.class, PredictionTile.class}, FRONT, f.ready().get(FRONT)));
-            assertEquals(16, invoke(f.manager, "terrainCellAxis",
-                    new Class<?>[]{PredictionTileKey.class, PredictionTile.class}, REAR, f.ready().get(REAR)));
+            assertEquals(residentAxis * 2, f.terrainAxis(FRONT, f.ready().get(FRONT)));
+            assertEquals(16, f.terrainAxis(REAR, f.ready().get(REAR)));
             f.enqueue(FRONT); f.awaitIdle();
             // This fixture has one CPU slot; admit the rear repair after the
             // foreground completion rather than testing a rejected reservation.
@@ -483,6 +480,12 @@ class PredictionViewRefinementTest {
             var mesh = PredictionVoxelFixtures.flat(key,axis,spacing,64);
             return new PredictionTile(key, heights, heights, points, mesh, new PredictionDepthBound(64, 64),
                     0, axis, axis, spacing);
+        }
+
+        int terrainAxis(PredictionTileKey key, PredictionTile resident) throws Exception {
+            int target = (int) invoke(manager, "targetCellAxis", new Class<?>[]{PredictionTileKey.class}, key);
+            return (int) invoke(manager, "terrainCellAxis",
+                    new Class<?>[]{PredictionTileKey.class, PredictionTile.class, int.class}, key, resident, target);
         }
 
         void plan(PredictionTileKey a, PredictionTileKey b) throws Exception {
