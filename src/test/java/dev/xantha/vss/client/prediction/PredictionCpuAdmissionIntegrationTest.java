@@ -116,7 +116,7 @@ class PredictionCpuAdmissionIntegrationTest {
         var budget = budget(clock);
         var sampler = new Sampler(null);
         try (var manager = manager(sampler, budget)) {
-            var key = root(manager, 2);
+            var key = new PredictionTileKey(PROFILE.levelKey(), 8, 0, 0);
             int axis = manager.layout().cellAxis(key.lod());
             plan(manager, key, axis, axis);
             keys(manager, "surfaceDesired").add(key);
@@ -134,7 +134,7 @@ class PredictionCpuAdmissionIntegrationTest {
             manager.setWorkView(PredictionWorkView.of(0, 80, 0, 1, 0, 0, 70, 1));
             enqueue(manager, key, true);
             awaitIdle(manager);
-            assertTrue(keys(manager, "surfaceReady").contains(key), "important surfaces must publish under CPU saturation");
+            assertTrue(keys(manager, "surfaceReady").contains(key), "important surfaces must publish under CPU saturation: " + manager.surfaceDiagnostics());
             assertEquals(0, sampler.work.get(), "surface completion reuses resident terrain without density or color resampling");
             assertEquals(1, manager.builtTileCount());
             assertTrue(budget.diagnostics().contains("active=0,detail=0"));

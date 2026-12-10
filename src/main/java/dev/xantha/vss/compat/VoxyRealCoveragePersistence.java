@@ -94,28 +94,12 @@ public final class VoxyRealCoveragePersistence {
     /** Only restored proof; fresh runtime coverage remains owned by VoxyRealCoverage. No IO. */
     public static boolean contains(Object engine, int cx, int cy, int cz, int lod) {
         Binding binding = binding(engine);
-        if (binding == null || lod < 0 || lod > 4 || !binding.restoredColumns.contains(column(cx, cz))) return false;
-        Node node = binding.nodes.get(key(lod, cx >> (lod + 1), cy >> (lod + 1), cz >> (lod + 1)));
-        return node != null && node.restored.get(bit(cx, cy, cz, lod));
+        return binding != null && binding.contains(cx, cy, cz, lod);
     }
 
     public static int coverageMask(Object engine, int cx, int firstY, int cz, int count, int lod) {
         Binding binding = binding(engine);
-        if (binding == null || lod < 0 || lod > 4 || count <= 0
-                || !binding.restoredColumns.contains(column(cx, cz))) return 0;
-        int result = 0, limit = Math.min(32, count), width = 1 << (lod + 1);
-        // A mask query often reads 32 cells of the same immutable saved node.
-        // Query each node once, including negative and unaligned vertical ranges.
-        for (int i = 0; i < limit;) {
-            int cy = firstY + i, run = Math.min(limit - i, width - (cy & (width - 1)));
-            Node node = binding.nodes.get(key(lod, cx >> (lod + 1), cy >> (lod + 1), cz >> (lod + 1)));
-            if (node != null) {
-                BitSet restored = node.restored;
-                for (int j = 0; j < run; j++) if (restored.get(bit(cx, cy + j, cz, lod))) result |= 1 << (i + j);
-            }
-            i += run;
-        }
-        return result;
+        return binding == null ? 0 : binding.coverageMask(cx, firstY, cz, count, lod);
     }
 
     public static void reset() {
@@ -126,7 +110,7 @@ public final class VoxyRealCoveragePersistence {
         }
     }
 
-    private static Binding binding(Object engine) {
+    static Binding binding(Object engine) {
         synchronized (STORAGES) {
             Binding binding = ENGINES.get(engine);
             return binding == null || binding.generation != generation ? null : binding;
@@ -334,11 +318,36 @@ public final class VoxyRealCoveragePersistence {
         }
     }
 
-    private static final class Binding {
+    static final class Binding {
         final State state; final long generation;
         final ConcurrentHashMap<Long, Node> nodes = new ConcurrentHashMap<>();
         final Set<Long> restoredColumns = ConcurrentHashMap.newKeySet();
         Binding(State state, long generation) { this.state = state; this.generation = generation; }
+
+        boolean contains(int cx, int cy, int cz, int lod) {
+            if (generation != VoxyRealCoveragePersistence.generation || lod < 0 || lod > 4
+                    || !restoredColumns.contains(column(cx, cz))) return false;
+            Node node = nodes.get(key(lod, cx >> (lod + 1), cy >> (lod + 1), cz >> (lod + 1)));
+            return node != null && node.restored.get(bit(cx, cy, cz, lod));
+        }
+
+        int coverageMask(int cx, int firstY, int cz, int count, int lod) {
+            if (generation != VoxyRealCoveragePersistence.generation || lod < 0 || lod > 4 || count <= 0
+                    || !restoredColumns.contains(column(cx, cz))) return 0;
+            int result = 0, limit = Math.min(32, count), width = 1 << (lod + 1);
+            // A mask query often reads 32 cells of the same immutable saved node.
+            // Query each node once, including negative and unaligned vertical ranges.
+            for (int i = 0; i < limit;) {
+                int cy = firstY + i, run = Math.min(limit - i, width - (cy & (width - 1)));
+                Node node = nodes.get(key(lod, cx >> (lod + 1), cy >> (lod + 1), cz >> (lod + 1)));
+                if (node != null) {
+                    BitSet restored = node.restored;
+                    for (int j = 0; j < run; j++) if (restored.get(bit(cx, cy + j, cz, lod))) result |= 1 << (i + j);
+                }
+                i += run;
+            }
+            return result;
+        }
     }
 
     private static String regionName(long key) {

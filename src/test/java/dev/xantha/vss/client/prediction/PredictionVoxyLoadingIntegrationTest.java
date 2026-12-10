@@ -494,6 +494,8 @@ class PredictionVoxyLoadingIntegrationTest {
 
     @Test @SuppressWarnings("unchecked")
     void productionSurfaceContinuesBeforeFinalTerrainAndWarmReentryRestoresPlants() throws Exception {
+        // Model the tag refresh at world entry, including any prior fixture registry changes.
+        PredictionVegetationTraits.invalidate();
         var calls=new AtomicInteger();
         var key=new PredictionTileKey(PROFILE.levelKey(),-1,-1,0);
         try {

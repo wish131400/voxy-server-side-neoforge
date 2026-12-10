@@ -61,6 +61,37 @@ class PredictionVegetationTest {
                 .getHolder(BuiltInRegistries.BLOCK.getId(block)).orElseThrow()).toList();
     }
 
+    @Test void windsweptSurfaceEditsRunInStrongholdsStep() {
+        var step = GenerationStep.Decoration.STRONGHOLDS;
+        var cliffs = placed(new ConfiguredFeature<>(Feature.SIMPLE_BLOCK,
+                new SimpleBlockConfiguration(BlockStateProvider.simple(Blocks.BASALT))), 1);
+        var unrelated = placed(new ConfiguredFeature<>(Feature.SIMPLE_BLOCK,
+                new SimpleBlockConfiguration(BlockStateProvider.simple(Blocks.GOLD_BLOCK))), 1);
+        var registry = new MappedRegistry<PlacedFeature>(Registries.PLACED_FEATURE, com.mojang.serialization.Lifecycle.stable());
+        Registry.register(registry, ResourceLocation.parse("wythers:terrain/local/volcanic_basalt_cliffs"), cliffs);
+        Registry.register(registry, ResourceLocation.parse("wythers:terrain/local/cave_disk_basalt"), unrelated);
+        var access = new RegistryAccess.ImmutableRegistryAccess(List.of(registry.freeze()));
+        var base = sampler(42, Blocks.GRASS_BLOCK, Map.of(step, List.of(cliffs, unrelated)));
+        var context = new ClientTerrainSampler(42, base.profile()) {
+            @Override public ClientColumnSample sample(int x, int z) { return base.sample(x, z); }
+            @Override public ClientColumnSample sampleForLod(int x, int z, int spacing) { return base.sampleForLod(x, z, spacing); }
+            @Override NoiseBasedChunkGenerator generatorContext() { return base.generatorContext(); }
+            @Override RandomState randomStateContext() { return base.randomStateContext(); }
+            @Override BiomeSource biomeSourceContext() { return base.biomeSourceContext(); }
+            @Override RegistryAccess decorationAccess() { return access; }
+        };
+        var blocks = new PredictionVegetation(context, null, false).chunk(0, 0);
+        assertTrue(blocks.values().stream().anyMatch(state -> state.is(Blocks.BASALT)));
+        assertFalse(blocks.values().stream().anyMatch(state -> state.is(Blocks.GOLD_BLOCK)));
+
+        var oreId = ResourceLocation.parse("wythers:terrain/extended/volcanic_fallout_ore");
+        var ore = placed(new ConfiguredFeature<>(Feature.ORE, new OreConfiguration(
+                new net.minecraft.world.level.levelgen.structure.templatesystem.BlockMatchTest(Blocks.STONE),
+                Blocks.MUD.defaultBlockState(), 64)), 1);
+        assertTrue(PredictionVegetation.surfaceFeature(step.ordinal(), ore, false, false, false, oreId));
+        assertFalse(PredictionVegetation.surfaceFeature(step.ordinal(), unrelated, false, false, false, oreId));
+    }
+
     @Test void deferredTemplateFeatureRollsBackAndDoesNotCacheAnEmptyOrPartialSurface() {
         var ready = new java.util.concurrent.atomic.AtomicBoolean();
         var feature = new Feature<NoneFeatureConfiguration>(NoneFeatureConfiguration.CODEC) {

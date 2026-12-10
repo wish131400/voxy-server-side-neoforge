@@ -17,6 +17,8 @@ public final class StrictLodVisibility {
     private static final StrictVoxyCoverageCache COLUMN_COVERAGE = new StrictVoxyCoverageCache();
     private static final StrictVoxyCoverageRegions REGION_COVERAGE = new StrictVoxyCoverageRegions();
     private static final StrictVoxyNodeIndex NODES = new StrictVoxyNodeIndex(COVERAGE::nodeChanged, COVERAGE::invalidateAll);
+    private static final it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap drawableRoots =
+            new it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap();
     private static volatile Snapshot snapshot = new Snapshot(null, 0, 0, -1, 0, 0);
     private static volatile RenderWindow renderWindow = new RenderWindow(null, 0, 0, 0);
     private static Object levelIdentity, nodeOwner;
@@ -30,6 +32,12 @@ public final class StrictLodVisibility {
     private static volatile StrictVoxyPipeline meshPipeline;
     private static long checkedChange = -1, checkedFrontier = -1;
     private static long frameChecks, unchangedFrames, coverageRetractions;
+
+    static synchronized void seedPublicationCoverage(Object owner, VoxyPendingSections pending) {
+        pending.resetUploads();
+        if (owner == nodeOwner)
+            for (long pos : drawableRoots.values()) pending.rootUploaded(pos, true);
+    }
 
     public static void workChanged() { changes.incrementAndGet(); }
     public static long meshPosition(Object task) {
@@ -163,7 +171,7 @@ public final class StrictLodVisibility {
         VoxyIngestTracker.reset();
     }
     private static void resetGeometry() {
-        FRONTIER.reset(); NODES.clear(); nodeOwner = null; levelIdentity = null;
+        FRONTIER.reset(); NODES.clear(); drawableRoots.clear(); nodeOwner = null; levelIdentity = null;
         dimension = null; uploadedNodes = false; failed = false;
         renderWindow = new RenderWindow(null, 0, 0, 0);
         meshPipeline = null; checkedChange = -1; checkedFrontier = -1;
@@ -202,7 +210,7 @@ public final class StrictLodVisibility {
                 COVERAGE.invalidateAll();
             }
             if (nodeOwner != owner) {
-                FRONTIER.reset(); NODES.clear(); uploadedNodes = false; nodeOwner = owner;
+                FRONTIER.reset(); NODES.clear(); drawableRoots.clear(); uploadedNodes = false; nodeOwner = owner;
                 meshPipeline = null; failed = false;
                 workChanged();
                 FRONTIER.center(mc.player.getBlockX() >> 4, mc.player.getBlockZ() >> 4,
@@ -266,8 +274,23 @@ public final class StrictLodVisibility {
                 if (offset < 0 || offset + 16 > size) throw new IllegalStateException("Voxy node metadata outside buffer");
                 long ptr = address + offset;
                 long key = (long) MemoryUtil.memGetInt(ptr) << 32 | Integer.toUnsignedLong(MemoryUtil.memGetInt(ptr + 4));
-                long removed = NODES.update(e.getIntKey(), key, MemoryUtil.memGetInt(ptr + 8));
+                int geometry = MemoryUtil.memGetInt(ptr + 8);
+                int id = e.getIntKey();
+                long removed = NODES.update(id, key, geometry);
                 if (removed != Long.MIN_VALUE) removedPositions.add(removed);
+                // Exclude Voxy's NULL and EMPTY mesh IDs. Readiness includes
+                // both terminal empty results and drawable geometry.
+                long root = key != -1L && VoxySectionPosition.level(key) == 4
+                        && (geometry & 0xffffff) < 0xfffffe ? key : -1L;
+                long previous = drawableRoots.getOrDefault(id, -1L);
+                if (previous != root) {
+                    if (previous != -1L) VoxyPredictionBridge.rootUploaded(owner, previous, false);
+                    if (root == -1L) drawableRoots.remove(id);
+                    else {
+                        drawableRoots.put(id, root);
+                        VoxyPredictionBridge.rootUploaded(owner, root, true);
+                    }
+                }
             }
             // A GPU batch is atomic for visibility. Replacements and ancestor coverage must
             // be considered after every delta, not while walking an unordered scatter map.
@@ -308,6 +331,7 @@ public final class StrictLodVisibility {
         failed = true;
         uploadedNodes = false;
         NODES.clear();
+        drawableRoots.clear();
         FRONTIER.reset();
         waiting = "unsupported";
         workChanged();

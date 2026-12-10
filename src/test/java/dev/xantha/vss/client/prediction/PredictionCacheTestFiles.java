@@ -29,18 +29,28 @@ final class PredictionCacheTestFiles {
                 .get(30, java.util.concurrent.TimeUnit.SECONDS);
     }
 
-    static PredictionRegionStorage storage(PredictionDiskCache cache) throws Exception {
+    private static Object shared(PredictionDiskCache cache) throws Exception {
         var sharedField = PredictionDiskCache.class.getDeclaredField("shared");
         sharedField.setAccessible(true);
-        Object shared = sharedField.get(cache);
+        return sharedField.get(cache);
+    }
+    static PredictionRegionStorage storage(PredictionDiskCache cache) throws Exception {
+        Object shared = shared(cache);
         var field = shared.getClass().getDeclaredField("regions");
         field.setAccessible(true);
         return (PredictionRegionStorage) field.get(shared);
     }
     static byte[] read(PredictionDiskCache cache, PredictionDiskCache.Key key) throws Exception {
-        return storage(cache).read(key).bytes();
+        return cache.readRecord(key).bytes();
     }
     static void write(PredictionDiskCache cache, PredictionDiskCache.Key key, byte[] bytes) throws Exception {
+        if (key.kind() == 4) {
+            Object shared = shared(cache);
+            var field = shared.getClass().getDeclaredField("voxels");
+            field.setAccessible(true);
+            ((PredictionVoxelStorage) field.get(shared)).write(key, bytes);
+            return;
+        }
         Path temp = Files.createTempFile(cache.root(), "test-record-", ".tmp");
         try { Files.write(temp, bytes); storage(cache).write(key, temp); }
         finally { Files.deleteIfExists(temp); }

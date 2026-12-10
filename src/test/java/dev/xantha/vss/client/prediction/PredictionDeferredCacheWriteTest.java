@@ -215,6 +215,41 @@ class PredictionDeferredCacheWriteTest {
         }
     }
 
+    @Test void failedPartialCheckpointCanBeRetriedAtTheSameQuality() throws Exception {
+        Path blocked = Files.createFile(directory.resolve("blocked"));
+        var key = PredictionDiskCache.Key.terrain(0, 0, 2);
+        var data = terrain(64, 70);
+        Arrays.fill(data.samples(), PredictionSurfaceRefinement.basic(data.samples()[0]));
+        try (var cache = new PredictionDiskCache(blocked, 77); var lease = cache.lease(key)) {
+            assertFalse(cache.writeTerrainLater(lease, data).get(5, TimeUnit.SECONDS));
+            Files.delete(blocked);
+            assertTrue(cache.writeTerrainLater(lease, data).get(5, TimeUnit.SECONDS));
+            assertNotNull(cache.readTerrainData(lease, 0));
+        }
+    }
+
+    @Test void checkpointsSkipSmallSurfaceSlicesButPersistCompletion() throws Exception {
+        var key = PredictionDiskCache.Key.terrain(0, 0, 2);
+        try (var cache = new PredictionDiskCache(directory, 77); var lease = cache.lease(key)) {
+            var data = terrain(64, 70);
+            var complete = data.samples()[0];
+            Arrays.fill(data.samples(), PredictionSurfaceRefinement.basic(complete));
+            assertTrue(cache.writeTerrainLater(lease, data).get(5, TimeUnit.SECONDS));
+
+            data.samples()[0] = complete;
+            assertFalse(cache.writeTerrainLater(lease, data).join());
+            assertTrue(cache.readTerrainData(lease, 0).samples()[0].surfacePending());
+
+            Arrays.fill(data.samples(), 0, 140, complete);
+            assertTrue(cache.writeTerrainLater(lease, data).get(5, TimeUnit.SECONDS));
+            assertFalse(cache.readTerrainData(lease, 0).samples()[139].surfacePending());
+
+            Arrays.fill(data.samples(), complete);
+            assertTrue(cache.writeTerrainLater(lease, data).get(5, TimeUnit.SECONDS));
+            assertFalse(PredictionSurfaceRefinement.pending(cache.readTerrainData(lease, 0).samples()));
+        }
+    }
+
     static PredictionDiskCache.TerrainData terrain(int axis, int height) {
         int count = (axis + 2) * (axis + 2);
         var samples = new ClientColumnSample[count];

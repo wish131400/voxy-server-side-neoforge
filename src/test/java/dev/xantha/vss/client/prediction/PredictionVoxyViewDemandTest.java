@@ -1,6 +1,7 @@
 package dev.xantha.vss.client.prediction;
 
 import static org.junit.jupiter.api.Assertions.*;
+import dev.xantha.vss.compat.VoxyPredictionBridge;
 import java.util.*;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
@@ -8,6 +9,29 @@ import org.joml.Matrix4f;
 import org.junit.jupiter.api.*;
 
 class PredictionVoxyViewDemandTest {
+
+    @Test void stationaryViewRequestsFinerVisibleTilesOnlyOnce() {
+        var input = input(32,80,0,70,0,4096);
+        var regular = PredictionVoxyViewDemand.build(input);
+        var finer = PredictionVoxyViewDemand.build(input,true);
+        assertTrue(finer.stream().anyMatch(k -> !regular.contains(k)));
+        try (var source = new PredictionVoxySource()) {
+            source.refreshDetails(input,0);
+            var before = source.detailRequests();
+            assertEquals(128, before.size());
+            source.refreshDetails(input,1_000_000_000L);
+            assertEquals(1L,source.diagnostics().get("viewDemandBuilds"));
+            source.refreshDetails(input,2_000_000_000L);
+            assertEquals(2L,source.diagnostics().get("viewDemandBuilds"));
+            assertEquals(before, source.detailRequests());
+            var newFinerTargets = new HashSet<>(finer);
+            newFinerTargets.removeAll(regular);
+            assertTrue(admitUntil(source, input, 3_000_000_000L,
+                    key -> newFinerTargets.contains(new PredictionTileManager.PredictionTileKey(
+                            input.dimension(), key.x(), key.z(), key.lod()))));
+            assertEquals(2L,source.diagnostics().get("viewDemandBuilds"));
+        }
+    }
 
     @Test void cameraCellMovementRefreshesDemandEvenBeforeTheProjectionIsReplaced() {
         var before=input(32,80,0,70,0,4096);
@@ -36,12 +60,29 @@ class PredictionVoxyViewDemandTest {
         try(var source=new PredictionVoxySource()) {
             var changes=source.refreshDetails(zoom);
             assertFalse(changes.empty());
-            assertTrue(source.detailRequests().contains(new PredictionVoxySource.Detail(0,-50,0)),
-                    "An empty native section must not be a prerequisite for observing the target");
+            var detail = new PredictionVoxySource.Detail(0, -50, 0);
+            assertTrue(admitUntil(source, zoom, System.nanoTime(), detail::equals),
+                    "The view must eventually admit the target without a native request for it");
             assertEquals(1L,source.diagnostics().get("viewDemandBuilds"));
-            source.refreshDetails(zoom);assertEquals(1L,source.diagnostics().get("viewDemandBuilds"));
         }
     }
+    private static boolean admitUntil(PredictionVoxySource source, PredictionVoxySource.DetailInput input,
+            long now, java.util.function.Predicate<PredictionVoxySource.Detail> target) {
+        var promoted = new HashSet<PredictionVoxySource.Detail>();
+        while (true) {
+            var admitted = source.detailRequests();
+            assertTrue(((Number) source.diagnostics().get("viewPrefetchPending")).intValue() <= 128);
+            if (admitted.stream().anyMatch(target)) return true;
+            if (((Number) source.diagnostics().get("viewPrefetchRemaining")).intValue() == 0) return false;
+            // Native demand for other tiles frees prefetch slots without requiring a terrain build.
+            for (var key : admitted) if (promoted.add(key)) {
+                source.requestMeshDetail(VoxyPredictionBridge.position(key.lod(), 2 * key.x(), 0, 2 * key.z()),
+                        (x, z) -> false);
+            }
+            source.refreshDetails(input, now);
+        }
+    }
+
     @Test void edgeTargetsCoverTheWholeConfiguredHorizonAtAltitudeAndSignedCoordinates() {
         for(double x:new double[]{32,-3761})for(int radius:new int[]{1024,4096,65536}) {
             var input=input(x,1998,-2460,70,0,radius);

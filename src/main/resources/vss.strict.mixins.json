@@ -10,6 +10,7 @@
     "voxy.StrictVoxyUploadMixin",
     "voxy.StrictVoxyIngestMixin",
     "voxy.StrictVoxyMeshMixin",
+    "voxy.StrictVoxyNodeResultMixin",
     "voxy.StrictVoxyBatchMixin",
     "voxy.StrictVoxyMeshWorkMixin",
     "voxy.PredictionVoxyStorageMixin",

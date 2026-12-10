@@ -608,6 +608,147 @@ class VoxyPredictionNotificationTest {
         var flush=context.getClass().getDeclaredMethod("flushUpdates");flush.setAccessible(true);flush.invoke(context);
         assertTrue(engine.event.await(5,TimeUnit.SECONDS));assertEquals(1,reads.get());
     }
+    @Test void keyPublicationCommitsGeometryAndOccupancyTogetherAndRejectsStaleQueuedMeshes() throws Exception {
+        var node = new LazyNode();
+        set("refinementNodes", node);
+        set("keyPublication", true);
+        var mask = new AtomicInteger(1);
+        var faces = new AtomicInteger();
+        VoxyPredictionBridge.Source source = new VoxyPredictionBridge.Source() {
+            public long[] section(long position, VoxyPredictionBridge.Mapper mapper) {
+                reads.incrementAndGet();
+                long[] data = new long[32768];
+                if (mask.get() != 0) data[0] = 1L << 27;
+                return data;
+            }
+            public boolean compareNotificationFaces() { return true; }
+            public boolean copyFace(long position, VoxyPredictionBridge.Mapper mapper, int face, long[] target) {
+                faces.incrementAndGet();
+                return false;
+            }
+        };
+        set("source", source);
+        versions().put(pos, new AtomicLong(1));
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        long pendingVersion = versions().get(pos).get();
+        for (int update = 1; update < 8; update++)
+            VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        assertEquals(pendingVersion, versions().get(pos).get(), "Unobserved edits share the same pending version");
+        flush();
+        drainUpdates();
+        assertEquals(List.of(pos), engine.router.remeshes);
+        assertEquals(List.of(pos), engine.geometryCache.cleared);
+        assertEquals(0, reads.get());
+        assertEquals(0, faces.get());
+        assertEquals(0, engine.acquires);
+        assertTrue(node.masks.isEmpty());
+
+        var service = new QueueService(engine);
+        var accepted = new ArrayList<Object>();
+        var consumer = VoxyPredictionBridge.meshConsumer(service, accepted::add);
+        var section = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+        var first = new LazyMesh(section.children);
+        section.release();
+        try { consumer.accept(first); }
+        finally { VoxyPredictionBridge.meshAttemptFinished(); }
+        var nativeAccepts = new AtomicInteger();
+        VoxyPredictionBridge.commitMesh(node, first, nativeAccepts::incrementAndGet);
+        assertEquals(1, nativeAccepts.get());
+        assertEquals(List.of((byte) 1), node.masks);
+        assertEquals(1, reads.get());
+
+        section = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+        var obsolete = new LazyMesh(section.children);
+        section.release();
+        try { consumer.accept(obsolete); }
+        finally { VoxyPredictionBridge.meshAttemptFinished(); }
+        mask.set(0);
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        VoxyPredictionBridge.commitMesh(node, obsolete, () -> fail("An obsolete mesh must never reach native upload"));
+        assertEquals(1, obsolete.frees);
+        assertEquals(List.of((byte) 1), node.masks);
+
+        engine.router.watched = 2;
+        flush();
+        drainUpdates();
+        assertEquals(List.of(pos), engine.router.remeshes);
+        assertEquals(1, engine.events.get());
+        assertEquals(0, engine.lastEvent.children);
+        assertTrue((engine.flags & 2) != 0, "Child-only subscribers must receive exact empty occupancy");
+        assertEquals(0, faces.get(), "Child-only publication never rasterizes neighbors");
+    }
+
+    @Test void realIngestBetweenMeshQueueAndNodeCommitCannotBeOverwrittenByPrediction() throws Exception {
+        var node = new LazyNode();
+        set("refinementNodes", node);
+        set("keyPublication", true);
+        VoxyPredictionBridge.Source source = (position, mapper) -> {
+            var data = new long[32768];
+            data[0] = 1L << 27;
+            return data;
+        };
+        set("source", source);
+        var service = new QueueService(engine);
+        var results = new ArrayList<Object>();
+        var consumer = VoxyPredictionBridge.meshConsumer(service, results::add);
+        var old = new LazyMesh((byte) 1);
+        var section = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+        section.release();
+        try { consumer.accept(old); }
+        finally { VoxyPredictionBridge.meshAttemptFinished(); }
+        assertEquals(List.of(old), results);
+
+        var real = new Section(pos);
+        real.data[0] = 9L << 27;
+        real.children = 2;
+        engine.real = real;
+        VoxyPredictionBridge.forwardEvent(engine, engine.router, real, 3);
+        VoxyPredictionBridge.commitMesh(node, old, () -> fail("The stale prediction reached native geometry"));
+        assertEquals(1, old.frees);
+        assertTrue(node.masks.isEmpty());
+
+        real.acquire();
+        section = (Section) VoxyPredictionBridge.meshSection(service, pos, real);
+        assertEquals(9L << 27, section.data[0]);
+        var latest = new LazyMesh(section.children);
+        section.release();
+        try { consumer.accept(latest); }
+        finally { VoxyPredictionBridge.meshAttemptFinished(); }
+        assertEquals(List.of(old, latest), results);
+        var commits = new AtomicInteger();
+        VoxyPredictionBridge.commitMesh(node, latest, commits::incrementAndGet);
+        assertEquals(1, commits.get());
+        assertEquals(List.of(latest.childExistence), node.masks);
+        assertEquals(0, latest.frees);
+        drainUpdates();
+    }
+
+    public static final class LazyNode implements VoxyPredictionBridge.NodeCommit {
+        final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap activeSectionMap =
+                new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+        final LazyNodeStore nodeData = new LazyNodeStore();
+        LazyNode() {
+            activeSectionMap.defaultReturnValue(-1);
+            activeSectionMap.put(VoxyPredictionBridge.position(2,0,0,0), 0);
+        }
+        final List<Byte> masks = new ArrayList<>();
+        public void processChildChange(long position, byte children) {
+            masks.add(children);
+            nodeData.children = children;
+        }
+    }
+    public static final class LazyNodeStore {
+        byte children;
+        public byte getNodeChildExistence(int id) { return children; }
+    }
+
+    public static final class LazyMesh {
+        public final byte childExistence;
+        int frees;
+        LazyMesh(byte childExistence) { this.childExistence = childExistence; }
+        public void free() { frees++; }
+    }
+
     @Test void pendingSourceNotificationsRevokeOnlyIntersectingWorldAndFootprint() throws Exception {
         set("dimension",net.minecraft.world.level.Level.OVERWORLD);
         @SuppressWarnings("unchecked") var dirty=(Set<Long>)get("dirty");
@@ -635,6 +776,54 @@ class VoxyPredictionNotificationTest {
         assertTrue(VoxyPredictionBridge.notificationsPending(net.minecraft.world.level.Level.OVERWORLD,0,0,1,1),
                 "a worker taking the last queued notification must remain observable");
     }
+    @Test void changedNotificationHandsTheSnapshotToTheMeshAndRetiresItOnNewContent() throws Exception {
+        var leases = new AtomicInteger();
+        var block = new AtomicLong(1L << 27);
+        set("source", new VoxyPredictionBridge.Source() {
+            public long[] section(long position, VoxyPredictionBridge.Mapper mapper) {
+                reads.incrementAndGet();
+                var data = new long[32768];
+                data[0] = block.get();
+                return data;
+            }
+            public VoxyPredictionBridge.Retention retainSection(long bytes) {
+                leases.incrementAndGet();
+                return leases::decrementAndGet;
+            }
+            public boolean compareNotificationFaces() { return true; }
+            public boolean copyFace(long position, VoxyPredictionBridge.Mapper mapper, int face, long[] target) {
+                Arrays.fill(target, 0);
+                return true;
+            }
+        });
+        versions().put(pos, new AtomicLong(1));
+        var service = new MeshService(engine);
+        try {
+            publishNotification();
+            var notified = engine.lastEvent;
+            var borrowed = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+            try {
+                assertSame(notified, borrowed);
+                assertEquals(1, reads.get());
+                assertEquals(1, leases.get());
+            } finally { borrowed.release(); }
+
+            block.set(2L << 27);
+            publishNotification();
+            assertEquals(0, notified.references);
+            var replacement = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+            try {
+                assertSame(engine.lastEvent, replacement);
+                assertEquals(block.get(), replacement.data[0]);
+                assertEquals(2, reads.get());
+            } finally { replacement.release(); }
+
+            publishNotification();
+            assertEquals(2, engine.events.get());
+            assertEquals(0, leases.get(), "Unchanged output does not occupy the mesh cache");
+        } finally { VoxyPredictionBridge.meshAttemptFinished(); }
+    }
+
     @Test void cachedNotificationAndMeshReadsShareOneImmutableSectionAndReleaseAllReferencesOnClose() throws Exception {
         var leases=new AtomicInteger();
         set("source",new VoxyPredictionBridge.Source(){
@@ -1032,6 +1221,44 @@ class VoxyPredictionNotificationTest {
                     factory.neighboringFaces[direction*1024+i]);
         }
     }
+    @Test void differentFacesOfOneNeighborDoNotBlockEachOtherAndStaleReadsFallBack() throws Exception {
+        set("keyPublication", true);
+        var started = new CountDownLatch(1);
+        var resume = new CountDownLatch(1);
+        long neighbor = VoxyPredictionBridge.position(2, -1, 0, 0);
+        long secondCenter = VoxyPredictionBridge.position(2, -1, 1, 0);
+        set("source", new VoxyPredictionBridge.Source() {
+            public long[] section(long p, VoxyPredictionBridge.Mapper mapper) {
+                return fail("Face read must not compose a full section");
+            }
+            public long[] face(long p, VoxyPredictionBridge.Mapper mapper, int face) {
+                assertEquals(neighbor, p);
+                if (face == 1) {
+                    started.countDown();
+                    awaitLatch(resume);
+                }
+                long[] data = new long[1024];
+                Arrays.fill(data, (face + 1L) << 27);
+                return data;
+            }
+        });
+        var secondFactory = new FaceFactory(engine);
+        try (var workers = Executors.newFixedThreadPool(2)) {
+            var first = workers.submit(() -> VoxyPredictionBridge.copyNeighborFaces(
+                    new FaceFactory(engine), new Section(pos), 1));
+            try {
+                awaitLatch(started);
+                var second = workers.submit(() -> VoxyPredictionBridge.copyNeighborFaces(
+                        secondFactory, new Section(secondCenter), 1 << 2));
+                assertTrue(second.get(2, TimeUnit.SECONDS));
+                assertEquals(4L << 27, secondFactory.neighboringFaces[2 * 1024]);
+                versions().get(neighbor).incrementAndGet();
+            } finally {
+                resume.countDown();
+            }
+            assertFalse(first.get(5, TimeUnit.SECONDS));
+        }
+    }
     @Test void cachedNeighborSnapshotAvoidsSourceAndNativeAcquisitionAndUnknownLayoutsUseFallback() throws Exception {
         set("source",new VoxyPredictionBridge.Source() {
             public long[] section(long p,VoxyPredictionBridge.Mapper m) {reads.incrementAndGet();var data=new long[32768];Arrays.fill(data,5L<<27);return data;}
@@ -1046,6 +1273,8 @@ class VoxyPredictionNotificationTest {
         assertFalse(VoxyPredictionBridge.copyNeighborFaces(factory,new Section(pos),1));
     }
     public static final class Engine {
+        private final Router router = new Router(3);
+        private final GeometryCache geometryCache = new GeometryCache();
         final List<Long> withdrawn=new CopyOnWriteArrayList<>();
         private void submitGeometryResult(EmptyMesh mesh) { withdrawn.add(mesh.position); }
         int acquires; volatile int neighborMask=-1,flags; volatile int worldReleases;
@@ -1065,10 +1294,17 @@ class VoxyPredictionNotificationTest {
         }
     }
     public static final class Router {
-        final int watched; Section received;
+        volatile int watched;
+        Section received;
+        final List<Long> remeshes = new CopyOnWriteArrayList<>();
         Router(int watched) { this.watched=watched; }
         public int get(long position) { return watched; }
+        public void triggerRemesh(long position) { if ((watched & 1) != 0) remeshes.add(position); }
         public void forwardEvent(Section section,int flags) { received=section; }
+    }
+    public static final class GeometryCache {
+        final List<Long> cleared = new CopyOnWriteArrayList<>();
+        public void clear(long position) { cleared.add(position); }
     }
     public static final class Section {
         public final long key; final long[] data=new long[32768]; int releases, references=1;

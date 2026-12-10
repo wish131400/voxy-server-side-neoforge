@@ -12,7 +12,8 @@ public final class FreeTerraForgedDecorationTransformer {
     private static final List<String> PREFIXES = List.of("etcodehome/freeterraforged/",
             "raccoonman/reterraforged/", "com/pandaismyname1/ultraterraforged/");
     private static final Set<String> STATE_READERS = Set.of("feature/placement/poisson/FastPoissonModifier",
-            "feature/placement/UndergroundFeatureEnclosure", "feature/RiverGasketFeature", "feature/DecorateSnowFeature");
+            "feature/placement/UndergroundFeatureEnclosure", "feature/RiverGasketFeature", "feature/DecorateSnowFeature",
+            "feature/ScreeFeature");
 
     private FreeTerraForgedDecorationTransformer() { }
 

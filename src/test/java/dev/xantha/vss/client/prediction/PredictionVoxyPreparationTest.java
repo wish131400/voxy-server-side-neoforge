@@ -317,6 +317,43 @@ class PredictionVoxyPreparationTest {
             assertArrayEquals(reference(new PredictionVoxySource.Tile(tile.key(),0,0,64,64,1,columns,tile.features(),4096,true,0),near),source.section(near,MAPPER));
         }
     }
+    @Test void localTerrainEditsRetainPlanesOutsideTheChangedVoxelFootprint() {
+        for (int lod = 0; lod <= 2; lod++) {
+            try (var source = new PredictionVoxySource(); var fresh = new PredictionVoxySource()) {
+                int step = 1 << lod, span = 32 * step;
+                var key = new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, -1, -1, lod);
+                var columns = new PredictionVoxySource.Column[span * span];
+                var stone = new PredictionVoxySource.Column(
+                        List.of(new PredictionVoxySource.Run(-128, 128, Blocks.STONE.defaultBlockState())), "minecraft:plains");
+                Arrays.fill(columns, stone);
+                source.put(new PredictionVoxySource.Tile(key, -span, -span, span, span, 1,
+                        columns, List.of(), 4096, true, 0));
+                long pos = VoxyPredictionBridge.position(lod, -1, -1, -1);
+                var before = new long[6][];
+                for (int face = 0; face < 6; face++) before[face] = source.face(pos, MAPPER, face);
+                var edited = columns.clone();
+                var dirt = new PredictionVoxySource.Column(
+                        List.of(new PredictionVoxySource.Run(-128, -10 * step, Blocks.STONE.defaultBlockState()),
+                                new PredictionVoxySource.Run(-10 * step, -9 * step, Blocks.DIRT.defaultBlockState()),
+                                new PredictionVoxySource.Run(-9 * step, 128, Blocks.STONE.defaultBlockState())), "minecraft:plains");
+                for (int row = 10 * step; row < 11 * step; row++) {
+                    Arrays.fill(edited, row * span + span - step, (row + 1) * span, dirt);
+                }
+                var changed = new PredictionVoxySource.Tile(key, -span, -span, span, span, 1,
+                        edited, List.of(), 4096, true, 0);
+                fresh.put(changed);
+                source.put(changed);
+                for (int face = 0; face < 6; face++) {
+                    var actual = source.face(pos, MAPPER, face);
+                    assertArrayEquals(fresh.face(pos, MAPPER, face), actual, "LOD " + lod + ", face " + face);
+                    if (face != 1) assertArrayEquals(before[face], actual);
+                }
+                assertFalse(Arrays.equals(before[1], source.face(pos, MAPPER, 1)));
+                assertEquals(7L, source.diagnostics().get("faceBuilds"), "Only the +X face should be rebuilt");
+            }
+        }
+    }
+
     @Test void repeatedFaceReadsReuseImmutablePlanesAndContentChangesRevokeThem() {
         try(var source=new PredictionVoxySource()) {
             var tile=fixture(0,0,64,71);source.put(tile);long pos=VoxyPredictionBridge.position(2,0,0,0);

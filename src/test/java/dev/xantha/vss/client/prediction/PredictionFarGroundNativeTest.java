@@ -5,6 +5,28 @@ import org.junit.jupiter.api.*;
 
 class PredictionFarGroundNativeTest {
     @BeforeAll static void bootstrap() throws Exception { PredictionFarDecorationNativeTest.bootstrap(); }
+
+    @Test void secondaryCandidatesShareTheDisplayViewWithoutBuildingExactSurfaceChunks() throws Exception {
+        try (var sampler = PredictionFarDecorationNativeTest.sampler()) {
+            var generator = new com.google.gson.JsonObject();
+            generator.addProperty("vss_surface_stage", true);
+            sampler.configureRuntimeStages(generator, new com.google.gson.JsonObject());
+            var ground = new PredictionFarGround(sampler);
+            long root = ground.root(-1, 2);
+            int x = ground.x(-1, root), z = ground.z(2, root);
+
+            var primary = ground.at(-1, 2, () -> {});
+            var candidate = ground.sample(x, z, () -> {});
+            assertEquals(primary, candidate);
+            assertTrue(PredictionSurfaceRefinement.required(candidate));
+            assertSame(candidate, ground.sample(x, z, () -> {}));
+            assertEquals(0L, sampler.runtimeSurfaceChunks());
+
+            assertFalse(PredictionSurfaceRefinement.required(sampler.sampleInterior(x, z)));
+            assertEquals(1L, sampler.runtimeSurfaceChunks());
+        }
+    }
+
     @Test void batchedAnchorsMatchEveryOriginalSinglePointQuery() throws Exception {
         try (var sampler = PredictionFarDecorationNativeTest.sampler();
              var original = PredictionFarDecorationNativeTest.sampler()) {

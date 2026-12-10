@@ -6,6 +6,26 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class PredictionPerformanceAnalysisTest {
+    @Test void voxyRatesUseCounterDeltasAndOmitRatiosWithoutDenominators() {
+        var before = Map.of("voxyOverlay", Map.of("meshTasksQueuedTotal", 200, "versionInvalidations", 100,
+                "snapshotCacheHits", 40, "snapshotCacheMisses", 60, "sectionAcquisitions", 101,
+                "meshResults", Map.of("meshEffectiveUploads", 20, "meshEmptyResults", 10)));
+        var after = Map.of("voxyOverlay", Map.of("meshTasksQueuedTotal", 220, "versionInvalidations", 124,
+                "snapshotCacheHits", 48, "snapshotCacheMisses", 62, "sectionAcquisitions", 110,
+                "meshResults", Map.of("meshEffectiveUploads", 25, "meshEmptyResults", 16)));
+        var rates = PredictionPerformanceAnalysis.rates(after, before, 2);
+        assertEquals(10.0, rates.get("meshTasksQueuedTotalPerSecond"));
+        assertEquals(2.5, rates.get("meshEffectiveUploadsPerSecond"));
+        assertEquals(3.0, rates.get("meshEmptyResultsPerSecond"));
+        assertEquals(4.0, rates.get("meshQueuedPerEffectiveUpload"));
+        assertEquals(0.8, rates.get("compositionCacheHitRate"));
+        assertEquals(12.0, rates.get("versionInvalidationsPerSecond"));
+
+        var idle = PredictionPerformanceAnalysis.rates(after, after, 2);
+        assertFalse(idle.containsKey("meshQueuedPerEffectiveUpload"));
+        assertFalse(idle.containsKey("compositionCacheHitRate"));
+    }
+
     @Test void actualHitchesRemainVisibleAndEmptyIntervalsCannotInventFps() {
         var frames = new PredictionPerformanceFrames();
         assertEquals(0.0, frames.snapshot().get("fps"));

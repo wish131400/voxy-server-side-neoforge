@@ -27,6 +27,53 @@ class VoxyPredictionBridgeTest {
         assertTrue(dirty.contains(pos),"CPU retirement must not erase the final update of already published native geometry");
     }
 
+    @Test void verticalFacesBatchNativeAirCoverageByColumn() {
+        var maskReads = new java.util.concurrent.atomic.AtomicInteger();
+        var authority = new VoxyPredictionBridge.RealColumn() {
+            @Override public boolean contains(int x, int z) { return false; }
+            @Override public boolean containsSectionAtLod(int x, int y, int z, int lod) {
+                return (y & 1) == 0;
+            }
+            @Override public int coverageMask(int x, int firstY, int z, int count, int lod) {
+                maskReads.incrementAndGet();
+                return VoxyPredictionBridge.RealColumn.super.coverageMask(x, firstY, z, count, lod);
+            }
+        };
+        long predicted = 1L << 27, nativeAir = 13L << 56;
+        for (int face : new int[]{0, 1, 4, 5}) {
+            long[] target = new long[1024];
+            Arrays.fill(target, predicted);
+            maskReads.set(0);
+            VoxyPredictionBridge.mergeRealFace(target, null, face, 4, -1, -2, -3, authority, nativeAir);
+            assertEquals(32, maskReads.get());
+            for (int i = 0; i < target.length; i++) {
+                assertEquals((i >> 5 & 1) == 0 ? nativeAir : predicted, target[i]);
+            }
+        }
+    }
+
+    @Test void sparseInteriorBlocksClaimOnlyTheirOwnFacesAndKeepNativeAirLighting() {
+        long predicted = 1L << 27, nativeAir = 13L << 56;
+        var unknown = (VoxyPredictionBridge.RealColumn) (x, z) -> false;
+        for (int octant = 0; octant < 8; octant++) {
+            int x = (octant & 1) * 16 + 8, z = (octant >> 1 & 1) * 16 + 8, y = (octant >> 2) * 16 + 8;
+            long[] real = new long[32768];
+            Arrays.fill(real, nativeAir);
+            real[y << 10 | z << 5 | x] = 2L << 27;
+            var voxels = new VoxyRenderAccess.Voxels(real, 0);
+            for (int face = 0; face < 6; face++) {
+                long[] actual = new long[1024];
+                Arrays.fill(actual, predicted);
+                VoxyPredictionBridge.mergeRealFace(actual, voxels, face, 0, -1, -2, -3, unknown, 15L << 56);
+                for (int i = 0; i < actual.length; i++) {
+                    int index = VoxyFaceData.index(face, i);
+                    int faceOctant = (index >> 4 & 1) | (index >> 9 & 1) << 1 | (index >> 14 & 1) << 2;
+                    assertEquals(faceOctant == octant ? nativeAir : predicted, actual[i]);
+                }
+            }
+        }
+    }
+
     @Test void faceMergeMatchesFullMergeForEveryDirectionLodAndRealAirMode() {
         var random=new java.util.Random(451);
         for(int lod=0;lod<=4;lod++)for(int mode=0;mode<5;mode++) {

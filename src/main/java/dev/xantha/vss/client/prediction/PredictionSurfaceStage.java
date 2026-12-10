@@ -20,9 +20,10 @@ import net.minecraft.world.level.levelgen.blending.Blender;
 
 /** Runs transformed surface hooks on native occupancy, retaining only immutable vertical runs. */
 final class PredictionSurfaceStage implements AutoCloseable {
-    private static final int MAX_CHUNKS=64;
+    private static final int MAX_CHUNKS=512;
     private static final long MAX_BYTES=16L*1024*1024;
     private final ClientTerrainSampler context;
+    private final FreeTerraForgedSurfaceStage freeTerraForged;
     private final BiConsumer<ChunkPos,ProtoChunk> terrain;
     private final LevelHeightAccessor heights;
     private final LinkedHashMap<Long,Result> completed=new LinkedHashMap<>(64,.75f,true);
@@ -43,10 +44,12 @@ final class PredictionSurfaceStage implements AutoCloseable {
     }
 
     long builds(){return builds.sum();}
+    boolean hasFreeTerraForgedPlan() { return freeTerraForged != null; }
     private record Result(PredictionColumnVolume[] columns,long bytes) { }
 
     PredictionSurfaceStage(ClientTerrainSampler context,BiConsumer<ChunkPos,ProtoChunk> terrain) {
         this.context=context;this.terrain=terrain;
+        this.freeTerraForged = FreeTerraForgedSurfaceStage.create(context.generatorContext());
         heights=LevelHeightAccessor.create(context.profile().minY(),context.profile().height());
     }
     private void active() {
@@ -175,13 +178,16 @@ final class PredictionSurfaceStage implements AutoCloseable {
     };
     private void apply(ProtoChunk chunk) {
         var generator=context.generatorContext();var random=context.randomStateContext();
-        var settings=generator.generatorSettings().value();
-        var fluid=new Aquifer.FluidStatus(settings.seaLevel(),settings.defaultFluid());
+        var settings = freeTerraForged == null ? generator.generatorSettings().value() : freeTerraForged.settings();
+        var biomeManager = new BiomeManager(context::noiseBiome, BiomeManager.obfuscateSeed(context.profile().seed()));
+        var fluid = new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
         var noise = FreeTerraForgedCompat.withSurfaceChunk(random, chunk,
                 () -> NoiseChunk.forChunk(chunk, random, NO_STRUCTURES, settings, (x, y, z) -> fluid, Blender.empty()));
-        random.surfaceSystem().buildSurface(random,new BiomeManager(context::noiseBiome,BiomeManager.obfuscateSeed(context.profile().seed())),
-                context.decorationAccess().registryOrThrow(Registries.BIOME),settings.useLegacyRandomSource(),
-                new WorldGenerationContext(generator,heights),chunk,noise,settings.surfaceRule());
+        random.surfaceSystem().buildSurface(random, biomeManager,
+                context.decorationAccess().registryOrThrow(Registries.BIOME), settings.useLegacyRandomSource(),
+                new WorldGenerationContext(generator, heights), chunk, noise,
+                freeTerraForged == null ? settings.surfaceRule() : freeTerraForged.rules());
+        if (freeTerraForged != null) freeTerraForged.applyColumns(context, chunk, biomeManager);
     }
     long failures(){return failures.sum();}
     @Override public void close() {

@@ -166,6 +166,56 @@ class PredictionFarDecorationNativeTest {
             System.out.println("FAR_DIAGNOSTICS "+service.diagnostics());
         }
     }
+    @Test void sharedProjectionMatchesRealForestAndReportsWarmCosts() throws Exception {
+        try (var terrain = sampler()) {
+            var model = new PredictionFarDecoration(terrain, true, 8);
+            model.initialize(() -> true);
+            // Warm the existing anchor selection and rotation caches first.
+            var ground = ground(terrain,8192,-8192,128,4);
+            model.session().generate(8192,-8192,128,8,true,false);
+            for (int step : new int[]{8,4,16,8,4,16,8,4,16}) {
+                var old = model.session();
+                var next = model.session();
+                PredictionFarDecoration.Result expected, actual;
+                long start = System.nanoTime(), oldNanos, nextNanos;
+                try (var scope = old.enter(() -> true,p -> false,ground)) {
+                    expected = old.generate(8192,-8192,128,step,true,false);
+                }
+                oldNanos = System.nanoTime() - start;
+                start = System.nanoTime();
+                try (var scope = next.enter(() -> true,p -> false,ground)) {
+                    actual = next.generate(8192,-8192,128,step,true);
+                }
+                nextNanos = System.nanoTime() - start;
+                assertEquals(expected.boxes(),actual.boxes());
+                System.out.printf(Locale.ROOT,"FAR_PROJECTION step=%d previousMs=%.3f sharedMs=%.3f boxes=%d cache=%s%n",
+                        step,oldNanos/1e6,nextNanos/1e6,actual.boxes().size(),model.projections.statistics());
+            }
+            var parentGround = ground(terrain,8192,-8192,256,8);
+            for (int[] tile : new int[][]{{8192,-8192,256,8},{8320,-8064,128,4},{8320,-8064,128,2}}) {
+                var base = tile[2] == 256 ? parentGround : ground(terrain,tile[0],tile[1],tile[2],tile[3]);
+                // Isolate projection from the already-shared anchor sampling.
+                model.session().generate(tile[0],tile[1],tile[2],tile[3],true,false);
+                var old = model.session();
+                var next = model.session();
+                long start = System.nanoTime(), previousNanos, sharedNanos;
+                PredictionFarDecoration.Result expected, actual;
+                try (var scope = old.enter(() -> true,p -> false,base)) {
+                    expected = old.generate(tile[0],tile[1],tile[2],tile[3],true,false);
+                }
+                previousNanos = System.nanoTime() - start;
+                start = System.nanoTime();
+                try (var scope = next.enter(() -> true,p -> false,base)) {
+                    actual = next.generate(tile[0],tile[1],tile[2],tile[3],true);
+                }
+                sharedNanos = System.nanoTime() - start;
+                assertEquals(expected.boxes(),actual.boxes());
+                System.out.printf(Locale.ROOT,"FAR_PARENT_CHILD span=%d step=%d previousMs=%.3f sharedMs=%.3f cache=%s%n",
+                        tile[2],tile[3],previousNanos/1e6,sharedNanos/1e6,model.projections.statistics());
+            }
+        }
+    }
+
     @Test @org.junit.jupiter.api.condition.EnabledIfEnvironmentVariable(named="VSS_FAR_BENCH",matches="true")
     void pairedCompleteGenerationBenchmark()throws Exception {
         try(var exact=sampler();var approximate=sampler()) {

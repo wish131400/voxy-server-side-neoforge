@@ -101,7 +101,8 @@ final class PredictionFarDecorations {
         return java.util.Map.of("initialized",models!=null,"previewBuilds",previews.sum(),"previewNanos",previewNanos.sum(),
                 "completionBuilds",builds.sum(),"completionNanos",nanos.sum(),"woodyAnchors",woodyAnchors.sum(),"boxes",scatteredBoxes.sum(),
                 "selectionCache",active==null?java.util.Map.of():active.selections.statistics(),
-                "rotationCache",active==null?java.util.Map.of():active.rotations.statistics());
+                "rotationCache",active==null?java.util.Map.of():active.rotations.statistics(),
+                "projectionCache",active==null?java.util.Map.of():active.projections.statistics());
     }
     String diagnostics() { return "farDecoration="+performanceSnapshot(); }
 }

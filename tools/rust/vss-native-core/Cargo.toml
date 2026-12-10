@@ -31,6 +31,7 @@ jni = { version = "0.21.1", default-features = false }
 
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 rustc-hash = "=2.1.1"
+rusqlite = { version = "=0.37.0", features = ["bundled"] }
 
 [profile.release]
 opt-level = 3

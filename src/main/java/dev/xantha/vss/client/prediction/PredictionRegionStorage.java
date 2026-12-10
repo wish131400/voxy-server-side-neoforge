@@ -22,17 +22,20 @@ final class PredictionRegionStorage implements AutoCloseable {
     static final int MAX_RECORD_BYTES = 32 * 1024 * 1024;
     private static final int MAGIC = 0x56535052, VERSION = 1, MAX_OPEN = 32;
     private static final long COMPACT_MIN_WASTE = 4L * 1024 * 1024;
+    private static final long COMPACT_ACTIVE_MIN_WASTE = 64L * 1024 * 1024;
+    private static final long COMPACT_LEGACY_TILE_MIN_WASTE = 8L * 1024 * 1024;
     private static final long MAX_COMPACT_BYTES = 256L * 1024 * 1024;
     private static final int MAX_MAINTENANCE = 4096;
     static final int MAX_PATHS = 256;
     private final Path root;
+    private final boolean isolatedVoxels;
     private final Map<RegionAddress, RegionPaths> paths = new LinkedHashMap<>(16, .75F, true);
     private volatile RegionPaths lastPaths;
     private final LinkedHashMap<Path, Region> open = new LinkedHashMap<>(16, .75F, true);
     private final Map<Path, Integer> activePins = new HashMap<>();
     private final Object[] mutations = new Object[64];
     private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock(true);
-    private final Set<Path> maintenance = new LinkedHashSet<>();
+    private final Map<Path, Long> maintenance = new LinkedHashMap<>();
     private long closeGeneration;
     private volatile long regionCreationRevision;
     private long deletionDirectoryScans, deletionRegionGroups, deletionForces;
@@ -49,7 +52,12 @@ final class PredictionRegionStorage implements AutoCloseable {
     }
 
     PredictionRegionStorage(Path root) {
+        this(root, false);
+    }
+
+    PredictionRegionStorage(Path root, boolean isolatedVoxels) {
         this.root = root;
+        this.isolatedVoxels = isolatedVoxels;
         Arrays.setAll(mutations, ignored -> new Object());
     }
 
@@ -70,7 +78,8 @@ final class PredictionRegionStorage implements AutoCloseable {
         synchronized (paths) {
             RegionPaths cached = paths.get(address);
             if (cached == null) {
-                Path directory = root.resolve(key.kind() + "-" + key.detail());
+                String namespace = isolatedVoxels && key.kind() == 4 ? "4-fallback-" : key.kind() + "-";
+                Path directory = root.resolve(namespace + key.detail());
                 String name = address.x + "_" + address.z;
                 cached = new RegionPaths(address, directory.resolve(name + ".vpr"), directory.resolve(name));
                 paths.put(address, cached);
@@ -108,6 +117,36 @@ final class PredictionRegionStorage implements AutoCloseable {
         } finally { lifecycle.readLock().unlock(); }
     }
 
+    Map<PredictionDiskCache.Key, byte[]> headers(Collection<PredictionDiskCache.Key> keys) {
+        var groups = new LinkedHashMap<RegionPaths, List<PredictionDiskCache.Key>>();
+        for (var key : keys) groups.computeIfAbsent(regionPaths(key), ignored -> new ArrayList<>()).add(key);
+        var result = new HashMap<PredictionDiskCache.Key, byte[]>();
+        for (var group : groups.entrySet()) {
+            var absent = new ArrayList<PredictionDiskCache.Key>();
+            lifecycle.readLock().lock();
+            try {
+                Region region = region(group.getKey().region(), false);
+                try {
+                    synchronized (this) {
+                        for (var key : group.getValue()) {
+                            Entry entry = region == null ? null : region.entries[slot(key)];
+                            if (entry == null) absent.add(key);
+                            else if (!entry.deleted) result.put(key, entry.header.clone());
+                        }
+                    }
+                } finally { release(region); }
+                for (var key : absent) {
+                    try {
+                        byte[] header = legacyHeader(key);
+                        if (header != null) result.put(key, header);
+                    } catch (IOException | RuntimeException ignored) { }
+                }
+            } catch (IOException | RuntimeException ignored) { }
+            finally { lifecycle.readLock().unlock(); }
+        }
+        return result;
+    }
+
     byte[] header(PredictionDiskCache.Key key) throws IOException {
         lifecycle.readLock().lock();
         try {
@@ -117,14 +156,18 @@ final class PredictionRegionStorage implements AutoCloseable {
                 synchronized (this) { entry = region == null ? null : region.entries[slot(key)]; }
                 if (entry != null) return entry.deleted ? null : entry.header.clone();
             } finally { release(region); }
-            Path old = legacy(key);
-            if (!Files.isRegularFile(old)) return null;
-            try (var in = new InflaterInputStream(new BufferedInputStream(Files.newInputStream(old)))) {
-                byte[] bytes = in.readNBytes(36);
-                if (bytes.length != 36) throw new EOFException("legacy cache header");
-                return bytes;
-            } catch (NoSuchFileException raced) { return null; }
+            return legacyHeader(key);
         } finally { lifecycle.readLock().unlock(); }
+    }
+
+    private byte[] legacyHeader(PredictionDiskCache.Key key) throws IOException {
+        Path old = legacy(key);
+        if (!Files.isRegularFile(old)) return null;
+        try (var in = new InflaterInputStream(new BufferedInputStream(Files.newInputStream(old)))) {
+            byte[] bytes = in.readNBytes(36);
+            if (bytes.length != 36) throw new EOFException("legacy cache header");
+            return bytes;
+        } catch (NoSuchFileException raced) { return null; }
     }
 
     /** Source is a completed private staging file; data is durable before slot publication. */
@@ -325,7 +368,7 @@ final class PredictionRegionStorage implements AutoCloseable {
             if (changed) { file.force(false);deletionForces++; }
             for (var old : oldFiles) Files.deleteIfExists(old);
             if (changed && size-DATA_START>=COMPACT_MIN_WASTE) synchronized(this) {
-                if (maintenance.size()<MAX_MAINTENANCE) maintenance.add(paths.region());
+                queueMaintenance(paths.region(), size - DATA_START);
             }
             return true;
         }
@@ -509,7 +552,12 @@ final class PredictionRegionStorage implements AutoCloseable {
     private void considerMaintenance(Region region) {
         long waste = region.length - DATA_START - region.liveBytes;
         if (waste >= COMPACT_MIN_WASTE && waste >= region.liveBytes / 4
-                && region.liveBytes <= MAX_COMPACT_BYTES && maintenance.size() < MAX_MAINTENANCE) maintenance.add(region.path);
+                && region.liveBytes <= MAX_COMPACT_BYTES) queueMaintenance(region.path, waste);
+    }
+
+    private void queueMaintenance(Path path, long waste) {
+        if (maintenance.size() < MAX_MAINTENANCE || maintenance.containsKey(path))
+            maintenance.merge(path, waste, Math::max);
     }
 
     synchronized boolean hasMaintenance() { return !maintenance.isEmpty(); }
@@ -540,28 +588,49 @@ final class PredictionRegionStorage implements AutoCloseable {
         compactOne(() -> true);
     }
 
-    void compactOne(java.util.function.BooleanSupplier idle) throws IOException {
+    void compactOne(java.util.function.BooleanSupplier allowed) throws IOException {
+        compactOne(allowed, false);
+    }
+
+    void compactOne(java.util.function.BooleanSupplier allowed, boolean largeOnly) throws IOException {
         lifecycle.readLock().lock();
-        try { compactRegion(idle); }
+        try { compactRegion(allowed, largeOnly); }
         finally { lifecycle.readLock().unlock(); }
     }
 
-    private void compactRegion(java.util.function.BooleanSupplier idle) throws IOException {
-        if (!idle.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
-        Path path;
+    private static long minimumWaste(Path path, boolean active) {
+        if (!active) return COMPACT_MIN_WASTE;
+        String namespace = path.getParent().getFileName().toString();
+        return namespace.startsWith("0-") || namespace.startsWith("4-")
+                ? COMPACT_LEGACY_TILE_MIN_WASTE : COMPACT_ACTIVE_MIN_WASTE;
+    }
+
+    private void compactRegion(java.util.function.BooleanSupplier allowed, boolean active) throws IOException {
+        if (!allowed.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
+        Path path = null;
         Entry[] snapshot;
-        long fileSize, generation;
+        long fileSize, generation, waste;
         synchronized (this) {
-            if (maintenance.isEmpty()) return;
-            path = maintenance.iterator().next();
-            maintenance.remove(path);
+            var candidates = maintenance.entrySet().iterator();
+            while (candidates.hasNext()) {
+                var candidate = candidates.next();
+                if (candidate.getValue() < minimumWaste(candidate.getKey(), active)) continue;
+                path = candidate.getKey();
+                candidates.remove();
+                break;
+            }
         }
+        if (path == null) return;
         Region region = region(path, false);
         try { synchronized (this) {
             maintenance.remove(path);
             if (region == null || region.liveBytes > MAX_COMPACT_BYTES) return;
-            long waste = region.length - DATA_START - region.liveBytes;
+            waste = region.length - DATA_START - region.liveBytes;
             if (waste < COMPACT_MIN_WASTE || waste < region.liveBytes / 4) return;
+            if (waste < minimumWaste(path, active)) {
+                queueMaintenance(path, waste);
+                return;
+            }
             snapshot = region.entries.clone();
             fileSize = region.length;
             generation = closeGeneration;
@@ -582,7 +651,7 @@ final class PredictionRegionStorage implements AutoCloseable {
                         long offset = output.length();
                         long source = entry.offset, destination = offset;
                         for (int remaining = entry.length; remaining > 0;) {
-                            if (!idle.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
+                            if (!allowed.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
                             buffer.clear();
                             buffer.limit(Math.min(remaining, buffer.capacity()));
                             int n = input.read(buffer, source);
@@ -593,11 +662,11 @@ final class PredictionRegionStorage implements AutoCloseable {
                             remaining -= n;
                             copiedBytes += n;
                             // Maintenance is not foreground loading. Limit it to
-                            // 8 MiB/s copied (8 MiB read + 8 MiB write), and yield
-                            // as soon as gameplay starts requesting cache data.
+                            // 8 MiB/s copied (8 MiB read + 8 MiB write), even
+                            // when reclaiming a large region during active play.
                             long deadline = copyStarted + copiedBytes * 1_000_000_000L / (8L * 1024 * 1024);
                             for (long wait; (wait = deadline - System.nanoTime()) > 0;) {
-                                if (!idle.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
+                                if (!allowed.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
                                 java.util.concurrent.locks.LockSupport.parkNanos(Math.min(wait, 16_000_000L));
                             }
                         }
@@ -607,7 +676,7 @@ final class PredictionRegionStorage implements AutoCloseable {
                 }
                 output.getChannel().force(true);
             }
-            if (!idle.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
+            if (!allowed.getAsBoolean() || Thread.currentThread().isInterrupted()) return;
             synchronized (mutationLock(path)) {
                 Region current = region(path, false);
                 try { synchronized (this) {
@@ -628,7 +697,7 @@ final class PredictionRegionStorage implements AutoCloseable {
         } finally {
             Files.deleteIfExists(temp);
             if (!published) synchronized (this) {
-                if (generation == closeGeneration && maintenance.size() < MAX_MAINTENANCE) maintenance.add(path);
+                if (generation == closeGeneration) queueMaintenance(path, waste);
             }
         }
     }

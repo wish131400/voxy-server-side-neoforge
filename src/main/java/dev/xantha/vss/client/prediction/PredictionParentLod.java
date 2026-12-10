@@ -50,7 +50,8 @@ final class PredictionParentLod {
             var key = new PredictionTileKey(parent.dimension(), parent.tileX() * 2 + (i & 1),
                     parent.tileZ() * 2 + (i >> 1), parent.lod() - 1);
             var child = tiles.get(key);
-            if (child == null || child.scopeOnly() || dirty.contains(key) || child.spanBlocks() != span / 2
+            if (child == null || child.scopeOnly() || dirty.contains(key) || child.data().surfaceRefinement != null
+                    || child.spanBlocks() != span / 2
                     || child.spacingBlocks() > step || step % child.spacingBlocks() != 0
                     || child.samples().length != (child.cellAxis() + 1) * (child.cellAxis() + 1)) return null;
             children[i] = child;

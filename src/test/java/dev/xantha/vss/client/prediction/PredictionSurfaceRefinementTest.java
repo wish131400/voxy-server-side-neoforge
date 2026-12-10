@@ -27,6 +27,23 @@ class PredictionSurfaceRefinementTest {
     @org.junit.jupiter.api.io.TempDir java.nio.file.Path directory;
     @BeforeAll static void bootstrap(){ClientTerrainSamplerTest.bootstrapMinecraft();}
 
+    @Test void visibleNearSurfaceFinishesBeforeDistantMissingGridWithoutARendererRequest() {
+        var layout = VssLodLayout.of(8192, 6, true, false);
+        var near = new PredictionTileKey(Level.OVERWORLD, 0, 0, 0);
+        var missing = new PredictionTileKey(Level.OVERWORLD, 19, 0, 0);
+        var preview = PredictionSurfaceRefinement.basic(PredictionVoxelFixtures.sample(64));
+        int axis = layout.cellAxis(0);
+        var tile = new PredictionTile(near, new int[0], new int[0], new ClientColumnSample[]{preview},
+                PredictionVoxelFixtures.flat(near, axis, 1, 64), new PredictionDepthBound(64, 64), 0, 1, axis, 1);
+        var residents = new RenderSnapshot(Level.OVERWORLD, layout, Map.of(near, tile), Map.of());
+        var input = new PredictionVoxyWorkPreparation.Input(layout, null, null, 0, 80, 0, 1000, -64, 320,
+                8192, 0, 0, Set.of(near, missing), Set.of(), Set.of(), Set.of(), residents, Map.of(), 0, true);
+        var work = PredictionVoxyWorkPreparation.build(input);
+        assertEquals(List.of(near, missing), work.nearbyRendererTerrain());
+        assertEquals(List.of(missing), work.nearbyRendererGrids(),
+                "Ground geometry has its own turn while nearer material slices are in progress");
+    }
+
     @Test void basicCoverageCannotBecomeExactByIncreasingResolution() {
         var exact=PredictionVoxelFixtures.sample(64);
         var basic=PredictionSurfaceRefinement.basic(exact);
@@ -159,6 +176,28 @@ class PredictionSurfaceRefinementTest {
         }
     }
 
+    @Test void sameGridProgressCanPublishWithOrWithoutRetainedHaloData() {
+        var key = new PredictionTileKey(Level.OVERWORLD, 0, 0, 0);
+        var done = completeColumn(80);
+        var basic = PredictionSurfaceRefinement.basic(PredictionVoxelFixtures.sample(64));
+        var first = new ClientColumnSample[25];
+        var improved = new ClientColumnSample[25];
+        Arrays.fill(first, basic);
+        Arrays.fill(improved, basic);
+        improved[0] = done;
+        var old = new PredictionTile(key, new int[25], new int[25], first,
+                PredictionVoxelFixtures.flat(key, 4, 16, 64), new PredictionDepthBound(64, 64), 0, 1, 4, 16);
+        var next = new PredictionTile(key, new int[25], new int[25], improved,
+                PredictionVoxelFixtures.flat(key, 4, 16, 80), new PredictionDepthBound(64, 80), 0, 2, 4, 16);
+        var retained = new ClientColumnSample[36];
+        Arrays.fill(retained, basic);
+        retained[7] = done;
+        next.data().surfaceRefinement = retained;
+        assertTrue(PredictionSurfaceRefinement.advances(old, next));
+        assertFalse(PredictionSurfaceRefinement.advances(next, old));
+        assertFalse(PredictionSurfaceRefinement.advances(next, next));
+    }
+
     @Test void croppedHaloProgressSurvivesPublicationAndCannotBecomeReadyEarly() {
         var key=new PredictionTileKey(Level.OVERWORLD,-1,-1,0);
         var full=new ClientColumnSample[36];Arrays.fill(full,completeColumn(80));
@@ -181,7 +220,8 @@ class PredictionSurfaceRefinementTest {
                 assertTrue(cache.writeTerrainLater(lease,new PredictionDiskCache.TerrainData(samples,Long.MIN_VALUE,null,null,null)).get());
                 var saved=cache.readTerrainData(lease,0);
                 assertArrayEquals(samples,saved.samples());assertTrue(PredictionSurfaceRefinement.pending(saved.samples()));
-                var completed=samples.clone();completed[0]=completeColumn(80);
+                var completed = samples.clone();
+                Arrays.fill(completed, 0, PredictionSurfaceRefinement.checkpointColumns(completed.length), completeColumn(80));
                 assertTrue(cache.writeTerrainLater(lease,new PredictionDiskCache.TerrainData(completed,Long.MIN_VALUE,null,null,null)).get());
                 assertFalse(cache.writeTerrainLater(lease,new PredictionDiskCache.TerrainData(samples,Long.MIN_VALUE,null,null,null)).get());
                 assertEquals(80,cache.readTerrainData(lease,0).samples()[0].surfaceY());

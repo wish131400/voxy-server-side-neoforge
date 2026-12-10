@@ -150,6 +150,23 @@ class VoxyRealCoveragePersistenceTest {
         }
     }
 
+    @Test void aBorrowedCoverageReaderSeesRestoredProofAndExpiresOnDisconnect() {
+        Session original = session("borrowed-coverage");
+        VoxyRealCoveragePersistence.committed(original.engine, -3, 2, 5);
+        image(original, 4, -3, 2, 5, image(4), true, true);
+        VoxyRealCoveragePersistence.reset();
+        Session restored = session("borrowed-coverage");
+        var reader = VoxyRealCoveragePersistence.binding(restored.engine);
+        assertNotNull(reader);
+        assertFalse(reader.contains(-3, 2, 5, 4));
+        image(restored, 4, -3, 2, 5, image(4), false, true);
+        assertTrue(reader.contains(-3, 2, 5, 4));
+        assertEquals(1 << 3, reader.coverageMask(-3, -1, 5, 8, 4));
+        VoxyRealCoveragePersistence.reset();
+        assertFalse(reader.contains(-3, 2, 5, 4));
+        assertEquals(0, reader.coverageMask(-3, -1, 5, 8, 4));
+    }
+
     @Test void airNeedsASavedImageAndOldNativeImagesNeverGainNewCoverage() {
         Session a = session("air");
         VoxyRealCoveragePersistence.committed(a.engine, 0, 0, 0);

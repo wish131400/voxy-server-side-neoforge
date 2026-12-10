@@ -153,7 +153,7 @@ final class PredictionVoxelCache {
         // Finished publications release their halo. Compare them as a complete full grid,
         // otherwise a nearly finished saved halo could outrank the cropped final samples.
         if (!PredictionSurfaceRefinement.pending(progress)) complete=(tile.axis()+2)*(tile.axis()+2);
-        return tile.axis() * (66*66+1)*2 + complete*2
+        return tile.axis() * PredictionSurfaceRefinement.QUALITY_STRIDE * 2 + complete * 2
                 + (tile.surfaceComplete() && !tile.approximateDecorations() ? 1 : 0);
     }
 
@@ -236,8 +236,9 @@ final class PredictionVoxelCache {
     static Data read(DataInputStream in, PredictionTileKey key, int settings, byte[] identity, byte[] catalog,
                      PredictionDiskCache disk, int version) throws IOException {
         int axis = count(in.readInt(), 64);
-        if (axis == 0 || (axis & (axis-1)) != 0 || in.readInt() != settings
-                || !Arrays.equals(identity, in.readNBytes(32))) throw new IOException("voxel content identity changed");
+        if (axis == 0 || (axis & (axis-1)) != 0) throw new IOException("voxel axis invalid");
+        if (in.readInt() != settings) throw new IOException("voxel settings changed");
+        if (!Arrays.equals(identity, in.readNBytes(32))) throw new IOException("voxel world or tag identity changed");
         byte[] storedCatalog = in.readBoolean() ? in.readNBytes(32) : null;
         if (!Arrays.equals(catalog, storedCatalog)) throw new IOException("voxel template catalog changed");
         // Hash the canonical body while decoding it. Settings, world identity and catalog

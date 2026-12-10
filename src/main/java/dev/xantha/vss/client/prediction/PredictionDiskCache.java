@@ -4,6 +4,7 @@ import com.google.gson.JsonParser;
 import com.mojang.serialization.JsonOps;
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.config.VSSClientConfig;
+import java.util.Map;
 import java.io.*;
 import java.nio.file.*;
 import java.util.*;
@@ -43,6 +44,7 @@ final class PredictionDiskCache implements AutoCloseable {
     private static final class Shared {
         volatile PredictionDiskCache owner;
         PredictionRegionStorage regions;
+        PredictionVoxelStorage voxels;
         final Set<Key> migrations = new HashSet<>();
         boolean maintenanceQueued;
         final Map<Key, Entry> active = new HashMap<>();
@@ -109,6 +111,7 @@ final class PredictionDiskCache implements AutoCloseable {
     private static final Object WRITE_BUDGET = new Object();
     private final Object pendingLock = new Object();
     private final Map<Key, PendingWrite> pendingWrites = new HashMap<>();
+    private PendingWrite activeWrite;
     private final Map<Key, Integer> terrainWriteColumns = new LinkedHashMap<>(256, .75F, true);
     private record VoxelIdentity(int settings, String content) { }
     private final Map<Key, VoxelIdentity> voxelWriteIdentities = new LinkedHashMap<>(256, .75F, true);
@@ -143,6 +146,8 @@ final class PredictionDiskCache implements AutoCloseable {
         final int version;
         final Encoder encoder;
         final long bytes;
+        int quality;
+        VoxelIdentity namespace;
         final CompletableFuture<Boolean> result = new CompletableFuture<>();
         PendingWrite(Lease lease, int version, Encoder encoder, long bytes) {
             this.lease = lease; this.version = version; this.encoder = encoder; this.bytes = bytes;
@@ -153,7 +158,9 @@ final class PredictionDiskCache implements AutoCloseable {
     private final ArrayDeque<Key> probeQueue = new ArrayDeque<>();
     private final Map<Key, Long> pendingProbes = new HashMap<>();
     private boolean probing;
+    private volatile long readyProbeRevision;
     private CompletableFuture<Void> probesFinished = CompletableFuture.completedFuture(null);
+    private record TerrainProbe(Lease lease, long revision) { }
 
     /** Header-only batch lookup; hints never replace the validated read or its lease. */
     void probeTerrain(Collection<Key> candidates) {
@@ -171,7 +178,7 @@ final class PredictionDiskCache implements AutoCloseable {
     }
 
     private void probeNextBatch() {
-        List<Lease> batch = new ArrayList<>();
+        List<TerrainProbe> batch = new ArrayList<>();
         synchronized (shared) {
             if (closed || shared.owner != this) {
                 probeQueue.clear(); pendingProbes.clear(); probesFinished.complete(null);
@@ -183,44 +190,60 @@ final class PredictionDiskCache implements AutoCloseable {
                 if (key.kind != 0 || terrainHints.containsKey(key) || shared.invalidations.containsKey(key)) {
                     pendingProbes.remove(key); continue;
                 }
-                batch.add(lease(key));
-                if (batch.size() == 128) break;
+                Lease lease = lease(key);
+                batch.add(new TerrainProbe(lease, lease.entry.hintRevision));
+                if (batch.size() == PredictionVoxelStorage.HEADER_BATCH_SIZE) break;
             }
             if (batch.isEmpty()) { probesFinished.complete(null); return; }
             probing = true;
         }
         PROBES.execute(() -> {
+            boolean found = false;
             try {
-                for (Lease lease : batch) try (lease) {
-                    long hintRevision;
-                    synchronized (shared) { hintRevision = lease.entry.hintRevision; }
-                    int axis = 0;
-                    if (lease.valid() && lease.readable) {
-                        axis = voxelHeaderAxis(lease.key);
-                        try {
-                            byte[] header = shared.regions.header(lease.key);
-                            if (header != null) try (var input = new DataInputStream(new ByteArrayInputStream(header))) {
-                                int magic = input.readInt(), version = input.readInt();
-                                if (magic == MAGIC && version >= 1 && version <= SCHEMA && input.readLong() == fingerprint
-                                        && input.readInt() == 0 && input.readInt() == lease.key.x
-                                        && input.readInt() == lease.key.z && input.readInt() == lease.key.detail) {
-                                    int count = input.readInt(), candidate = (int) Math.sqrt(count) - 2;
-                                    if (candidate > 0 && candidate <= 64 && (candidate & (candidate - 1)) == 0
-                                            && (candidate + 2) * (candidate + 2) == count) axis = Math.max(axis, candidate);
-                                }
-                            }
-                        } catch (IOException | RuntimeException ignored) { }
+                byte[][] voxelHeaders;
+                try {
+                    voxelHeaders = shared.voxels.headers(batch.stream().map(probe -> probe.lease.key).toList());
+                } catch (IOException | RuntimeException failure) {
+                    error(failure);
+                    voxelHeaders = null;
+                }
+                var legacyKeys = new ArrayList<Key>();
+                int[] axes = new int[batch.size()];
+                for (int i = 0; i < batch.size(); i++) {
+                    var lease = batch.get(i).lease;
+                    if (!lease.valid() || !lease.readable) continue;
+                    byte[] header = voxelHeaders == null ? null : voxelHeaders[i];
+                    axes[i] = voxelHeaderAxis(lease.key, header);
+                    if (axes[i] < VssLodLayout.TILE_QUADS) {
+                        // A database record shadows its old voxel copy. Legacy terrain
+                        // may still have a higher sampling axis than a saved preview.
+                        if (header == null) legacyKeys.add(Key.voxels(lease.key.x, lease.key.z, lease.key.detail));
+                        legacyKeys.add(lease.key);
+                    }
+                }
+                var legacyHeaders = shared.regions.headers(legacyKeys);
+                for (int i = 0; i < batch.size(); i++) {
+                    var probe = batch.get(i);
+                    var lease = probe.lease;
+                    if (!lease.valid() || !lease.readable) continue;
+                    int axis = axes[i];
+                    if (axis < VssLodLayout.TILE_QUADS) {
+                        axis = Math.max(axis, voxelHeaderAxis(lease.key,
+                                legacyHeaders.get(Key.voxels(lease.key.x, lease.key.z, lease.key.detail))));
+                        axis = Math.max(axis, terrainHeaderAxis(lease.key, legacyHeaders.get(lease.key)));
                     }
                     synchronized (shared) {
                         // A commit may have replaced the header while this reader was in flight.
-                        if (lease.valid() && lease.readable && lease.entry.hintRevision == hintRevision
-                                && !terrainHints.containsKey(lease.key)) rememberTerrain(lease.key, axis);
-                        pendingProbes.remove(lease.key);
+                        if (lease.valid() && lease.entry.hintRevision == probe.revision && !terrainHints.containsKey(lease.key)) {
+                            rememberTerrain(lease.key, axis);
+                            found |= axis > 0;
+                        }
                     }
                 }
             } finally {
                 synchronized (shared) {
-                    for (Lease lease : batch) { lease.close(); pendingProbes.remove(lease.key); }
+                    for (var probe : batch) { probe.lease.close(); pendingProbes.remove(probe.lease.key); }
+                    if (found) readyProbeRevision++;
                     probing = false;
                     // Yield between caches, without waiting for a planner tick.
                     probeNextBatch();
@@ -229,8 +252,36 @@ final class PredictionDiskCache implements AutoCloseable {
         });
     }
 
+    long readyProbeRevision() { return readyProbeRevision; }
+
+    private int terrainHeaderAxis(Key key, byte[] header) {
+        try {
+            if (header != null) try (var input = new DataInputStream(new ByteArrayInputStream(header))) {
+                int magic = input.readInt(), version = input.readInt();
+                if (magic == MAGIC && version >= 1 && version <= SCHEMA && input.readLong() == fingerprint
+                        && input.readInt() == 0 && input.readInt() == key.x
+                        && input.readInt() == key.z && input.readInt() == key.detail) {
+                    int count = input.readInt(), axis = (int) Math.sqrt(count) - 2;
+                    if (axis > 0 && axis <= 64 && (axis & (axis - 1)) == 0 && (axis + 2) * (axis + 2) == count)
+                        return axis;
+                }
+            }
+        } catch (IOException | RuntimeException ignored) { }
+        return 0;
+    }
+
     boolean terrainProbePending(Key key) {
         synchronized (shared) { return !closed && shared.owner == this && pendingProbes.containsKey(key); }
+    }
+
+    boolean terrainProbesPending() {
+        synchronized (shared) { return !pendingProbes.isEmpty(); }
+    }
+
+    boolean terrainKnownMissing(Key key) {
+        synchronized (shared) {
+            return !closed && shared.owner == this && terrainHints.getOrDefault(key, -1) == 0;
+        }
     }
 
     /** An optional cache lookup cannot indefinitely hold back the first terrain. */
@@ -250,11 +301,10 @@ final class PredictionDiskCache implements AutoCloseable {
         }
     }
 
-    private int voxelHeaderAxis(Key terrain) {
+    private int voxelHeaderAxis(Key terrain, byte[] header) {
         Key key = Key.voxels(terrain.x,terrain.z,terrain.detail);
         synchronized (shared) { if (shared.invalidations.containsKey(key)) return 0; }
         try {
-            byte[] header = shared.regions.header(key);
             if (header != null) try (var input = new DataInputStream(new ByteArrayInputStream(header))) {
                 int magic=input.readInt(), version=input.readInt();
                 if (magic == MAGIC && (version == PredictionVoxelCache.VERSION || version == 11 || version == 10)
@@ -309,7 +359,12 @@ final class PredictionDiskCache implements AutoCloseable {
                 }
                 rememberVoxelIdentity(lease.key,settings,identity);
             }
-            var result=defer(lease,bytes,PredictionVoxelCache.quality(tile), () -> {
+            int quality = PredictionVoxelCache.quality(tile);
+            int stride = PredictionSurfaceRefinement.QUALITY_STRIDE * 2;
+            int gridColumns = (tile.cellAxis() + 2) * (tile.cellAxis() + 2);
+            int checkpointAdvance = (quality % stride) / 2 < gridColumns
+                    ? PredictionSurfaceRefinement.checkpointColumns(gridColumns) * 2 : 0;
+            var result = defer(lease, bytes, quality, stride, checkpointAdvance, () -> {
                 var snapshot = PredictionVoxelCache.Data.snapshot(tile);
                 return new PendingWrite(retain(lease),PredictionVoxelCache.VERSION,
                         output -> PredictionVoxelCache.writeAndDigest(output,snapshot,settings,identity,templateIdentity,this,tile.data()),bytes);
@@ -366,7 +421,9 @@ final class PredictionDiskCache implements AutoCloseable {
         var previous = shared.owner;
         if (previous != null && previous.finishing) previous.finished.join();
         synchronized (shared) {
-            if (shared.regions == null) shared.regions = new PredictionRegionStorage(this.root);
+            if (shared.voxels == null) shared.voxels = new PredictionVoxelStorage(this.root);
+            else shared.voxels.reopen();
+            if (shared.regions == null) shared.regions = new PredictionRegionStorage(this.root, shared.voxels.regionOnly());
             shared.active.values().forEach(entry -> entry.valid = false);
             shared.active.clear();
             shared.owner = this;
@@ -515,7 +572,11 @@ final class PredictionDiskCache implements AutoCloseable {
             return CompletableFuture.completedFuture(false);
         long bytes = bytesOf(terrain);
         boolean colors = terrain.colorsMatch(terrain.colorFingerprint());
-        return defer(lease, bytes, PredictionSurfaceRefinement.quality(terrain.samples()), () -> {
+        int quality = PredictionSurfaceRefinement.quality(terrain.samples());
+        int stride = PredictionSurfaceRefinement.QUALITY_STRIDE;
+        int checkpointAdvance = quality % stride < terrain.samples().length
+                ? PredictionSurfaceRefinement.checkpointColumns(terrain.samples().length) : 0;
+        return defer(lease, bytes, quality, stride, checkpointAdvance, () -> {
             var snapshot = new TerrainData(terrain.samples().clone(), terrain.colorFingerprint(),
                     colors ? terrain.surfaceTints().clone() : null, colors ? terrain.foliageTints().clone() : null,
                     colors ? terrain.waterTints().clone() : null);
@@ -615,7 +676,7 @@ final class PredictionDiskCache implements AutoCloseable {
     CompletableFuture<Boolean> writeSurfaceLater(Lease lease, Map<BlockPos, BlockState> blocks, boolean canonical) {
         if (blocks.size() > MAX_BLOCKS) return CompletableFuture.completedFuture(false);
         long bytes = 128L + blocks.size() * 112L;
-        return defer(lease, bytes, 0, () -> {
+        return defer(lease, bytes, 0, 1, 0, () -> {
             Map<BlockPos, BlockState> snapshot = new LinkedHashMap<>();
             blocks.forEach((pos, state) -> snapshot.put(pos.immutable(), state));
             return new PendingWrite(retain(lease), canonical ? 5 : 3, surfaceEncoder(snapshot), bytes);
@@ -630,13 +691,20 @@ final class PredictionDiskCache implements AutoCloseable {
     }
 
     private CompletableFuture<Boolean> defer(Lease lease, long bytes, int columns,
+                                             int stride, int checkpointAdvance,
                                              java.util.function.Supplier<PendingWrite> snapshot) {
         PendingWrite superseded = null;
         try {
             synchronized (pendingLock) {
                 synchronized (shared) {
-                    if (!lease.valid() || finishing || Thread.currentThread().isInterrupted()
-                            || columns > 0 && columns < terrainWriteColumns.getOrDefault(lease.key, 0))
+                    if (!lease.valid() || finishing || Thread.currentThread().isInterrupted())
+                        return CompletableFuture.completedFuture(false);
+                    int previousQuality = Math.max(terrainWriteColumns.getOrDefault(lease.key, 0),
+                            Math.max(pendingQuality(pendingWrites.get(lease.key), lease), pendingQuality(activeWrite, lease)));
+                    if (columns > 0 && columns < previousQuality) return CompletableFuture.completedFuture(false);
+                    boolean decorationCompleted = lease.key.kind == 4 && (previousQuality & 1) == 0 && (columns & 1) == 1;
+                    if (checkpointAdvance > 0 && previousQuality > 0 && columns / stride == previousQuality / stride
+                            && columns - previousQuality < checkpointAdvance && !decorationCompleted)
                         return CompletableFuture.completedFuture(false);
                 }
                 PendingWrite previous = pendingWrites.get(lease.key);
@@ -653,7 +721,8 @@ final class PredictionDiskCache implements AutoCloseable {
                     write = snapshot.get();
                     synchronized (shared) {
                         if (!write.lease.valid()) return CompletableFuture.completedFuture(false);
-                        if (columns > 0) rememberWriteColumns(lease.key, columns);
+                        write.quality = columns;
+                        write.namespace = voxelWriteIdentities.get(lease.key);
                     }
                     pendingWrites.put(lease.key, write);
                     if (previous != null) {
@@ -679,6 +748,12 @@ final class PredictionDiskCache implements AutoCloseable {
             error(failure);
             return CompletableFuture.completedFuture(false);
         } finally { if (superseded != null) superseded.result.complete(false); }
+    }
+
+    // Called with both queue and metadata locks held.
+    private int pendingQuality(PendingWrite write, Lease lease) {
+        return write != null && write.lease.key.equals(lease.key) && write.lease.entry == lease.entry
+                && Objects.equals(write.namespace, voxelWriteIdentities.get(lease.key)) ? write.quality : 0;
     }
 
     private void rememberWriteColumns(Key key, int columns) {
@@ -718,6 +793,7 @@ final class PredictionDiskCache implements AutoCloseable {
                 }
             }
             pendingWrites.remove(key);
+            activeWrite = write;
         }
         if (write == null) return;
         boolean committed = false;
@@ -726,12 +802,27 @@ final class PredictionDiskCache implements AutoCloseable {
             if (!write.lease.valid()) return;
             long started = System.nanoTime();
             deferredEncodes.increment();
-            try { temporary = encodeTemporary(write.lease, write.version, write.encoder); }
+            try {
+                if (key.kind == 4) {
+                    var bytes = new ByteArrayOutputStream();
+                    encode(write.lease, write.version, write.encoder, bytes);
+                    committed = commitVoxel(write.lease, bytes.toByteArray());
+                } else temporary = encodeTemporary(write.lease, write.version, write.encoder);
+            }
             finally { deferredEncodeNanos.add(System.nanoTime() - started); }
-            committed = commit(write.lease, temporary);
+            if (temporary != null) committed = commit(write.lease, temporary);
+            if (committed && write.quality > 0) {
+                synchronized (shared) {
+                    if (write.lease.valid() && Objects.equals(write.namespace, voxelWriteIdentities.get(key)))
+                        rememberWriteColumns(key, write.quality);
+                }
+            }
         } catch (IOException | RuntimeException failure) { error(failure); }
         finally {
             deleteTemporary(temporary);
+            synchronized (pendingLock) {
+                activeWrite = null;
+            }
             releaseWrites(1, write.bytes);
             write.result.complete(committed);
         }
@@ -780,7 +871,7 @@ final class PredictionDiskCache implements AutoCloseable {
         // Buffer decompressed bytes too: DataInputStream.readInt otherwise
         // enters the inflater once per byte for every column field.
         try {
-            var record = shared.regions.read(lease.key);
+            var record = readRecord(lease.key);
             if (record == null) { missAbsent.increment(); misses.increment(); return null; }
             try (var input = new DataInputStream(new BufferedInputStream(
                     new InflaterInputStream(new ByteArrayInputStream(record.bytes())), 32 * 1024))) {
@@ -815,6 +906,14 @@ final class PredictionDiskCache implements AutoCloseable {
         return null;
     }
 
+    PredictionRegionStorage.Record readRecord(Key key) throws IOException {
+        if (key.kind == 4) {
+            byte[] data = shared.voxels.payload(key);
+            if (data != null) return new PredictionRegionStorage.Record(data, false);
+        }
+        return shared.regions.read(key);
+    }
+
     private boolean write(Lease lease, Encoder encoder) {
         return write(lease, schema(lease.key), encoder);
     }
@@ -847,28 +946,56 @@ final class PredictionDiskCache implements AutoCloseable {
     }
 
     private Path encodeTemporary(Lease lease, int version, Encoder encoder) throws IOException {
-        boolean templateRecord = (lease.key.kind == 1 || lease.key.kind == 2) && templateIdentity != null;
-        if (templateRecord) version = version >= 5 ? 7 : 8;
         Path temporary = null;
         try {
             Path target = file(lease.key);
             if (!Files.isDirectory(target.getParent())) Files.createDirectories(target.getParent());
             temporary = Files.createTempFile(target.getParent(), "pending-", ".tmp");
-            // Batch primitive writes before crossing into zlib, without changing
-            // the on-disk schema or retaining a whole decoded tile in the IO queue.
-            // Finished voxel/decoration records favor reload throughput; other schemas retain their compression policy.
-            var compressor = new java.util.zip.Deflater(lease.key.kind == 2 || lease.key.kind == 4 ? 1 : java.util.zip.Deflater.DEFAULT_COMPRESSION);
-            try (var output = new DataOutputStream(new BufferedOutputStream(
-                    new DeflaterOutputStream(new BufferedOutputStream(Files.newOutputStream(temporary)), compressor), 32 * 1024))) {
-                output.writeInt(MAGIC); output.writeInt(version); output.writeLong(fingerprint);
-                output.writeInt(lease.key.kind); output.writeInt(lease.key.x); output.writeInt(lease.key.z); output.writeInt(lease.key.detail);
-                if (templateRecord) output.write(templateIdentity);
-                encoder.write(output);
-            } finally { compressor.end(); }
+            encode(lease, version, encoder, new BufferedOutputStream(Files.newOutputStream(temporary)));
             Path completed = temporary;
             temporary = null;
             return completed;
         } finally { deleteTemporary(temporary); }
+    }
+
+    private void encode(Lease lease, int version, Encoder encoder, OutputStream target) throws IOException {
+        boolean templateRecord = (lease.key.kind == 1 || lease.key.kind == 2) && templateIdentity != null;
+        if (templateRecord) version = version >= 5 ? 7 : 8;
+        // Batch primitive writes before crossing into zlib. Voxel and decoration
+        // records favor reload throughput, while the other schemas retain their compression policy.
+        var compressor = new java.util.zip.Deflater(lease.key.kind == 2 || lease.key.kind == 4 ? 1 : java.util.zip.Deflater.DEFAULT_COMPRESSION);
+        try (var output = new DataOutputStream(new BufferedOutputStream(new DeflaterOutputStream(target, compressor), 32 * 1024))) {
+            output.writeInt(MAGIC); output.writeInt(version); output.writeLong(fingerprint);
+            output.writeInt(lease.key.kind); output.writeInt(lease.key.x); output.writeInt(lease.key.z); output.writeInt(lease.key.detail);
+            if (templateRecord) output.write(templateIdentity);
+            encoder.write(output);
+        } finally { compressor.end(); }
+    }
+
+    private boolean commitVoxel(Lease token, byte[] bytes) throws IOException {
+        synchronized (shared) {
+            if (!token.valid() || invalidated(token.key)) return false;
+        }
+        boolean usedVoxels = shared.voxels.canWrite();
+        if (usedVoxels) {
+            shared.voxels.write(token.key, bytes);
+        } else {
+            Files.createDirectories(root);
+            Path temporary = Files.createTempFile(root, "pending-voxel-", ".tmp");
+            try {
+                Files.write(temporary, bytes);
+                shared.regions.write(token.key, temporary);
+            } finally {
+                deleteTemporary(temporary);
+            }
+        }
+        if (!token.valid()) {
+            if (usedVoxels) shared.voxels.deleteAll(List.of(token.key));
+            else shared.regions.delete(token.key);
+            return false;
+        }
+        committed(token.key);
+        return token.valid();
     }
 
     private boolean commit(Lease token, Path completed) throws IOException {
@@ -884,15 +1011,19 @@ final class PredictionDiskCache implements AutoCloseable {
             shared.regions.delete(token.key);
             return false;
         }
+        committed(token.key);
+        return token.valid();
+    }
+
+    private void committed(Key key) {
         writes.increment();
         synchronized (shared) {
-            Key hint = token.key.kind == 4 ? Key.terrain(token.key.x,token.key.z,token.key.detail) : token.key;
+            Key hint = key.kind == 4 ? Key.terrain(key.x, key.z, key.detail) : key;
             terrainHints.remove(hint);
             Entry probingEntry = shared.active.get(hint);
             if (probingEntry != null) probingEntry.hintRevision++;
         }
         scheduleMaintenance();
-        return token.valid();
     }
 
     private void deleteTemporary(Path temporary) {
@@ -945,6 +1076,9 @@ final class PredictionDiskCache implements AutoCloseable {
             surfaces = new HashMap<>(shared.surfaceInvalidations);
         }
         var failures = shared.regions.deleteAll(pending.keySet());
+        var voxelKeys = pending.keySet().stream().filter(key -> key.kind == 4 && !failures.containsKey(key)).toList();
+        try { shared.voxels.deleteAll(voxelKeys); }
+        catch (IOException failure) { for (Key key : voxelKeys) failures.put(key, failure); }
         var surfaceFailures = shared.regions.deleteSurfaces(surfaces.keySet());
         for (var entry : pending.entrySet()) {
             IOException failure = failures.get(entry.getKey());
@@ -991,19 +1125,31 @@ final class PredictionDiskCache implements AutoCloseable {
     }
 
     private void scheduleMaintenance() {
-        if (!shared.regions.hasMaintenance()) return;
+        if (!shared.regions.hasMaintenance() && !shared.voxels.hasMaintenance()) return;
         synchronized (shared) {
             if (shared.maintenanceQueued || closed || shared.owner != this) return;
             shared.maintenanceQueued = true;
+            long delayMillis = 1000L;
+            if (!shared.regions.hasMaintenance()) {
+                long remainingNanos = MAINTENANCE_IDLE_NANOS - (System.nanoTime() - lastDemandNanos);
+                if (remainingNanos > 1_000_000_000L) {
+                    delayMillis = Math.min(TimeUnit.NANOSECONDS.toMillis(remainingNanos),
+                            TimeUnit.NANOSECONDS.toMillis(MAINTENANCE_IDLE_NANOS));
+                }
+            }
             COMPACTIONS.schedule(() -> {
                 try {
-                    if (maintenanceIdle()) shared.regions.compactOne(this::maintenanceIdle);
+                    if (maintenanceIdle()) {
+                        shared.voxels.maintain();
+                        shared.regions.compactOne(this::maintenanceIdle);
+                    }
+                    else shared.regions.compactOne(() -> !closed && shared.owner == this, true);
                 } catch (IOException | RuntimeException failure) { error(failure); }
                 finally {
                     synchronized (shared) { shared.maintenanceQueued = false; }
                     if (!closed && shared.owner == this) scheduleMaintenance();
                 }
-            }, 1, TimeUnit.SECONDS);
+            }, delayMillis, TimeUnit.MILLISECONDS);
         }
     }
 
@@ -1128,6 +1274,11 @@ final class PredictionDiskCache implements AutoCloseable {
             + ",missReason={absent=" + missAbsent.sum() + ",stale=" + missStale.sum()
             + ",identity=" + missIdentity.sum() + ",corrupt=" + missCorrupt.sum()
             + ",raced=" + missRaced.sum() + "}"; }
+    Map<String, Long> missReasons() {
+        return Map.of("absent", missAbsent.sum(), "stale", missStale.sum(), "identity",
+                missIdentity.sum(), "corrupt", missCorrupt.sum(), "raced", missRaced.sum());
+    }
+
     Path root() { return root; }
     long hits() { return hits.sum(); }
     void flush() {
@@ -1192,8 +1343,11 @@ final class PredictionDiskCache implements AutoCloseable {
                 probesFinished.thenRun(() -> COMMITS.execute(() -> {
                     // All accepted header reads have ended before handles can close.
                     // Storage methods synchronize with builders and a newly opened session.
-                    synchronized (shared) { if (shared.owner != null) return; }
-                    try { shared.regions.close(); } catch (IOException failure) { error(failure); }
+                    synchronized (shared) {
+                        if (shared.owner != null) return;
+                        try { shared.regions.close(); } catch (IOException failure) { error(failure); }
+                        try { shared.voxels.close(); } catch (IOException failure) { error(failure); }
+                    }
                 }));
             }
         }

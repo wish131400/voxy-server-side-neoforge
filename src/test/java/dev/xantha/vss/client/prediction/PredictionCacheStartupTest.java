@@ -80,6 +80,49 @@ class PredictionCacheStartupTest {
         }
     }
 
+    @Test void startupGateAllowsExistingCacheAndExpiresWithNewGenerationWaiting() throws Exception {
+        var sampler = generating(new AtomicInteger());
+        try (var disk = new PredictionDiskCache(directory, 77);
+             var manager = new PredictionTileManager(PROFILE.levelKey(), sampler, budget(), disk, cpu())) {
+            var layout = (VssLodLayout) field("layout").get(manager);
+            int coarse = layout.levelCount() - 1;
+            var cached = new PredictionTileKey(PROFILE.levelKey(), 0, 0, coarse);
+            var fresh = new PredictionTileKey(PROFILE.levelKey(), -1, 0, coarse);
+            setup(manager, cached);
+            setup(manager, fresh);
+            try (var lease = disk.lease(PredictionDiskCache.Key.terrain(0, 0, coarse))) {
+                var samples = new ClientColumnSample[18 * 18];
+                Arrays.fill(samples, PredictionVoxelFixtures.sample(64));
+                assertTrue(disk.writeTerrain(lease, new PredictionDiskCache.TerrainData(samples, Long.MIN_VALUE,
+                        null, null, null)));
+            }
+            field("scheduledPlan").set(manager, List.of(cached, fresh));
+            field("mediumCoverage").set(manager, PredictionMediumCoverage.plan(List.of(cached, fresh), layout));
+            var update = PredictionTileManager.class.getDeclaredMethod("updateStartupCache", long.class);
+            update.setAccessible(true);
+            disk.probeTerrain(List.of(PredictionDiskCache.Key.terrain(0, 0, coarse)));
+            disk.flush();
+            long start = System.nanoTime();
+            field("startupCacheStarted").setLong(manager, start);
+            field("startupCacheState").set(manager, "restoring");
+            enqueue(manager, fresh, false);
+            assertEquals(0, manager.pendingCount());
+            // This is the ordinary admission path used by Voxy demand. Its
+            // saved terrain must enter the cache executor even during startup.
+            enqueue(manager, cached, false);
+            await(manager);
+            assertEquals(1, manager.readyCount());
+
+            update.invoke(manager, start + TimeUnit.SECONDS.toNanos(5));
+            assertEquals("timeout", field("startupCacheState").get(manager));
+            enqueue(manager, fresh, false);
+            await(manager);
+            assertEquals(2, manager.readyCount());
+            update.invoke(manager, start + TimeUnit.SECONDS.toNanos(6));
+            assertEquals("timeout", field("startupCacheState").get(manager));
+        }
+    }
+
     @Test void promotionRejectsDifferentNamespacesPalettesOrVoxelIdentityAndClosedManagerCannotRevive() throws Exception {
         var context=cacheSampler(PROFILE);var replacement=generating(new AtomicInteger());
         try(var manager=new PredictionTileManager(PROFILE.levelKey(),context,budget(),null,cpu())) {

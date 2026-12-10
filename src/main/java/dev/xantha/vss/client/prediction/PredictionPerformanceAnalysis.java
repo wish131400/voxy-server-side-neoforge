@@ -10,12 +10,12 @@ import java.util.Map;
 final class PredictionPerformanceAnalysis {
     private PredictionPerformanceAnalysis() { }
 
-    static double number(Map<String, ?> map, String key) {
+    static double number(Map<?, ?> map, String key) {
         Object value = map.get(key);
         return value instanceof Number n ? n.doubleValue() : 0;
     }
 
-    static double delta(Map<String, ?> current, Map<String, ?> previous, String key) {
+    static double delta(Map<?, ?> current, Map<?, ?> previous, String key) {
         if (!current.containsKey(key) || !previous.containsKey(key)) return 0;
         return Math.max(0, number(current, key) - number(previous, key));
     }
@@ -29,7 +29,34 @@ final class PredictionPerformanceAnalysis {
                 + delta(current, previous, "backgroundCpuNanos")) / (seconds * 1e9));
         for (String key : List.of("sample", "surface", "mesh", "pack", "disk", "native", "color", "exterior", "queueWait"))
             result.put(key + "WallMsPerSecond", delta(current, previous, key + "Nanos") / (seconds * 1e6));
+        if (current.get("voxyOverlay") instanceof Map<?, ?> overlay && previous.get("voxyOverlay") instanceof Map<?, ?> priorOverlay)
+            addVoxyRates(result, overlay, priorOverlay, seconds);
         return Map.copyOf(result);
+    }
+
+    private static void addVoxyRates(Map<String, Object> rates, Map<?, ?> current, Map<?, ?> previous, double seconds) {
+        for (String key : List.of("meshTasksQueuedTotal", "snapshotCacheHits", "snapshotCacheMisses",
+                "versionInvalidations", "sectionsComposed", "notificationCompositions",
+                "keyRemeshNotifications", "meshOccupancyNotifications")) {
+            if (current.containsKey(key) && previous.containsKey(key))
+                rates.put(key + "PerSecond", delta(current, previous, key) / seconds);
+        }
+        // Use completed lookups as the denominator so a lookup straddling two samples cannot inflate the rate.
+        double hits = delta(current, previous, "snapshotCacheHits");
+        double misses = delta(current, previous, "snapshotCacheMisses");
+        if (current.containsKey("snapshotCacheMisses") && previous.containsKey("snapshotCacheMisses") && hits + misses > 0)
+            rates.put("compositionCacheHitRate", hits / (hits + misses));
+
+        if (current.get("meshResults") instanceof Map<?, ?> meshes && previous.get("meshResults") instanceof Map<?, ?> priorMeshes) {
+            for (String key : List.of("meshTasksQueuedWhilePending", "meshEffectiveUploads", "meshEmptyResults",
+                    "meshSupersededResults", "meshRejectedResults", "meshUnclassifiedResults")) {
+                if (meshes.containsKey(key) && priorMeshes.containsKey(key))
+                    rates.put(key + "PerSecond", delta(meshes, priorMeshes, key) / seconds);
+            }
+            double uploaded = delta(meshes, priorMeshes, "meshEffectiveUploads");
+            if (uploaded > 0 && current.containsKey("meshTasksQueuedTotal") && previous.containsKey("meshTasksQueuedTotal"))
+                rates.put("meshQueuedPerEffectiveUpload", delta(current, previous, "meshTasksQueuedTotal") / uploaded);
+        }
     }
 
     @SuppressWarnings("unchecked")

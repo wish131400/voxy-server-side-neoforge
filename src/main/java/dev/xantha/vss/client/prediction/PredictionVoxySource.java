@@ -187,9 +187,6 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     // Requests come from the node thread, never call the manager while holding this lock.
     // Y requests share one horizontal sampling job. Keep detail until leaving the horizon.
     private final PredictionVoxyDetailQueue details = new PredictionVoxyDetailQueue(4096);
-    private Set<Detail> detailSnapshot = Set.of();
-    private boolean detailChanged;
-    private long detailSnapshotRevision = -1;
     private double cameraX, cameraZ;
     private int radius = VssLodLayout.MAX_DISTANCE_BLOCKS;
     private volatile PredictionVoxyHorizon horizon;
@@ -386,6 +383,15 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     private VoxyPredictionBridge.Mapper lastMapper;
     private boolean closed;
     private DetailInput observedView;
+    private long viewSettledAt;
+    private boolean settledViewDemand;
+    private static final int VIEW_PREFETCH_LIMIT = 128;
+    private List<PredictionTileKey> viewPrefetch = List.of();
+    private int nextViewPrefetch;
+    private final Set<Detail> pendingViewPrefetch = new HashSet<>();
+    private final Map<Detail, Long> rendererDemand = new HashMap<>();
+    private Map<Detail, Long> rendererDemandSnapshot = Map.of();
+    private boolean rendererDemandChanged;
     private long viewDemandBuilds,viewDemandTargets;
     private volatile boolean detailLoading = true;
     void detailLoading(boolean allowed) { detailLoading = allowed; }
@@ -395,9 +401,26 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     record DetailInput(double x,double z,VssLodLayout layout,PredictionWorkView view,
             net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension,
             VssLodFocus focus,double minY,double maxY) { }
+    record DemandUpdate(Set<Detail> details, Map<Detail, Long> rendererDemand) { }
+
+    DemandUpdate refreshDemand(DetailInput input) {
+        refreshDetails(input);
+        synchronized (this) {
+            if (rendererDemandChanged) {
+                rendererDemandSnapshot = Map.copyOf(rendererDemand);
+                rendererDemandChanged = false;
+            }
+            return new DemandUpdate(detailRequests(), rendererDemandSnapshot);
+        }
+    }
+
     /** Runs on the preparation worker. No caller holds the manager monitor while acquiring this source. */
     PredictionVoxyDetailQueue.Changes refreshDetails(DetailInput input) {
-        boolean changed;
+        return refreshDetails(input, System.nanoTime());
+    }
+
+    PredictionVoxyDetailQueue.Changes refreshDetails(DetailInput input, long now) {
+        boolean changed, settled;
         synchronized(this) {
             if(closed)return new PredictionVoxyDetailQueue.Changes(List.of(),List.of());
             changed=detailLoading && (observedView==null || !input.layout().equals(observedView.layout())
@@ -406,30 +429,64 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                     || !Objects.equals(input.focus(),observedView.focus())
                     || input.minY()!=observedView.minY() || input.maxY()!=observedView.maxY()
                     || (input.view()==null ? observedView.view()!=null : input.view().changedFrom(observedView.view())));
-            if(!detailLoading)observedView=null;
+            if (!detailLoading) {
+                observedView = null;
+                viewPrefetch = List.of();
+                nextViewPrefetch = 0;
+            }
+            if (changed || !detailLoading) {
+                viewSettledAt = now;
+                settledViewDemand = false;
+            }
+            settled = detailLoading && !changed && !settledViewDemand && input.view() != null
+                    && input.view().hasProjection() && now - viewSettledAt >= PredictionIdleRefinement.SETTLE_NANOS;
         }
-        // Traversal is pure and can be larger during a zoom. Never hold the
-        // source monitor while walking it; mesh workers and publication share it.
-        var visible=changed ? PredictionVoxyViewDemand.build(input) : List.<PredictionTileKey>of();
+        // Submit the normal view immediately, then a finer visible ring after
+        // settling. Both use the same bounded Voxy demand queue.
+        var visible = changed || settled ? PredictionVoxyViewDemand.build(input, settled) : List.<PredictionTileKey>of();
         window(input.x(),input.z(),input.layout().maxDistanceBlocks());
         synchronized(this) {
             if(closed)return new PredictionVoxyDetailQueue.Changes(List.of(),List.of());
             detailPriority(input.view(),input.layout(),input.dimension(),input.focus(),input.minY(),input.maxY());
-            if(changed && detailLoading) {
+            if ((changed || settled) && detailLoading) {
                 observedView=input;viewDemandBuilds++;viewDemandTargets=visible.size();
-                for(var key:visible) {
-                    int chunks=input.layout().tileBlocks(key.lod())/16;
-                    if(ClientPredictionState.hasSettledExactCoverageBox(input.dimension(),key.tileX()*chunks,key.tileZ()*chunks,
-                            (key.tileX()+1)*chunks-1,(key.tileZ()+1)*chunks-1))continue;
-                    boolean ready=requestDetail(key.lod()+1,key.tileX(),key.tileZ(),
-                            (x,z)->ClientPredictionState.hasSettledExactCoverage(input.dimension(),x,z),false);
-                    // A complete finer cover already supplies this region. Do not
-                    // pin a missing parent and make the manager regenerate it.
-                    if(ready && !tiles.containsKey(key))continue;
-                    if(details.observe(new Detail(key.tileX(),key.tileZ(),key.lod()),ready))detailChanged=true;
+                settledViewDemand = settled;
+                if (changed) {
+                    pendingViewPrefetch.removeIf(key -> {
+                        var tile = new PredictionTileKey(input.dimension(), key.x(), key.z(), key.lod());
+                        if (key.lod() < input.layout().levelCount()
+                                && input.view() != null && input.view().band(tile, input.layout(), input.focus(),
+                                    input.minY(), input.maxY()) <= PredictionWorkView.BUFFER) return false;
+                        details.removePending(key);
+                        return true;
+                    });
                 }
+                viewPrefetch = visible;
+                nextViewPrefetch = 0;
             }
+            if (detailLoading) refillViewPrefetch(input);
             return detailChanges();
+        }
+    }
+
+    // View guesses have a bounded admission window. Native renderer requests
+    // can promote an existing guess and enter the shared queue independently.
+    private void refillViewPrefetch(DetailInput input) {
+        pendingViewPrefetch.removeIf(key -> !details.waitingFor(key));
+        for (int checked = 0; checked < VIEW_PREFETCH_LIMIT && nextViewPrefetch < viewPrefetch.size()
+                && pendingViewPrefetch.size() < VIEW_PREFETCH_LIMIT; checked++) {
+            var tile = viewPrefetch.get(nextViewPrefetch++);
+            var key = new Detail(tile.tileX(), tile.tileZ(), tile.lod());
+            if (details.waitingFor(key)) continue;
+            int chunks = input.layout().tileBlocks(key.lod()) / 16;
+            int x = key.x() * chunks, z = key.z() * chunks;
+            if (ClientPredictionState.hasSettledExactCoverageBox(input.dimension(), x, z, x + chunks - 1, z + chunks - 1))
+                continue;
+            boolean ready = requestDetail(key.lod() + 1, key.x(), key.z(),
+                    (cx, cz) -> ClientPredictionState.hasSettledExactCoverage(input.dimension(), cx, cz), false, true);
+            if (ready && !tiles.containsKey(tile)) continue;
+            details.observe(key, ready);
+            if (!ready) pendingViewPrefetch.add(key);
         }
     }
 
@@ -476,8 +533,9 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         if (boundaryChanged) {
             java.util.function.Predicate<Detail> expired=d -> outside((long)d.x()*(64L<<d.lod()),
                     (long)d.z()*(64L<<d.lod()),64L<<d.lod());
-            if (details.removeIf(expired)) detailChanged=true;
+            details.removeIf(expired);
             meshDetails.removeIf(expired);
+            rendererDemandChanged |= rendererDemand.keySet().removeIf(expired);
         }
         }
         // Bridge snapshot retention can acquire the source monitor. Never call
@@ -514,10 +572,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     }
 
     synchronized Set<Detail> detailRequests() {
-        if (detailChanged || detailSnapshotRevision != details.revision()) {
-            detailSnapshot = details.keys(); detailChanged = false; detailSnapshotRevision = details.revision();
-        }
-        return detailSnapshot;
+        return details.keys();
     }
 
     synchronized PredictionVoxyDetailQueue.Changes detailChanges() {
@@ -525,7 +580,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         var batch=new ArrayList<Detail>(Math.min(32,meshDetails.size()));
         var iterator=meshDetails.iterator();
         while(iterator.hasNext() && batch.size()<32) {batch.add(iterator.next());iterator.remove();}
-        for(var key:batch) {if(detailLoading && details.request(key,false))detailChanged=true;meshDetails.add(key);}
+        for(var key:batch) {if(detailLoading) details.request(key,false);meshDetails.add(key);}
         return details.drainChanges();
     }
 
@@ -552,16 +607,24 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     }
 
     private boolean requestDetail(int lod,int sectionX,int sectionZ,VoxyPredictionBridge.RealColumn real,boolean meshRequest) {
+        return requestDetail(lod,sectionX,sectionZ,real,meshRequest,false);
+    }
+
+    private boolean requestDetail(int lod,int sectionX,int sectionZ,VoxyPredictionBridge.RealColumn real,
+                                  boolean meshRequest, boolean prefetch) {
         if (closed) return true;
         int span = 32 << lod, spacing = 1 << (lod - 1);
         long bx = (long)sectionX * span, bz = (long)sectionZ * span;
         if (outside(bx, bz, span)) return true;
         var key = new Detail(sectionX, sectionZ, lod - 1);
+        if (!prefetch) pendingViewPrefetch.remove(key);
         var cells=spatial.get(span);
         Tile exact=cells==null ? null : cells.get(pack(sectionX,sectionZ));
         if (exact!=null && exact.step()<=spacing) {
+            if (prefetch) return true;
             meshDetails.remove(key);
-            if(details.request(key,true))detailChanged=true;
+            rendererDemandChanged |= rendererDemand.remove(key) != null;
+            details.request(key,true);
             return true;
         }
         var candidates = intersect(bx, bz, span);
@@ -583,13 +646,22 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 if (!covered && !real.contains((int)Math.floorDiv(x, 16), (int)Math.floorDiv(z, 16))) { ready = false; break; }
             }
         }
+        if (prefetch) return ready;
         if (!ready && !detailLoading) {
             if (meshRequest) meshDetails.add(key);
             return false;
         }
-        if (ready) meshDetails.remove(key);
-        else if (meshRequest) meshDetails.add(key);
-        if (details.request(key,ready)) detailChanged = true;
+        if (ready) {
+            meshDetails.remove(key);
+            rendererDemandChanged |= rendererDemand.remove(key) != null;
+        } else {
+            if (meshRequest) meshDetails.add(key);
+            if (!rendererDemand.containsKey(key)) {
+                rendererDemand.put(key, System.nanoTime());
+                rendererDemandChanged = true;
+            }
+        }
+        details.request(key,ready);
         return ready;
     }
 
@@ -838,8 +910,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             // finished work in the bounded pending queue and evicts useful new demand.
             int lod=tile.key().lod();
             if (tile.span()==(64L<<lod) && tile.step()<=(1<<lod)) {
-                meshDetails.remove(new Detail(tile.key().tileX(),tile.key().tileZ(),lod));
-                if(details.request(new Detail(tile.key().tileX(),tile.key().tileZ(),lod),true))detailChanged=true;
+                var detail = new Detail(tile.key().tileX(), tile.key().tileZ(), lod);
+                meshDetails.remove(detail);
+                rendererDemandChanged |= rendererDemand.remove(detail) != null;
+                details.request(detail, true);
             }
             tileBytes += tile.bytes() - (old == null ? 0 : old.bytes());
             featureBytes+=tile.boxes().bytes()-(old==null?0:old.boxes().bytes());
@@ -847,7 +921,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             featureCount+=tile.features().size()-(old==null?0:old.features().size());
             mapVersions.put(tile.key(), ++mapRevision);
             spatial.computeIfAbsent(tile.span(), ignored -> new HashMap<>()).put(pack(tile.key().tileX(),tile.key().tileZ()),tile);
-            invalidate(affected,height[0],height[1],invalidation);
+            boolean localChange = terrainChange != null || featureChanges != null && featureChanges[0] < featureChanges[3];
+            invalidate(affected, height[0], height[1], invalidation, localChange);
         }
         notifyChange(affected, height,change);
         return tile;
@@ -881,8 +956,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             tiles.remove(key); tileBytes -= old.bytes();
             featureBytes-=old.boxes().bytes();featureIndexBytes-=old.featureIndex().bytes();featureCount-=old.features().size();
             extents.remove(key);
-            invalidate(Footprint.of(old),height[0],height[1],invalidation);
-            if(details.releaseResident(new Detail(key.tileX(),key.tileZ(),key.lod())))detailChanged=true;
+            invalidate(Footprint.of(old), height[0], height[1], invalidation, false);
+            details.releaseResident(new Detail(key.tileX(),key.tileZ(),key.lod()));
             mapVersions.remove(key); ++mapRevision;
             var cells=spatial.get(old.span()); cells.remove(pack(key.tileX(),key.tileZ()));
             if(cells.isEmpty()) spatial.remove(old.span());
@@ -953,6 +1028,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 Map.entry("detailDeferred", details.deferred()), Map.entry("detailPending",details.pending()),
                 Map.entry("viewDemandBuilds",viewDemandBuilds),Map.entry("viewDemandTargets",viewDemandTargets),
                 Map.entry("detailWaiting",details.waiting()),
+                Map.entry("viewPrefetchPending",pendingViewPrefetch.size()),
+                Map.entry("viewPrefetchRemaining",viewPrefetch.size()-nextViewPrefetch),
                 Map.entry("detailResidents",details.residents()),Map.entry("detailDormant",details.dormant()),Map.entry("protectedSections",protectedMapped.size()),Map.entry("protectedBytes",protectedBytes),
                 Map.entry("meshDetailChecks",meshDetailChecks),Map.entry("meshDetailMisses",meshDetailMisses),
                 Map.entry("meshDetailPending",meshDetails.size()));
@@ -964,13 +1041,20 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         if (lease == null) return null;
         lease.retain(bytes); return lease::close;
     }
-    private void invalidate(Footprint area,int minY,int maxY,it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap decisions) {
+    private void invalidate(Footprint area, int minY, int maxY,
+                            it.unimi.dsi.fastutil.longs.Long2BooleanOpenHashMap decisions, boolean localChange) {
         int reach = lastMapper != null && !lastMapper.hasSkyLight() ? PredictionVoxyLighting.REACH : 0;
         // New builds can arrive during preparation. Retire uncaptured candidates
         // conservatively too; they must never cache pre-publication geometry.
         for(long pos:cachedPositions.intersect((long)area.minX()-reach,(long)minY-reach,(long)area.minZ()-reach,
                 (long)area.maxX()+reach,(long)maxY+reach,(long)area.maxZ()+reach))if(decisions.get(pos)) {
-            for(int face=0;face<6;face++)removeFace(new FaceKey(pos,face));
+            // Exact local edits can keep planes outside the changed voxel footprint.
+            // Whole-tile transitions may change the section from present to absent.
+            for (int face = 0; face < 6; face++) {
+                if (!localChange || reach != 0 || faceIntersects(pos, face, area, minY, maxY)) {
+                    removeFace(new FaceKey(pos, face));
+                }
+            }
             var build=mapped.get(pos);
             if(build!=null) {
                 if(!build.result.isDone())invalidatedBuilds++;
@@ -978,6 +1062,21 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             }
         }
     }
+    private static boolean faceIntersects(long pos, int face, Footprint area, int minY, int maxY) {
+        int step = 1 << VoxyPredictionBridge.level(pos);
+        int offset = (face & 1) * 31 * step;
+        int span = 32 * step;
+        return switch (face >> 1) {
+            case 0 -> overlapsPlane((long) VoxyPredictionBridge.x(pos) * span + offset, step, area.minX(), area.maxX());
+            case 1 -> overlapsPlane((long) VoxyPredictionBridge.y(pos) * span + offset, step, minY, maxY);
+            default -> overlapsPlane((long) VoxyPredictionBridge.z(pos) * span + offset, step, area.minZ(), area.maxZ());
+        };
+    }
+
+    private static boolean overlapsPlane(long plane, int step, int min, int max) {
+        return plane < max && plane + step > min;
+    }
+
     private static long pack(int x,int z) { return (long)x<<32 | z&0xffffffffL; }
     private void releaseMapped(SectionBuild build) { if (build != null && build.retention != null) {
         mappedBytes -= build.bytes; build.retention.close(); build.retention = null; } }
@@ -1550,8 +1649,9 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         } finally {scratch.clear();}
     }
     public void close() {
-        synchronized (this) { closed = true; tiles.clear(); tileBytes = 0;featureBytes=0;featureIndexBytes=0;featureCount=0; spatial.clear(); extents.clear(); details.clear(); meshDetails.clear();
-            detailSnapshot = Set.of(); detailChanged = false; clearMapped(); lastMapper = null;
+        synchronized (this) { closed = true; tiles.clear(); tileBytes = 0;featureBytes=0;featureIndexBytes=0;featureCount=0; spatial.clear(); extents.clear(); details.clear(); meshDetails.clear(); viewPrefetch=List.of(); nextViewPrefetch=0; pendingViewPrefetch.clear();
+            rendererDemand.clear(); rendererDemandSnapshot = Map.of(); rendererDemandChanged = false;
+            clearMapped(); lastMapper = null;
             mapVersions.clear(); ++mapRevision; }
         retirements.close();
         VoxyPredictionBridge.detach(this);

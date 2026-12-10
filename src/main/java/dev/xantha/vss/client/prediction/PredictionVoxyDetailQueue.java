@@ -34,6 +34,8 @@ final class PredictionVoxyDetailQueue {
     private final ArrayDeque<Detail> residencyScan=new ArrayDeque<>();
     private final Set<Detail> residencyTracked=new HashSet<>();
     private final java.util.function.LongSupplier clock;
+    private final PredictionInputSnapshots snapshots = new PredictionInputSnapshots();
+    private final Set<Detail> members = PredictionInputSnapshots.concurrentSet();
     private final Set<Detail> added = new HashSet<>(), removed = new HashSet<>();
     private long membershipRevision;
     record Changes(List<Detail> added, List<Detail> removed) {
@@ -41,8 +43,13 @@ final class PredictionVoxyDetailQueue {
     }
     private void membership(Detail key, boolean present) {
         membershipRevision++;
-        if (present) { if (!removed.remove(key)) added.add(key); }
-        else if (!added.remove(key)) removed.add(key);
+        if (present) {
+            members.add(key);
+            if (!removed.remove(key)) added.add(key);
+        } else {
+            members.remove(key);
+            if (!added.remove(key)) removed.add(key);
+        }
     }
     Changes drainChanges() {
         var result = new Changes(List.copyOf(added), List.copyOf(removed));
@@ -160,6 +167,24 @@ final class PredictionVoxyDetailQueue {
         }
         return before!=membershipRevision;
     }
+    boolean waitingFor(Detail key) {
+        return entries.containsKey(key) || deferredEntries.containsKey(key);
+    }
+
+    boolean removePending(Detail key) {
+        var admitted = entries.remove(key);
+        var waiting = deferredEntries.remove(key);
+        if (admitted == null && waiting == null) return false;
+        changedPriority(key);
+        if (waiting != null) deferredOrder.remove(waiting);
+        if (admitted != null) {
+            order.remove(admitted);
+            membership(key, false);
+            rebalance();
+        }
+        return admitted != null;
+    }
+
     boolean removeIf(java.util.function.Predicate<Detail> predicate) {
         boolean changed=false;
         for(var iterator=entries.entrySet().iterator();iterator.hasNext();) {
@@ -204,11 +229,12 @@ final class PredictionVoxyDetailQueue {
         if(!completed.remove(key))return false;
         dormant.add(key);trackResident(key);membership(key,false);return true;
     }
-    Set<Detail> keys() {var keys=new HashSet<>(completed);keys.addAll(entries.keySet());return Set.copyOf(keys);}
+    Set<Detail> keys() { return snapshots.set(members); }
     void clear() {
         preparation.clear();activePriority=priority;requestedPriority=priority;priorityChanges.clear();
         entries.clear();order.clear();deferredEntries.clear();deferredOrder.clear();completed.clear();dormant.clear();
         lastRelevant.clear();residencyScan.clear();residencyTracked.clear();added.clear();removed.clear();
+        members.clear();
     }
     long evicted() {return evicted;}
     long deferred() {return deferred;}

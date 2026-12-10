@@ -25,6 +25,35 @@ class StrictVoxyPipelineTest {
                 Integer.MAX_VALUE, Integer.MAX_VALUE, Integer.MAX_VALUE));
     }
 
+    @Test void uploadMetricsSeparateUsableGeometryFromOtherMeshResults() {
+        var before = StrictVoxyPipeline.diagnostics();
+        var pipeline = new StrictVoxyPipeline();
+        pipeline.queued(1);
+        var older = pipeline.started(1);
+        older.accepted(false);
+
+        pipeline.queued(1);
+        older.uploaded();
+        var newer = pipeline.started(1);
+        newer.accepted(false);
+        newer.uploaded();
+        newer.uploaded();
+
+        pipeline.queued(2);
+        var empty = pipeline.started(2);
+        empty.accepted(true);
+        empty.uploaded();
+
+        pipeline.queued(3);
+        pipeline.started(3).rejected();
+
+        pipeline.queued(4);
+        pipeline.started(4).uploaded();
+
+        assertEquals(0, pipeline.size());
+        StrictVoxyPipeline.diagnostics().forEach((key, count) -> assertEquals(1L, count - before.get(key), key));
+    }
+
     @Test void staleMeshCompletionCannotMakeAWholeRegionIdle() {
         var pipeline = new StrictVoxyPipeline(); long key = StrictVoxyNodeIndex.key(0, -3, -1, 2);
         pipeline.queued(key); var old = pipeline.started(key);

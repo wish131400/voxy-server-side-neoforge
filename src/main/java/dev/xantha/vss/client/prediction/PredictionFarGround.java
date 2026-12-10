@@ -18,18 +18,18 @@ final class PredictionFarGround {
 
     ClientColumnSample at(int gx, int gz, Runnable check) {
         if (!(sampler instanceof RustTerrainSampler)) {
-            long key = (long)gx << 32 | gz & 0xffffffffL;
-            return points.get(key, () -> {
-                long root = root(gx, gz);
-                return sample(x(gx, root), z(gz, root));
-            }, check);
+            long root = root(gx, gz);
+            return sample(x(gx, root), z(gz, root), check);
         }
         int px = Math.floorDiv(gx, 8), pz = Math.floorDiv(gz, 8);
         long key = (long)px << 32 | pz & 0xffffffffL;
         var page = pages.get(key, () -> build(px * 8, pz * 8, check), check);
         return page[Math.floorMod(gz, 8) * 8 + Math.floorMod(gx, 8)];
     }
-    ClientColumnSample sample(int x, int z) { return sampler.sampleDisplay(x, z); }
+    ClientColumnSample sample(int x, int z, Runnable check) {
+        long key = (long)x << 32 | z & 0xffffffffL;
+        return points.get(key, () -> sampler.sampleDisplay(x, z), check);
+    }
     private ClientColumnSample[] build(int gx, int gz, Runnable check) {
         int[] positions = new int[128];
         for (int i = 0; i < 64; i++) {

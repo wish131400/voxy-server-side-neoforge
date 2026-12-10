@@ -141,19 +141,20 @@ class PredictionCacheRecoveryConcurrencyTest {
         try (var disk = new PredictionDiskCache(directory, 77);
              var manager = new PredictionTileManager(profile.levelKey(), context, budget, disk,
                      new PredictionCpuBudget(() -> 1, System::nanoTime))) {
-            var actual = PredictionCacheTestFiles.storage(disk);
-            var storage = spy(actual);
-            var sharedField = PredictionDiskCache.class.getDeclaredField("shared"); sharedField.setAccessible(true);
+            var sharedField = PredictionDiskCache.class.getDeclaredField("shared");
+            sharedField.setAccessible(true);
             var shared = sharedField.get(disk);
-            var regions = shared.getClass().getDeclaredField("regions"); regions.setAccessible(true); regions.set(shared, storage);
+            var voxels = shared.getClass().getDeclaredField("voxels");
+            voxels.setAccessible(true);
+            var storage = spy((PredictionVoxelStorage) voxels.get(shared));
+            voxels.set(shared, storage);
             doAnswer(call -> {
-                var key = (PredictionDiskCache.Key) call.getArgument(0);
-                if (key.kind() == 4) {
-                    decoderThreads.add(Thread.currentThread()); entered.countDown();
-                    assertTrue(release.await(10, TimeUnit.SECONDS));
-                }
-                return call.callRealMethod();
-            }).when(storage).read(any());
+                Object payload = call.callRealMethod();
+                decoderThreads.add(Thread.currentThread());
+                entered.countDown();
+                assertTrue(release.await(10, TimeUnit.SECONDS));
+                return payload;
+            }).when(storage).payload(any());
             for (var key : keys) PredictionCacheStartupTest.setup(manager, key);
             disk.probeTerrain(keys.stream().map(k -> PredictionDiskCache.Key.terrain(k.tileX(), k.tileZ(), k.lod())).toList());
             disk.flush();
@@ -179,13 +180,13 @@ class PredictionCacheRecoveryConcurrencyTest {
             var regions = shared.getClass().getDeclaredField("regions"); regions.setAccessible(true); regions.set(shared, storage);
             var first = new AtomicBoolean(true);
             doAnswer(call -> {
-                byte[] result = (byte[]) call.callRealMethod();
+                @SuppressWarnings("unchecked") var result = (Map<PredictionDiskCache.Key, byte[]>) call.callRealMethod();
                 if (first.compareAndSet(true, false)) {
                     entered.countDown();
                     assertTrue(release.await(10, TimeUnit.SECONDS));
                 }
                 return result;
-            }).when(storage).header(key);
+            }).when(storage).headers(argThat(keys -> keys.contains(key)));
         }
         @Override public void close() { release.countDown(); }
     }

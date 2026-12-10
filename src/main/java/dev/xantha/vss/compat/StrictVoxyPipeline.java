@@ -1,14 +1,20 @@
 package dev.xantha.vss.compat;
 
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
+import java.util.Map;
+import java.util.concurrent.atomic.LongAdder;
 
 /** Outstanding mesh work, scoped to one Voxy render service. No section or mesh data is retained. */
 public final class StrictVoxyPipeline {
+    private static final LongAdder queuedWhilePending = new LongAdder(), effectiveUploads = new LongAdder(),
+            emptyResults = new LongAdder(), supersededResults = new LongAdder(),
+            rejectedResults = new LongAdder(), unclassifiedResults = new LongAdder();
+
     private final Long2LongOpenHashMap pending = new Long2LongOpenHashMap();
     private long sequence;
 
     public synchronized void queued(long position) {
-        pending.put(position, ++sequence);
+        if (pending.put(position, ++sequence) != 0) queuedWhilePending.increment();
         StrictLodVisibility.workChanged();
     }
 
@@ -16,11 +22,26 @@ public final class StrictVoxyPipeline {
         return new Work(this, position, pending.get(position));
     }
 
-    public synchronized void uploaded(Work work) {
-        if (work.sequence() != 0 && pending.get(work.position()) == work.sequence()) {
-            pending.remove(work.position());
+    private synchronized void completed(Work work, boolean rejected) {
+        if (work.completed) return;
+        work.completed = true;
+        boolean current = work.sequence != 0 && pending.get(work.position) == work.sequence;
+        if (current) {
+            pending.remove(work.position);
             StrictLodVisibility.workChanged();
         }
+        if (rejected) rejectedResults.increment();
+        else if (work.result == Result.UNCLASSIFIED) unclassifiedResults.increment();
+        else if (!current) supersededResults.increment();
+        else if (work.result == Result.EMPTY) emptyResults.increment();
+        else effectiveUploads.increment();
+    }
+
+    public static Map<String, Long> diagnostics() {
+        return Map.of("meshTasksQueuedWhilePending", queuedWhilePending.sum(),
+                "meshEffectiveUploads", effectiveUploads.sum(), "meshEmptyResults", emptyResults.sum(),
+                "meshSupersededResults", supersededResults.sum(), "meshRejectedResults", rejectedResults.sum(),
+                "meshUnclassifiedResults", unclassifiedResults.sum());
     }
 
     public synchronized boolean idle(int cx, int sy, int cz) {
@@ -98,12 +119,29 @@ public final class StrictVoxyPipeline {
 
     public synchronized int size() { return pending.size(); }
 
-    public record Work(StrictVoxyPipeline pipeline, long position, long sequence) {
-        public void uploaded() { pipeline.uploaded(this); }
+    private enum Result { UNCLASSIFIED, EMPTY, GEOMETRY }
+
+    public static final class Work {
+        private final StrictVoxyPipeline pipeline;
+        private final long position, sequence;
+        // Set by the node worker before its batch is handed to the render thread.
+        private Result result = Result.UNCLASSIFIED;
+        private boolean completed;
+
+        private Work(StrictVoxyPipeline pipeline, long position, long sequence) {
+            this.pipeline = pipeline;
+            this.position = position;
+            this.sequence = sequence;
+        }
+
+        public void accepted(boolean empty) { result = empty ? Result.EMPTY : Result.GEOMETRY; }
+        public void uploaded() { pipeline.completed(this, false); }
+        public void rejected() { pipeline.completed(this, true); }
     }
 
     public interface Source { StrictVoxyPipeline vss$pipeline(); }
     public interface Mesh {
+        boolean isEmpty();
         Work vss$work();
         void vss$work(Work work);
     }

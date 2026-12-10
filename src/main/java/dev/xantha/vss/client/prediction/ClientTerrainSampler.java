@@ -377,6 +377,9 @@ public class ClientTerrainSampler implements AutoCloseable {
 
     /** Ceiling worlds need occupancy throughout the column, not an exterior heightfield. */
     boolean stagedSurface() { return false; }
+
+    /** Dense grids can use a chunk's actual columns directly when that is cheaper than two passes. */
+    boolean preferChunkSurfaceGrid(int stepBlocks) { return false; }
     /** Display templates are independent of the full-volume surface implementation. */
     boolean supportsFarDecorations() { return false; }
 
@@ -452,7 +455,12 @@ public class ClientTerrainSampler implements AutoCloseable {
     SamplingScope terrainRequest() { return surfaceMaterials == null ? () -> {} : surfaceMaterials.request(); }
 
     /** A backend may retain immutable seed terrain when authoritative captures change. */
-    ClientColumnSample retainAfterCapture(ClientColumnSample sample) { return null; }
+    ClientColumnSample retainAfterCapture(ClientColumnSample sample) {
+        // Staged generation builds seed-only volumes. Captures and derived samples
+        // have separate provenance and must be resolved again from their sources.
+        return stagedSurface() && sample != null && !sample.captured()
+                && sample.reusableFor(false) && sample.volume() != null ? sample : null;
+    }
 
     boolean[][] exteriorFootprints(int[] x, int[] z, int step, int[] bottom, int[] top, int count,
                                    java.util.function.BooleanSupplier valid) {

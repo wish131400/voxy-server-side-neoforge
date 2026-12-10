@@ -587,7 +587,10 @@ public final class DiskTaskRuntime {
             long nbtReadsRejected) {
     }
 
-    public record ReadKey(ResourceLocation dimension, int chunkX, int chunkZ) {
+    public record ReadKey(ResourceLocation dimension, int chunkX, int chunkZ, long dirtyTimestamp) {
+        public ReadKey(ResourceLocation dimension, int chunkX, int chunkZ) {
+            this(dimension, chunkX, chunkZ, 0L);
+        }
     }
 
     private static final class SharedRead<T> {

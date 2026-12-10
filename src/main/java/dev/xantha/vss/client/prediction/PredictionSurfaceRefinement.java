@@ -5,6 +5,8 @@ import java.util.function.LongSupplier;
 
 /** Quality of terrain before runtime surface hooks; independent of the grid resolution. */
 final class PredictionSurfaceRefinement {
+    static final int QUALITY_STRIDE = 66 * 66 + 1;
+
     private PredictionSurfaceRefinement() { }
 
     static boolean pending(ClientColumnSample[] samples) {
@@ -29,7 +31,25 @@ final class PredictionSurfaceRefinement {
     static int quality(ClientColumnSample[] samples) {
         int complete = 0;
         for (var sample : samples) if (sample != null && !sample.surfacePending()) complete++;
-        return samples.length * (66 * 66 + 1) + complete;
+        return samples.length * QUALITY_STRIDE + complete;
+    }
+
+    /** Same-grid publication must make progress even when decoration is already complete. */
+    static boolean advances(PredictionTileManager.PredictionTile current, PredictionTileManager.PredictionTile candidate) {
+        var previous = current.data().surfaceRefinement;
+        var next = candidate.data().surfaceRefinement;
+        if (!pending(current)) return false;
+        if (!pending(candidate)) return true;
+        if (previous == null || next == null) {
+            previous = current.samples();
+            next = candidate.samples();
+        }
+        return next.length == previous.length && quality(next) > quality(previous);
+    }
+
+    /** A full snapshot at each resolution and roughly every 1/32 of the grid. */
+    static int checkpointColumns(int gridColumns) {
+        return Math.max(8, gridColumns / 32);
     }
 
     static boolean basicPass(boolean staged, ClientColumnSample[] resident, int axis, int target) {

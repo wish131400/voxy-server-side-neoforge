@@ -6,7 +6,6 @@ import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.config.VSSClientConfig;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile;
 import java.nio.*;
-import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ConcurrentHashMap;
@@ -19,7 +18,6 @@ import net.minecraft.world.level.block.state.BlockState;
 final class RustTerrainSampler extends ClientTerrainSampler implements AutoCloseable {
     @Override boolean supportsFarDecorations() { return !context.interiorTerrain(); }
     static final String ALGORITHM = "vanilla-rust-abi6-chunk-surface-r5";
-    private static boolean attempted, loaded;
     private volatile long world;
     private volatile boolean cancelled;
     private final ClientTerrainSampler context;
@@ -76,26 +74,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     private final ThreadLocal<int[]> surfaceBiomes = ThreadLocal.withInitial(() -> new int[64]);
     private final ThreadLocal<ByteBuffer> wallColumn;
 
-    static synchronized boolean available() {
-        if (attempted) return loaded;
-        attempted = true;
-        VssNativePlatform platform = VssNativePlatform.current();
-        if (platform == null) return false;
-        String file = platform.fileName();
-        String resource = "META-INF/vss-natives/" + platform.id() + "/" + file;
-        try (var input = RustTerrainSampler.class.getClassLoader().getResourceAsStream(resource)) {
-            if (input == null) return false;
-            Path dir = Files.createTempDirectory("vss-worldgen-");
-            Path path = dir.resolve(file);
-            Files.copy(input, path);
-            path.toFile().deleteOnExit(); dir.toFile().deleteOnExit();
-            RustWorldgenBackend.load(path);
-            loaded = true;
-        } catch (Exception | LinkageError failure) {
-            VSSLogger.warn("VSS native terrain library unavailable; prediction keeps the Java sampler: " + failure);
-        }
-        return loaded;
-    }
+    static boolean available() { return RustWorldgenBackend.available(); }
 
     static ClientTerrainSampler open(DimensionProfile profile, JsonObject generator, JsonObject registries, ClientTerrainSampler context) {
         try (var shared = new RustWorldgenDocument.SharedInputs()) {
@@ -808,6 +787,11 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         });
     }
     @Override public ClientColumnSample sampleForLod(int x, int z, int step) { return sample(x, z); }
+    @Override ClientColumnSample sampleDisplay(int x, int z) {
+        // Additional hashed placement candidates use the same terrain view as the batched anchors.
+        if (surfaceStage == null) return super.sampleDisplay(x, z);
+        return sampleDisplayGridInPlace(x, z, 1, 1, 1, new ClientColumnSample[1], 0, 1)[0];
+    }
     // Sparse points compute full-height density and surface neighbours. Publish
     // initial horizon coverage before paying for a complete 4,356-point grid.
     @Override int initialTerrainCellAxis(int lod) { return PredictionWorkOrder.initialCellAxis(lod); }

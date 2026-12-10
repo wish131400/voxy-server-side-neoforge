@@ -274,7 +274,8 @@ def verify(jar, platform, build_id, source):
             ("PredictionVegetation", "restoreForRendering", "PredictionDecorationRange", "placementChunk"),
             ("PredictionFarDecoration", "generate", "PredictionDecorationRange", "placementPoint"),
             ("PredictionTileManager", "surfaceBuildReady", "PredictionTileManager", "decorationAllowed"),
-            ("PredictionTileManager", "buildDemandCurrent", "PredictionTileManager", "decorationAllowed"),
+            ("PredictionTileManager", "demandWithdrawal", "PredictionTileManager", "decorationAllowed"),
+            ("PredictionTileManager", "buildCurrent", "PredictionTileManager", "demandWithdrawal"),
             ("PredictionTileManager", "publishTile", "PredictionDecorationRange", "display")]
         for owner, caller, target, method in decoration_calls:
             refs = class_references(archive.read(prefix + owner + ".class"))
@@ -399,6 +400,16 @@ def verify(jar, platform, build_id, source):
         capacity_mixins = json.loads(archive.read("vss.compat.mixins.json"))["client"]
         require(all(name in capacity_mixins for name in ("voxy.VoxyTraversalCapacityMixin", "voxy.VoxyTraversalQueueShaderMixin")),
                 "Capacity mixins absent from runtime configuration")
+        require("voxy.PredictionVoxyNodeCommitMixin" in capacity_mixins, "Node commit hook absent")
+        require("voxy.StrictVoxyNodeResultMixin" in strict_config["client"], "Node result hook absent")
+        check_class("mixin/voxy/StrictVoxyNodeResultMixin", "updateNodeGeometry", "accepted")
+        check_class("compat/VoxyPredictionBridge", "commitMesh", "invalidateVersion")
+        check_class("client/prediction/PredictionVoxelStorage", "openDatabase", "readHeaders", "upsert")
+        if platform == "forge":
+            require("voxy.PredictionVoxyNodeDispatchMixin" in capacity_mixins, "Forge node dispatch hook absent")
+            check_class("mixin/voxy/PredictionVoxyNodeDispatchMixin", "dispatchGeometryResult")
+        else:
+            check_class("mixin/voxy/PredictionVoxyNodeCommitMixin", "commitMesh")
         check_class("client/prediction/PredictionVoxySource", "lightingBuilds")
         check_class("client/prediction/PredictionTileManager", "invalidatedSurfaces")
         check_class("client/prediction/PredictionCaptureHandoff", "await", "committed", "blocked", "reindex", "retired")
@@ -542,7 +553,7 @@ def verify(jar, platform, build_id, source):
         check_class("client/prediction/PredictionRenderer", "observeUnifiedView", "width", "height")
         check_class("client/prediction/PredictionViewObservation", "height", "selectionScale")
         check_class("client/prediction/PredictionVoxyDetailQueue", "deferredEntries", "deferredOrder", "rebalance", "membershipRevision")
-        check_class("client/prediction/PredictionVoxySource", "detailSnapshotRevision", "detailWaiting", "revision")
+        check_class("client/prediction/PredictionVoxySource", "requestMeshDetail", "meshDetailPending", "detailWaiting", "revision")
         state = check_class("client/prediction/ClientPredictionState", "setNativeDetailLoading")
         require(b"updateViewFocus" not in state, "Independent scope raycast still scheduled")
         check_class("client/prediction/PredictionPlanPreparation$Input", "nativeDemand")
@@ -577,7 +588,12 @@ def verify(jar, platform, build_id, source):
                 require(b"RustWorldgenBackend_possibleBiomes" in archive.read(name), "Native biome certificate absent: " + name)
                 require(b"RustWorldgenBackend_placedFeatureStatus" in archive.read(name), "Native light placement entry absent: " + name)
                 require(b"vss_dry_air" in archive.read(name) and b"vss_aquifer_nearby" in archive.read(name), "Native exact height reuse absent: " + name)
-                natives[name] = hashlib.sha256(archive.read(name)).hexdigest()
+                library = archive.read(name)
+                for method in ("openDatabase", "readHeaders", "readPayload", "upsert",
+                               "deleteKeys", "reclaim", "closeDatabase"):
+                    symbol = ("Java_dev_xantha_vss_client_prediction_PredictionVoxelStorage_" + method).encode()
+                    require(symbol in library, "Missing SQLite voxel cache entry " + method + ": " + name)
+                natives[name] = hashlib.sha256(library).hexdigest()
         require(len(natives) == 5, "Expected all five native libraries")
         native_build = json.loads(archive.read("META-INF/vss-native-build.json"))
         digest = hashlib.sha256()

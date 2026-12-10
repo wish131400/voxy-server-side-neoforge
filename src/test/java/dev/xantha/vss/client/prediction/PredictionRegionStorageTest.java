@@ -33,6 +33,26 @@ class PredictionRegionStorageTest {
         }
     }
 
+    @Test void activeMaintenanceReclaimsLargeOldRegionsAndKeepsTheirIndexedData() throws Exception {
+        var key = PredictionDiskCache.Key.terrain(0, 0, 2);
+        byte[] bytes = payload(54, 512_000);
+        Path path;
+        try (var store = new PredictionRegionStorage(root)) {
+            write(store, key, bytes);
+            path = store.path(key);
+        }
+        long liveSize = Files.size(path);
+        try (var file = new RandomAccessFile(path.toFile(), "rw")) {
+            file.setLength(liveSize + 70L * 1024 * 1024);
+        }
+        try (var store = new PredictionRegionStorage(root)) {
+            store.discoverMaintenance();
+            store.compactOne(() -> true, true);
+            assertEquals(liveSize, Files.size(path));
+            assertArrayEquals(bytes, store.read(key).bytes());
+        }
+    }
+
     @Test void pathReuseIsBoundedAndNeverCachesFilePresence() throws Exception {
         var key = PredictionDiskCache.Key.terrain(-1, -1, 0);
         byte[] bytes = payload(91, 128);

@@ -154,6 +154,15 @@ class PredictionDemandLifecycleTest {
         }
     }
 
+    @Test void completingTheResidentGridSurvivesALowerPlanningGoal() throws Exception {
+        try (var f = new Fixture(true)) {
+            f.target(16);
+            var parameters = new Class<?>[]{PredictionTileKey.class, int.class, boolean.class, boolean.class};
+            assertEquals(true, invoke(f.manager, "buildDemandCurrent", parameters, f.key, 32, false, false));
+            assertEquals(false, invoke(f.manager, "buildDemandCurrent", parameters, f.key, 64, false, false));
+        }
+    }
+
     @Test void firstCoverageSurvivesATurnDuringSampling() throws Exception {
         try (var f = new Fixture(false)) {
             f.start(); f.face(-1); f.finish();

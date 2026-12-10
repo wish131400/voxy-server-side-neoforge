@@ -61,6 +61,84 @@ class PredictionFarReuseTest {
         assertTrue(model.selections.statistics().get("hits")>0);
         assertTrue(model.selections.statistics().get("bytes")<=8L<<20);
     }
+    @Test void projectedChunksMatchOriginalVotesAcrossLodsCapturesAndGroundChanges() {
+        FarVanillaTags.bootstrap();
+        var sampler = mock(ClientTerrainSampler.class);
+        var profile = new DimensionProfile(Level.OVERWORLD.location(), 42, -64, 384, "noise", "overworld", 1);
+        when(sampler.profile()).thenReturn(profile);
+        when(sampler.decorationContext()).thenReturn(sampler);
+        when(sampler.cacheBiomes()).thenReturn(List.of("minecraft:plains"));
+        when(sampler.sampleDisplay(anyInt(), anyInt())).thenReturn(PredictionVoxelFixtures.sample(-3));
+        var model = new PredictionFarDecoration(sampler, false, 8);
+        var spans = new ArrayList<PredictionFarDecoration.Span>();
+        var random = new Random(42);
+        for (int i = 0; i < 36; i++) {
+            int x = random.nextInt(13) - 6, z = random.nextInt(13) - 6;
+            int bottom = random.nextInt(5);
+            spans.add(new PredictionFarDecoration.Span(x, z, bottom, bottom + 1 + random.nextInt(6),
+                    Blocks.OAK_LEAVES.defaultBlockState()));
+            spans.add(new PredictionFarDecoration.Span(x, z, bottom, bottom + 4, Blocks.BIRCH_LEAVES.defaultBlockState()));
+        }
+        // Leaf-first overlap must retain the otherwise occluded non-leaf evidence.
+        spans.add(new PredictionFarDecoration.Span(0, 0, 0, 7, Blocks.OAK_LEAVES.defaultBlockState()));
+        spans.add(new PredictionFarDecoration.Span(0, 0, 0, 7, Blocks.OAK_LOG.defaultBlockState()));
+        var tree = new PredictionFarDecoration.Template(List.copyOf(spans), 10, true, Set.of());
+        var tiny = new PredictionFarDecoration.Template(List.of(new PredictionFarDecoration.Span(0,0,0,1,
+                Blocks.FERN.defaultBlockState())), 1, false, Set.of());
+        model.biomeRules.put(0, List.of(
+                new PredictionFarDecoration.Rule(12, 9, List.of(new PredictionFarDecoration.Choice(null,9,List.of(tree))),true),
+                new PredictionFarDecoration.Rule(34, 11, List.of(new PredictionFarDecoration.Choice(null,11,List.of(tiny))),false)));
+        var full = new PredictionDecorationRange(true, 1024, -32, -32);
+        var narrow = new PredictionDecorationRange(true, 18, -59, -59);
+        java.util.function.LongPredicate captured = key -> key == ((long)-3 << 32 | (-4 & 0xffffffffL));
+        for (var range : List.of(full, narrow)) {
+            try (var window = range.enter()) {
+                for (int step : new int[]{8,4,16,2,1,4}) {
+                    var base = PredictionVoxelFixtures.flat(new PredictionTileManager.PredictionTileKey(
+                            Level.OVERWORLD, -1,-1,0), 64/step, step, -4).voxyTile;
+                    assertProjection(model, -64, -64, 64, step, base, key -> false);
+                    assertProjection(model, -64, -64, 64, step, base, captured);
+                }
+            }
+        }
+        var before = model.projections.statistics().toString();
+        long resolvedHits = projectionCounter(model, "resolvedChunks", "hits");
+        long reducedHits = projectionCounter(model, "lodReductions", "hits");
+        assertProjection(model, -64, -64, 64, 8, null, key -> false);
+        assertProjection(model, -64, -64, 64, 4, null, key -> false);
+        assertProjection(model, -64, -64, 64, 8, null, key -> false);
+        assertTrue(projectionCounter(model, "resolvedChunks", "hits") > resolvedHits, before);
+        assertTrue(projectionCounter(model, "lodReductions", "hits") > reducedHits, before);
+        var changedGround = PredictionVoxelFixtures.flat(new PredictionTileManager.PredictionTileKey(
+                Level.OVERWORLD,-1,-1,0),8,8,-9).voxyTile;
+        assertProjection(model,-64,-64,64,8,changedGround,key->false);
+        // A smaller child and a larger parent share the same cache of world-chunk projections.
+        assertProjection(model,-128,-128,128,8,null,key->false);
+        assertProjection(model,-64,-64,64,4,null,key->false);
+        for (String layer : List.of("templateGeometry", "resolvedChunks", "lodReductions"))
+            assertTrue(projectionCounter(model,layer,"bytes") <= 8L << 20);
+    }
+
+    private static long projectionCounter(PredictionFarDecoration model, String layer, String counter) {
+        return (long)((Map<?,?>)model.projections.statistics().get(layer)).get(counter);
+    }
+
+    private static void assertProjection(PredictionFarDecoration model,int x,int z,int span,int step,
+            PredictionVoxySource.Tile ground,java.util.function.LongPredicate captured) {
+        var old = model.session();
+        var next = model.session();
+        PredictionFarDecoration.Result expected, actual;
+        try (var ignored = old.enter(() -> true,captured,ground)) {
+            expected = old.generate(x,z,span,step,true,false);
+        }
+        try (var ignored = next.enter(() -> true,captured,ground)) {
+            actual = next.generate(x,z,span,step,true);
+        }
+        assertEquals(expected.anchors(),actual.anchors());
+        assertEquals(expected.boxes(),actual.boxes(),"step=" + step + ", span=" + span);
+        assertEquals(old.emitted,next.emitted);
+    }
+
     @Test void intervalVotesMatchFineVoxelUnionAcrossWordBoundariesAndOverlappingStates() {
         var random=new Random(42);var states=List.of(Blocks.OAK_LEAVES.defaultBlockState(),Blocks.OAK_LOG.defaultBlockState());
         for(var state:states)if(net.minecraft.world.level.block.Block.BLOCK_STATE_REGISTRY.getId(state)<0)
@@ -75,7 +153,7 @@ class PredictionFarReuseTest {
                 for(int y=a;y<b;y++){int bit=(z*step+x)*step+y;if(occupied[bit]<0)occupied[bit]=state;}
             }
             int[] counts=new int[2];for(int v:occupied)if(v>=0)counts[v]++;
-            for(int i=0;i<2;i++)assertEquals(counts[i],votes.counts.get(net.minecraft.world.level.block.Block.getId(states.get(i))));
+            for(int i=0;i<2;i++)assertEquals(counts[i],votes.weightOf(net.minecraft.world.level.block.Block.getId(states.get(i))));
         }
     }
 }

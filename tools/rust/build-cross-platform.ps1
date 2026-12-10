@@ -43,11 +43,29 @@ try {
     foreach ($name in @('libSystem','libc','libm')) {
         Copy-Item -LiteralPath "$toolRoot/ziglang/lib/libc/darwin/libSystem.tbd" -Destination "$stubs/$name.tbd"
     }
-    foreach ($target in @('x86_64-apple-darwin','aarch64-apple-darwin')) {
-        & $cargo rustc --manifest-path "$crate/Cargo.toml" --locked --release --lib --target $target -- `
-            -C "linker=$PSScriptRoot/ld64-windows.cmd" -C linker-flavor=ld64.lld -L "native=$stubs" `
-            -C link-arg=-install_name -C link-arg=@rpath/libvss_native_core.dylib -C strip=symbols 2>&1
-        if ($LASTEXITCODE -ne 0) { throw "macOS build failed: $target" }
+    # Bundled SQLite also compiles C. Use Zig's Darwin headers and archive tool
+    # while rust-lld continues to link the JNI library against the system stubs.
+    $oldCC = $env:CC
+    $oldAR = $env:AR
+    $oldCFlags = $env:CFLAGS
+    $oldNoDefaults = $env:CRATE_CC_NO_DEFAULTS
+    try {
+        $env:AR = 'zig ar'
+        $env:CFLAGS = '-O3 -fPIC'
+        $env:CRATE_CC_NO_DEFAULTS = '1'
+        foreach ($target in @('x86_64-apple-darwin','aarch64-apple-darwin')) {
+            $arch = $target.Split('-')[0]
+            $env:CC = "zig cc -target ${arch}-macos.11.0"
+            & $cargo rustc --manifest-path "$crate/Cargo.toml" --locked --release --lib --target $target -- `
+                -C "linker=$PSScriptRoot/ld64-windows.cmd" -C linker-flavor=ld64.lld -L "native=$stubs" `
+                -C link-arg=-install_name -C link-arg=@rpath/libvss_native_core.dylib -C strip=symbols 2>&1
+            if ($LASTEXITCODE -ne 0) { throw "macOS build failed: $target" }
+        }
+    } finally {
+        $env:CC = $oldCC
+        $env:AR = $oldAR
+        $env:CFLAGS = $oldCFlags
+        $env:CRATE_CC_NO_DEFAULTS = $oldNoDefaults
     }
     $ErrorActionPreference = 'Stop'
     if ($Package) {

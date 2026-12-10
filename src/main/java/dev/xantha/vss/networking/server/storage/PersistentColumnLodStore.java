@@ -231,6 +231,11 @@ public final class PersistentColumnLodStore {
     }
 
     public boolean writeConfirmed(MinecraftServer server, ResourceKey<Level> dimension, EncodedColumnData columnData) {
+        return writeConfirmed(server, dimension, columnData, () -> true);
+    }
+
+    boolean writeConfirmed(MinecraftServer server, ResourceKey<Level> dimension, EncodedColumnData columnData,
+            java.util.function.BooleanSupplier current) {
         if (!config.enablePersistentColumnCache
                 || columnData == null
                 || columnData.encodedBytes() == null
@@ -247,6 +252,7 @@ public final class PersistentColumnLodStore {
         }
 
         synchronized (columnLock(dimension, columnData.chunkX(), columnData.chunkZ())) {
+            if (!current.getAsBoolean()) return false;
             Path path = columnPath(server, dimension, columnData.chunkX(), columnData.chunkZ());
             IndexSlot existingSlot = readColumnHeader(path, columnData.chunkX(), columnData.chunkZ());
             if (existingSlot != null && existingSlot.timestamp() > columnData.columnStamp()) {

@@ -1,0 +1,166 @@
+package dev.xantha.vss.client.prediction;
+
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Collection;
+import java.util.List;
+import java.util.zip.InflaterInputStream;
+
+/** One compressed snapshot per key, with independent SQLite reader and writer connections. */
+final class PredictionVoxelStorage implements AutoCloseable {
+    static final String FILE_NAME = "voxels.sqlite3";
+    static final int HEADER_BATCH_SIZE = 128;
+    private static final int HEADER_BYTES = 36;
+    private final Path path;
+    private final boolean regionOnly;
+    private final boolean nativeAvailable;
+    private final Object reads = new Object();
+    private long reader;
+    private long writer;
+    private volatile boolean available;
+    private volatile boolean maintenance;
+    private volatile boolean open = true;
+
+    PredictionVoxelStorage(Path root) {
+        path = root.resolve(FILE_NAME);
+        nativeAvailable = RustWorldgenBackend.available();
+        Path fallback = root.resolve("voxels.region-only");
+        boolean databaseExists = Files.exists(path);
+        // Old region records may have been shadowed by newer SQLite records.
+        // Persist the backend choice before allowing any replacement or deletion.
+        if (databaseExists && !nativeAvailable && !Files.exists(fallback)) {
+            try {
+                Files.createDirectories(fallback);
+            } catch (IOException failure) {
+                throw new java.io.UncheckedIOException("selecting voxel region fallback", failure);
+            }
+        }
+        regionOnly = Files.exists(fallback);
+        available = databaseExists && !regionOnly;
+        maintenance = available;
+    }
+
+    byte[][] headers(List<PredictionDiskCache.Key> keys) throws IOException {
+        if (keys.size() > HEADER_BATCH_SIZE) throw new IllegalArgumentException("voxel header batch size");
+        if (available && !keys.isEmpty()) {
+            synchronized (reads) {
+                if (open) return readHeaders(reader(), packKeys(keys));
+            }
+        }
+        return new byte[keys.size()][];
+    }
+
+    byte[] payload(PredictionDiskCache.Key key) throws IOException {
+        if (!available) return null;
+        synchronized (reads) {
+            if (!open) return null;
+            return readPayload(reader(), key.detail(), key.x(), key.z(), PredictionRegionStorage.MAX_RECORD_BYTES);
+        }
+    }
+
+    private long reader() throws IOException {
+        if (reader == 0) reader = connect(false);
+        return reader;
+    }
+
+    boolean canWrite() {
+        return nativeAvailable && !regionOnly;
+    }
+
+    boolean regionOnly() {
+        return regionOnly;
+    }
+
+    synchronized void write(PredictionDiskCache.Key key, byte[] bytes) throws IOException {
+        if (!canWrite()) throw new IOException("native voxel database unavailable");
+        if (bytes.length == 0 || bytes.length > PredictionRegionStorage.MAX_RECORD_BYTES)
+            throw new IOException("voxel database record size");
+        byte[] header;
+        try (var input = new InflaterInputStream(new ByteArrayInputStream(bytes))) {
+            header = input.readNBytes(HEADER_BYTES);
+            if (header.length != HEADER_BYTES) throw new IOException("voxel database record header");
+        }
+        upsert(writer(), key.detail(), key.x(), key.z(), header, bytes);
+        maintenance = true;
+    }
+
+    synchronized void deleteAll(Collection<PredictionDiskCache.Key> keys) throws IOException {
+        if (!available || keys.isEmpty()) return;
+        // Legacy entries are invalidated before this transaction removes their shadows.
+        maintenance |= deleteKeys(writer(), packKeys(keys));
+    }
+
+    boolean hasMaintenance() {
+        return maintenance;
+    }
+
+    synchronized void maintain() throws IOException {
+        if (!open || !maintenance) return;
+        try {
+            maintenance = reclaim(writer());
+        } catch (IOException failure) {
+            maintenance = false;
+            throw failure;
+        }
+    }
+
+    private long writer() throws IOException {
+        if (!open) throw new IOException("voxel database closed");
+        if (writer == 0) {
+            Files.createDirectories(path.getParent());
+            writer = connect(true);
+            available = true;
+        }
+        return writer;
+    }
+
+    private long connect(boolean writable) throws IOException {
+        if (!RustWorldgenBackend.available()) throw new IOException("native voxel database unavailable");
+        try {
+            return openDatabase(path.toAbsolutePath().toString(), writable);
+        } catch (LinkageError failure) {
+            throw new IOException("loading native voxel database", failure);
+        }
+    }
+
+    private static int[] packKeys(Collection<PredictionDiskCache.Key> keys) {
+        int[] packed = new int[keys.size() * 3];
+        int index = 0;
+        for (var key : keys) {
+            packed[index++] = key.detail();
+            packed[index++] = key.x();
+            packed[index++] = key.z();
+        }
+        return packed;
+    }
+
+    synchronized void reopen() {
+        open = true;
+    }
+
+    @Override
+    public synchronized void close() throws IOException {
+        open = false;
+        try {
+            synchronized (reads) {
+                long closing = reader;
+                reader = 0;
+                if (closing != 0) closeDatabase(closing);
+            }
+        } finally {
+            long closing = writer;
+            writer = 0;
+            if (closing != 0) closeDatabase(closing);
+        }
+    }
+
+    private static native long openDatabase(String path, boolean writable) throws IOException;
+    private static native byte[][] readHeaders(long connection, int[] keys) throws IOException;
+    private static native byte[] readPayload(long connection, int lod, int x, int z, int maxBytes) throws IOException;
+    private static native void upsert(long connection, int lod, int x, int z, byte[] header, byte[] payload) throws IOException;
+    private static native boolean deleteKeys(long connection, int[] keys) throws IOException;
+    private static native boolean reclaim(long connection) throws IOException;
+    private static native void closeDatabase(long connection) throws IOException;
+}

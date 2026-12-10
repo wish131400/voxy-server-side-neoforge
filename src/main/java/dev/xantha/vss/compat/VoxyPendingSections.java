@@ -9,17 +9,45 @@ final class VoxyPendingSections extends AbstractSet<Long> {
     private final Map<Long, Set<Long>> regions = new LinkedHashMap<>();
     private final Map<Long,Set<Long>> urgent = new HashMap<>();
     private final Map<Long, Set<Long>> coarse = new HashMap<>();
+    private final Map<Long, Integer> uploadedRoots = new HashMap<>();
+    private final Map<Long, Integer> coveredRegions = new HashMap<>();
     private final PriorityQueue<Long> order = new PriorityQueue<>(Comparator
             .comparingDouble((Long region) -> priority(region)).thenComparingLong(Long::longValue));
     private final PriorityQueue<Long> urgentOrder = new PriorityQueue<>(order.comparator());
-    private volatile View view = new View(0, 0, 0, 0);
+    private final PriorityQueue<Long> coverageOrder = new PriorityQueue<>(order.comparator());
+    private volatile View view = new View(0, 0, 0, 0, 4);
     private View orderedView;
     private int turns;
-    record View(int x, int z, int lookX, int lookZ) { }
+    private long coverageTurns;
+    record View(int x, int z, int lookX, int lookZ, int coverageRange) { }
     /** Publication is cheap on the render thread; only the consumer rebuilds region priorities. */
     void view(double x, double z, double lookX, double lookZ) {
+        view(x, z, lookX, lookZ, 4096);
+    }
+    void view(double x, double z, double lookX, double lookZ, int distance) {
         view = new View((int)Math.floor(x / 64), (int)Math.floor(z / 64),
-                (int)Math.round(lookX * 4), (int)Math.round(lookZ * 4));
+                (int)Math.round(lookX * 4), (int)Math.round(lookZ * 4), Math.max(2, distance / 1024));
+    }
+    synchronized void rootUploaded(long pos, boolean drawable) {
+        if (VoxyPredictionBridge.level(pos) != 4) return;
+        long region = region(pos);
+        if (drawable) {
+            if (uploadedRoots.merge(pos, 1, Integer::sum) != 1) return;
+            if (coveredRegions.merge(region, 1, Integer::sum) == 1) coverageOrder.remove(region);
+        } else if (uploadedRoots.containsKey(pos)
+                && uploadedRoots.compute(pos, (key, count) -> count == 1 ? null : count - 1) == null) {
+            if (coveredRegions.compute(region, (key, count) -> count == 1 ? null : count - 1) == null
+                    && coarse.containsKey(region) && coverageRegion(region)) coverageOrder.add(region);
+        }
+    }
+    private boolean coverageRegion(long region) {
+        if (orderedView == null) return false;
+        double dx = (int)(region >> 32) + 0.5 - orderedView.x() / 8.0;
+        double dz = (int)region + 0.5 - orderedView.z() / 8.0;
+        int range = orderedView.coverageRange();
+        return dx * dx + dz * dz <= (long) range * range
+                && (Math.abs(dx) <= 1 && Math.abs(dz) <= 1
+                    || dx * orderedView.lookX() + dz * orderedView.lookZ() >= 0);
     }
     synchronized void promote(long pos) {
         if(!positions.contains(pos))return;
@@ -41,16 +69,24 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         if (!view.equals(orderedView)) {
             orderedView = view; order.clear(); order.addAll(regions.keySet());
             urgentOrder.clear();urgentOrder.addAll(urgent.keySet());
+            coverageOrder.clear();
+            for (long region : coarse.keySet())
+                if (!coveredRegions.containsKey(region) && coverageRegion(region)) coverageOrder.add(region);
         }
         int turn = ++turns & 7;
+        if ((turn == 2 || turn == 6) && !coverageOrder.isEmpty()) {
+            coverageTurns++;
+            long pos = coarse.get(coverageOrder.peek()).iterator().next();
+            claimed.accept(pos); remove(pos); return pos;
+        }
         if (turn != 0 && !urgent.isEmpty()) {
             long pos = urgent.get(urgentOrder.peek()).iterator().next();
             claimed.accept(pos); remove(pos); return pos;
         }
         Long region = turn == 0 ? regions.keySet().iterator().next() : order.peek();
         if (region == null) return null;
-        // Coarse coverage precedes ordinary fine updates only within the selected region.
-        // Explicit mesh demand and the oldest-region turn keep their original order.
+        // Ordinary turns prioritize the chosen region. The oldest-region turn
+        // keeps the rest of the horizon moving while visible updates stream in.
         Set<Long> roots = turn == 0 ? null : coarse.get(region);
         long pos = (roots == null ? regions.get(region) : roots).iterator().next();
         claimed.accept(pos); remove(pos);
@@ -63,6 +99,8 @@ final class VoxyPendingSections extends AbstractSet<Long> {
     private static long key(int x, int z) { return (long)x << 32 | z & 0xffffffffL; }
     private static long region(long position) {
         int shift = 4 - VoxyPredictionBridge.level(position);
+        if (shift < 0)
+            return key(VoxyPredictionBridge.x(position) << -shift, VoxyPredictionBridge.z(position) << -shift);
         return key(VoxyPredictionBridge.x(position) >> shift, VoxyPredictionBridge.z(position) >> shift);
     }
     @Override public synchronized boolean add(Long position) {
@@ -75,7 +113,10 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         }
         bucket.add(position);
         if (VoxyPredictionBridge.level(position) == 4) {
-            coarse.computeIfAbsent(region, key -> new LinkedHashSet<>()).add(position);
+            coarse.computeIfAbsent(region, key -> {
+                if (!coveredRegions.containsKey(region) && coverageRegion(region)) coverageOrder.add(region);
+                return new LinkedHashSet<>();
+            }).add(position);
         }
         return true;
     }
@@ -88,8 +129,10 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         }
         if (VoxyPredictionBridge.level(position) == 4) {
             Set<Long> roots = coarse.get(key);
-            roots.remove(position);
-            if (roots.isEmpty()) coarse.remove(key);
+            if (roots != null && roots.remove(position) && roots.isEmpty()) {
+                coarse.remove(key);
+                coverageOrder.remove(key);
+            }
         }
         bucket.remove(position);
         if (bucket.isEmpty()) { regions.remove(key); order.remove(key); }
@@ -97,7 +140,16 @@ final class VoxyPendingSections extends AbstractSet<Long> {
     }
     @Override public synchronized void clear() {
         positions.clear(); regions.clear(); urgent.clear(); coarse.clear();
-        order.clear(); urgentOrder.clear(); orderedView = null; turns = 0;
+        order.clear(); urgentOrder.clear(); coverageOrder.clear(); orderedView = null; turns = 0;
+    }
+    synchronized void resetUploads() {
+        uploadedRoots.clear();
+        coveredRegions.clear();
+        orderedView = null;
+    }
+    synchronized Map<String, Object> coverageDiagnostics() {
+        return Map.of("priorityPublications", coverageTurns, "drawableRootRegions", coveredRegions.size(),
+                "pendingPriorityRegions", coverageOrder.size());
     }
     @Override public boolean contains(Object value) { return positions.contains(value); }
     @Override public int size() { return positions.size(); }

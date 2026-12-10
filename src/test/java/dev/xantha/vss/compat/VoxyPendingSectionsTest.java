@@ -24,6 +24,31 @@ class VoxyPendingSectionsTest {
         assertEquals(distantRoot, queue.poll());
     }
 
+    @Test void middleCoverageGetsAPublicationTurnUntilADrawableRootArrives() {
+        var queue = new VoxyPendingSections();
+        queue.view(128, 128, 1, 0, 4096);
+        long first = VoxyPredictionBridge.position(0, 0, 0, 0);
+        long second = VoxyPredictionBridge.position(0, 1, 0, 0);
+        long middle = VoxyPredictionBridge.position(4, 2, 0, 0);
+        queue.add(first);
+        queue.add(second);
+        queue.promote(first);
+        queue.promote(second);
+        queue.add(middle);
+        assertEquals(first, queue.poll());
+        assertEquals(middle, queue.poll(), "Missing middle coverage gets a turn over promoted near details");
+        queue.rootUploaded(middle, true);
+        queue.add(middle);
+        assertEquals(second, queue.poll());
+        assertEquals(1L, queue.coverageDiagnostics().get("priorityPublications"));
+        assertEquals(0, queue.coverageDiagnostics().get("pendingPriorityRegions"));
+        queue.rootUploaded(middle, true);
+        queue.rootUploaded(middle, false);
+        assertEquals(0, queue.coverageDiagnostics().get("pendingPriorityRegions"), "Moving a root ID keeps coverage");
+        queue.rootUploaded(middle, false);
+        assertEquals(1, queue.coverageDiagnostics().get("pendingPriorityRegions"));
+    }
+
     @Test void teleportReprioritizesPromotedOldMeshesBeforeSelectingAnUrgentUpdate() {
         var queue=new VoxyPendingSections();
         for(int i=0;i<4096;i++) {

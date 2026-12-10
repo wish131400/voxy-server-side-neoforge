@@ -13,6 +13,7 @@ import java.util.Iterator;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 import java.util.function.Function;
 
 /** Client-thread snapshots of the manager's fixed, lifetime-owned collections.
@@ -201,6 +202,34 @@ final class PredictionInputSnapshots {
             public T next() { if (!hasNext()) throw new NoSuchElementException(); return current.next(); }
         };
     }
+    /** Compare any two publications, including when the consumer skipped an intermediate one. */
+    @SuppressWarnings("unchecked")
+    static <T> void forEachSetChange(Set<T> before, Set<T> after, Consumer<? super T> removed,
+                                     Consumer<? super T> added) {
+        if (before == after) return;
+        if (before instanceof ShardSet<?> previous && after instanceof ShardSet<?> current) {
+            var oldShards = ((ShardSet<T>) previous).shards;
+            var newShards = ((ShardSet<T>) current).shards;
+            for (int i = 0; i < SHARDS; i++) {
+                if (oldShards[i] != newShards[i]) {
+                    visitSetChanges(oldShards[i], newShards[i], removed, added);
+                }
+            }
+        } else {
+            visitSetChanges(before, after, removed, added);
+        }
+    }
+
+    private static <T> void visitSetChanges(Set<T> before, Set<T> after, Consumer<? super T> removed,
+                                             Consumer<? super T> added) {
+        for (T key : before) {
+            if (!after.contains(key)) removed.accept(key);
+        }
+        for (T key : after) {
+            if (!before.contains(key)) added.accept(key);
+        }
+    }
+
     static final class ShardSet<T> extends AbstractSet<T> {
         private final Set<T>[] shards;
         private final int size;

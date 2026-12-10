@@ -1,0 +1,350 @@
+package dev.xantha.vss.client.prediction;
+
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
+import it.unimi.dsi.fastutil.ints.Int2LongOpenHashMap;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongPredicate;
+import java.util.function.Supplier;
+import net.minecraft.core.BlockPos;
+import net.minecraft.tags.BlockTags;
+
+/** Chunk-local fine occupancy weights shared by aligned prediction LODs. */
+final class PredictionFarProjection {
+    private static final int CHUNK = 16;
+    private static final int FINE = 4;
+    private static final long CACHE_BYTES = 8L << 20;
+    private final PredictionSharedCache<TemplateKey, Geometry> templates =
+            new PredictionSharedCache<>(512, CACHE_BYTES, Geometry::bytes);
+    private final PredictionSharedCache<OccupancyKey, Occupancy> resolved =
+            new PredictionSharedCache<>(4096, CACHE_BYTES, Occupancy::bytes);
+    private final PredictionSharedCache<ReductionKey, PredictionVoxyBoxes> reductions =
+            new PredictionSharedCache<>(4096, CACHE_BYTES, PredictionVoxyBoxes::bytes);
+    private final AtomicLong ids = new AtomicLong();
+
+    private record TemplateKey(PredictionFarDecoration.Template template, int rotation) {
+        @Override public boolean equals(Object other) {
+            return other instanceof TemplateKey k && template == k.template && rotation == k.rotation;
+        }
+        @Override public int hashCode() {
+            return System.identityHashCode(template) * 31 + rotation;
+        }
+    }
+
+    /** Sort by horizontal column once, preserving source order within a column. */
+    private static final class Geometry {
+        final PredictionFarDecoration.Span[] spans;
+        final int[] logIndices;
+        final int[] logs;
+        final int[] stateIds;
+        final boolean[] leaves;
+        final int minX, minZ, maxX, maxZ;
+
+        Geometry(List<PredictionFarDecoration.Span> source) {
+            spans = source.toArray(PredictionFarDecoration.Span[]::new);
+            Arrays.sort(spans, Comparator.comparingInt(PredictionFarDecoration.Span::z)
+                    .thenComparingInt(PredictionFarDecoration.Span::x));
+            int x0 = Integer.MAX_VALUE, z0 = Integer.MAX_VALUE;
+            int x1 = Integer.MIN_VALUE, z1 = Integer.MIN_VALUE;
+            var groundLogs = new it.unimi.dsi.fastutil.ints.IntArrayList();
+            logIndices = new int[spans.length];
+            stateIds = new int[spans.length];
+            leaves = new boolean[spans.length];
+            Arrays.fill(logIndices, -1);
+            for (int i = 0; i < spans.length; i++) {
+                var s = spans[i];
+                stateIds[i] = net.minecraft.world.level.block.Block.getId(s.state());
+                leaves[i] = s.state().is(BlockTags.LEAVES);
+                x0 = Math.min(x0, s.x());
+                x1 = Math.max(x1, s.x());
+                z0 = Math.min(z0, s.z());
+                z1 = Math.max(z1, s.z());
+                if (s.bottom() == 0 && s.state().is(BlockTags.LOGS)) {
+                    logIndices[i] = groundLogs.size();
+                    groundLogs.add(i);
+                }
+            }
+            logs = groundLogs.toIntArray();
+            minX = x0; minZ = z0; maxX = x1; maxZ = z1;
+        }
+
+        int start(int z) {
+            int low = 0, high = spans.length;
+            while (low < high) {
+                int middle = (low + high) >>> 1;
+                if (spans[middle].z() < z) low = middle + 1;
+                else high = middle;
+            }
+            return low;
+        }
+
+        long bytes() { return 96L + spans.length * 64L + logs.length * 4L; }
+    }
+
+    /** Exact placement identity after live capture, range and ground checks. */
+    private record Placement(TemplateKey template, int x, int y, int z, int[] extensions) {
+        @Override public boolean equals(Object other) {
+            return other instanceof Placement p && template.equals(p.template) && x == p.x && y == p.y
+                    && z == p.z && Arrays.equals(extensions, p.extensions);
+        }
+        @Override public int hashCode() {
+            int hash = ((template.hashCode() * 31 + x) * 31 + y) * 31 + z;
+            return hash * 31 + Arrays.hashCode(extensions);
+        }
+        long bytes() { return 80L + (extensions == null ? 0 : 16L + extensions.length * 4L); }
+    }
+
+    private record OccupancyKey(List<Placement> placements) { }
+    private record Occupancy(long id, Long2ObjectOpenHashMap<FineCell> cells, long spans, long bytes) { }
+
+    /** A 4x4x4 cell has exactly 64 fine positions. Store ownership per material
+     * so both coarsening and finer subdivision use the original voxel union. */
+    private static final class FineCell {
+        long occupied;
+        boolean nonLeaves;
+        int firstState;
+        long firstMask;
+        Int2LongOpenHashMap otherMasks;
+
+        void add(int state, boolean leaf, int x, int z, int bottom, int top) {
+            nonLeaves |= !leaf;
+            int bit = (z * FINE + x) * FINE + bottom;
+            long mask = ((1L << (top - bottom)) - 1) << bit;
+            mask &= ~occupied;
+            if (mask == 0) return;
+            if (occupied == 0) firstState = state;
+            if (state == firstState) firstMask |= mask;
+            else {
+                if (otherMasks == null) otherMasks = new Int2LongOpenHashMap(2);
+                otherMasks.put(state, otherMasks.get(state) | mask);
+            }
+            occupied |= mask;
+        }
+
+        void vote(PredictionFarDecoration.MaterialVotes votes, long mask) {
+            votes.addStateWeight(firstState, Long.bitCount(firstMask & mask));
+            if (otherMasks != null) for (var entry : otherMasks.int2LongEntrySet())
+                votes.addStateWeight(entry.getIntKey(), Long.bitCount(entry.getLongValue() & mask));
+            votes.containsNonLeaves |= nonLeaves;
+        }
+
+        int winner(long mask) {
+            int chosen = firstState, weight = Long.bitCount(firstMask & mask);
+            if (otherMasks != null) for (var entry : otherMasks.int2LongEntrySet()) {
+                int state = entry.getIntKey();
+                int count = Long.bitCount(entry.getLongValue() & mask);
+                if (count > weight || count == weight && state < chosen) {
+                    chosen = state;
+                    weight = count;
+                }
+            }
+            return chosen;
+        }
+
+        long bytes() { return otherMasks == null ? 64L : 160L + otherMasks.size() * 16L; }
+    }
+
+    private static long[] subdivisionMasks(int step) {
+        int axis = FINE / step;
+        var masks = new long[axis * axis * axis];
+        for (int z = 0; z < FINE; z++) for (int x = 0; x < FINE; x++) for (int y = 0; y < FINE; y++) {
+            int index = ((z / step) * axis + x / step) * axis + y / step;
+            masks[index] |= 1L << ((z * FINE + x) * FINE + y);
+        }
+        return masks;
+    }
+
+    private static final long[] MASKS_1 = subdivisionMasks(1);
+    private static final long[] MASKS_2 = subdivisionMasks(2);
+    private record ReductionKey(long id, int step) { }
+
+    private Occupancy resolve(OccupancyKey key, Map<TemplateKey, Geometry> geometryByTemplate, Runnable check) {
+        var cells = new Long2ObjectOpenHashMap<FineCell>();
+        long spans = 0, bytes = 96;
+        for (var placement : key.placements) {
+            check.run();
+            bytes += placement.bytes();
+            var geometry = geometryByTemplate.get(placement.template);
+            int end = geometry.start(CHUNK - placement.z);
+            for (int i = geometry.start(-placement.z); i < end; i++) {
+                if ((i & 255) == 0) check.run();
+                var span = geometry.spans[i];
+                int x = placement.x + span.x(), z = placement.z + span.z();
+                if (x < 0 || x >= CHUNK) continue;
+                int bottom = placement.y + span.bottom(), top = placement.y + span.top();
+                int log = geometry.logIndices[i];
+                if (placement.extensions != null && log >= 0) bottom = placement.extensions[log];
+                int sx = x / FINE * FINE, sz = z / FINE * FINE;
+                int state = geometry.stateIds[i];
+                boolean leaf = geometry.leaves[i];
+                for (int y = Math.floorDiv(bottom, FINE) * FINE; y < top; y += FINE) {
+                    long position = BlockPos.asLong(sx, y, sz);
+                    var votes = cells.get(position);
+                    if (votes == null) {
+                        votes = new FineCell();
+                        cells.put(position, votes);
+                    }
+                    votes.add(state, leaf, x - sx, z - sz, Math.max(y, bottom) - y,
+                            Math.min(y + FINE, top) - y);
+                }
+                spans++;
+            }
+        }
+        // Account for the retained placement identities, hash table and material masks.
+        bytes += cells.size() * 32L;
+        for (var cell : cells.values()) bytes += cell.bytes();
+        return new Occupancy(ids.incrementAndGet(), cells, spans, bytes);
+    }
+
+    private PredictionVoxyBoxes reduce(Occupancy occupancy, int step, Runnable check) {
+        if (step < FINE) return subdivide(occupancy, step, check);
+        var cells = new Long2ObjectOpenHashMap<PredictionFarDecoration.MaterialVotes>();
+        int processed = 0;
+        for (var entry : occupancy.cells.long2ObjectEntrySet()) {
+            if ((processed++ & 63) == 0) check.run();
+            long pos = entry.getLongKey();
+            int x = BlockPos.getX(pos), y = BlockPos.getY(pos), z = BlockPos.getZ(pos);
+            long target = BlockPos.asLong(x / step * step, Math.floorDiv(y, step) * step, z / step * step);
+            var votes = cells.get(target);
+            if (votes == null) {
+                votes = new PredictionFarDecoration.MaterialVotes(step);
+                cells.put(target, votes);
+            }
+            entry.getValue().vote(votes, -1L);
+        }
+        return PredictionFarDecoration.packVotes(cells, CHUNK, step);
+    }
+
+    private PredictionVoxyBoxes subdivide(Occupancy occupancy, int step, Runnable check) {
+        var states = new Long2IntOpenHashMap(occupancy.cells.size() * (step == 1 ? 16 : 4));
+        int axis = FINE / step;
+        long[] masks = step == 1 ? MASKS_1 : MASKS_2;
+        int processed = 0;
+        for (var entry : occupancy.cells.long2ObjectEntrySet()) {
+            if ((processed++ & 63) == 0) check.run();
+            long pos = entry.getLongKey();
+            int x = BlockPos.getX(pos), y = BlockPos.getY(pos), z = BlockPos.getZ(pos);
+            var fine = entry.getValue();
+            // Any occupied voxel meets the original leaf threshold at these steps.
+            for (int i = 0; i < masks.length; i++) {
+                if ((fine.occupied & masks[i]) == 0) continue;
+                states.put(BlockPos.asLong(x + i / axis % axis * step, y + i % axis * step,
+                        z + i / (axis * axis) * step), fine.winner(masks[i]));
+            }
+        }
+        return PredictionFarDecoration.packStates(states.keySet().toLongArray(),
+                p -> net.minecraft.world.level.block.Block.stateById(states.get(p)), CHUNK, step);
+    }
+
+    static boolean aligned(int x, int z, int span, int step) {
+        return step > 0 && CHUNK % step == 0 && x % CHUNK == 0 && z % CHUNK == 0
+                && span % CHUNK == 0;
+    }
+
+    final class Build {
+        private final int bx, bz, chunks, step;
+        private final PredictionVoxySource.Tile ground;
+        private final LongPredicate captured;
+        private final Runnable check;
+        private final Map<Integer, List<Placement>> inputs = new LinkedHashMap<>();
+        private final Map<TemplateKey, Geometry> localGeometry = new HashMap<>();
+        private final byte[] chunkVisibility;
+        private final int[] supports;
+        private final boolean[] supportKnown;
+        long emitted;
+
+        Build(int bx, int bz, int span, int step, PredictionVoxySource.Tile ground,
+              LongPredicate captured, Runnable check) {
+            this.bx = bx;
+            this.bz = bz;
+            this.chunks = span / CHUNK;
+            this.step = step;
+            this.ground = ground;
+            this.captured = captured;
+            this.check = check;
+            chunkVisibility = new byte[chunks * chunks];
+            supports = ground == null ? null : new int[ground.columns().length];
+            supportKnown = ground == null ? null : new boolean[ground.columns().length];
+        }
+
+        private int support(int x, int z) {
+            int cx = Math.min(ground.axis() - 1, x / ground.step());
+            int cz = Math.min(ground.axis() - 1, z / ground.step());
+            int index = cz * ground.axis() + cx;
+            if (!supportKnown[index]) {
+                supports[index] = PredictionFarDecoration.solidTop(ground.columns()[index]);
+                supportKnown[index] = true;
+            }
+            return supports[index];
+        }
+
+        void add(PredictionFarDecoration.Anchor anchor, int rotation,
+                 Supplier<List<PredictionFarDecoration.Span>> rotated) {
+            var key = new TemplateKey(anchor.model(), rotation);
+            var geometry = localGeometry.computeIfAbsent(key,
+                    k -> templates.get(k, () -> new Geometry(rotated.get()), check));
+            if (geometry.spans.length == 0) return;
+            int ax = anchor.x() - bx, az = anchor.z() - bz;
+            int minX = Math.max(0, Math.floorDiv(ax + geometry.minX, CHUNK));
+            int minZ = Math.max(0, Math.floorDiv(az + geometry.minZ, CHUNK));
+            int maxX = Math.min(chunks - 1, Math.floorDiv(ax + geometry.maxX, CHUNK));
+            int maxZ = Math.min(chunks - 1, Math.floorDiv(az + geometry.maxZ, CHUNK));
+            for (int z = minZ; z <= maxZ; z++) for (int x = minX; x <= maxX; x++) {
+                int index = z * chunks + x;
+                if (chunkVisibility[index] == 0) {
+                    long worldChunk = (long)(bx / CHUNK + x) << 32 | (bz / CHUNK + z) & 0xffffffffL;
+                    chunkVisibility[index] = (byte)(captured.test(worldChunk) ? 2 : 1);
+                }
+                if (chunkVisibility[index] == 2) continue;
+                int px = ax - x * CHUNK, pz = az - z * CHUNK;
+                int[] extensions = null;
+                if (ground != null) for (int i = 0; i < geometry.logs.length; i++) {
+                    var log = geometry.spans[geometry.logs[i]];
+                    int lx = px + log.x(), lz = pz + log.z();
+                    if (lx < 0 || lx >= CHUNK || lz < 0 || lz >= CHUNK) continue;
+                    int top = support(x * CHUNK + lx, z * CHUNK + lz);
+                    if (top != Integer.MIN_VALUE && anchor.y() - top <= step && top < anchor.y()) {
+                        if (extensions == null) {
+                            extensions = new int[geometry.logs.length];
+                            Arrays.fill(extensions, anchor.y());
+                        }
+                        extensions[i] = top;
+                    }
+                }
+                inputs.computeIfAbsent(index, ignored -> new ArrayList<>()).add(
+                        new Placement(key, px, anchor.y(), pz, extensions));
+            }
+        }
+
+        PredictionVoxyBoxes finish() {
+            var output = new ArrayList<PredictionVoxySource.Box>();
+            for (var entry : inputs.entrySet()) {
+                check.run();
+                int x = entry.getKey() % chunks * CHUNK, z = entry.getKey() / chunks * CHUNK;
+                var key = new OccupancyKey(List.copyOf(entry.getValue()));
+                var occupancy = resolved.get(key, () -> resolve(key, localGeometry, check), check);
+                emitted += occupancy.spans;
+                var boxes = reductions.get(new ReductionKey(occupancy.id, step),
+                        () -> reduce(occupancy, step, check), check);
+                for (var b : boxes) output.add(new PredictionVoxySource.Box(x + b.minX(), b.minY(),
+                        z + b.minZ(), x + b.maxX(), b.maxY(), z + b.maxZ(), b.state()));
+            }
+            // Preserve the original tile-wide packed position ordering across chunk boundaries.
+            output.sort(Comparator.comparingLong(b -> BlockPos.asLong(b.minX(), b.minY(), b.minZ())));
+            check.run();
+            return PredictionVoxyBoxes.of(output);
+        }
+    }
+
+    Map<String, Object> statistics() {
+        return Map.of("templateGeometry", templates.statistics(), "resolvedChunks", resolved.statistics(),
+                "lodReductions", reductions.statistics());
+    }
+}

@@ -1,6 +1,8 @@
 package dev.xantha.vss.client.prediction;
 
+import dev.xantha.vss.common.VSSLogger;
 import java.nio.ByteBuffer;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 /**
@@ -18,6 +20,7 @@ import java.nio.file.Path;
  */
 public final class RustWorldgenBackend {
     public static final int ABI = 6;
+    private static boolean attempted;
     private static boolean loaded;
     private RustWorldgenBackend() { }
     public static synchronized void load(Path library) {
@@ -28,6 +31,27 @@ public final class RustWorldgenBackend {
         if (abi() != ABI) throw new IllegalStateException("VSS worldgen ABI mismatch");
         loaded = true;
     }
+    static synchronized boolean available() {
+        if (loaded || attempted) return loaded;
+        attempted = true;
+        VssNativePlatform platform = VssNativePlatform.current();
+        if (platform == null) return false;
+        String file = platform.fileName();
+        String resource = "META-INF/vss-natives/" + platform.id() + "/" + file;
+        try (var input = RustWorldgenBackend.class.getClassLoader().getResourceAsStream(resource)) {
+            if (input == null) return false;
+            Path dir = Files.createTempDirectory("vss-worldgen-");
+            Path path = dir.resolve(file);
+            Files.copy(input, path);
+            dir.toFile().deleteOnExit();
+            path.toFile().deleteOnExit();
+            load(path);
+        } catch (Exception | LinkageError failure) {
+            VSSLogger.warn("VSS native library unavailable: " + failure);
+        }
+        return loaded;
+    }
+
     public static native long openPalette(String compactDocument);
     public static native void closePalette(long palette);
     public static native String describeCompact(long world);

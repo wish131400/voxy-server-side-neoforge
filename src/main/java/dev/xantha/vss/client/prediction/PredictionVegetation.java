@@ -5,6 +5,7 @@ import dev.xantha.vss.config.VSSClientConfig;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -13,6 +14,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.BiPredicate;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.RegistryAccess;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.biome.FeatureSorter;
 import net.minecraft.world.level.block.Blocks;
@@ -42,6 +45,7 @@ final class PredictionVegetation {
     static final int TREE_HEIGHT_SETTINGS_VERSION = 1 << 18;
     // Rebuild cached empty decoration only in packs where Streams Reflowing intercepts configured features.
     static final int STREAMS_VIRTUAL_FEATURE_SETTINGS_VERSION = 1 << 19;
+    private static final int WWOO_SURFACE_SETTINGS_VERSION = 1 << 20;
     private static final int DIMENSION_FILTER_SETTINGS = ModList.get() != null
             && (ModList.get().isLoaded("freeterraforged") || ModList.get().isLoaded("reterraforged"))
             ? DIMENSION_FILTER_SETTINGS_VERSION : 0;
@@ -58,6 +62,7 @@ final class PredictionVegetation {
     private final PredictionBiomePruning biomePruning;
     private final RegistryAccess access;
     private final List<List<PlacedFeature>> featureSteps;
+    private final Map<PlacedFeature, ResourceLocation> featureIds = new IdentityHashMap<>();
     private volatile EnabledFeatures enabledFeatures;
     private record EnabledFeatures(int[][] indices) { }
     private final Set<PlacedFeature> biomeFiltered = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
@@ -92,7 +97,7 @@ final class PredictionVegetation {
     static int runtimeSettings() {
         return STRUCTURE_RUNTIME_SETTINGS_VERSION | REGISTRY_CONTEXT_SETTINGS_VERSION
                 | STABLE_GROUND_SETTINGS_VERSION | PREDICATE_SETTINGS | DIMENSION_FILTER_SETTINGS
-                | TEMPLATE_FOOTPRINT_SETTINGS_VERSION | TREE_HEIGHT_SETTINGS_VERSION
+                | TEMPLATE_FOOTPRINT_SETTINGS_VERSION | TREE_HEIGHT_SETTINGS_VERSION | WWOO_SURFACE_SETTINGS_VERSION
                 | (PredictionConfiguredFeaturePlacement.streamsPresent()
                         ? STREAMS_VIRTUAL_FEATURE_SETTINGS_VERSION : 0);
     }
@@ -164,7 +169,12 @@ final class PredictionVegetation {
             }
         }
         this.featureSteps = List.copyOf(found);
+        var placedFeatures = access == null ? null : access.registry(Registries.PLACED_FEATURE).orElse(null);
         for (var step : featureSteps) for (var feature : step) {
+            if (placedFeatures != null) {
+                var id = placedFeatures.getKey(feature);
+                if (id != null) featureIds.put(feature, id);
+            }
             for (var modifier : feature.placement()) {
                 if (modifier instanceof net.minecraft.world.level.levelgen.placement.BiomeFilter) {
                     biomeFiltered.add(feature);
@@ -538,7 +548,7 @@ final class PredictionVegetation {
 
     private boolean enabled(int step, PlacedFeature feature, boolean trees, boolean structures) {
         return surfaceFeature(step,feature,context.profile().dimension().equals(net.minecraft.world.level.Level.NETHER.location()),
-                trees, structures);
+                trees, structures, featureIds.get(feature));
     }
 
     private boolean belongsToColumn(PredictionDecorationLevel level, PlacedFeature feature, BlockPos origin) {
@@ -568,12 +578,14 @@ final class PredictionVegetation {
         return false;
     }
 
-    static boolean surfaceFeature(int step, PlacedFeature feature, boolean nether, boolean trees, boolean structures) {
+    static boolean surfaceFeature(int step, PlacedFeature feature, boolean nether, boolean trees, boolean structures,
+                                  ResourceLocation id) {
         if (step < 0 || step >= DECORATION_STEPS.length) return false;
         var stage = DECORATION_STEPS[step];
         return switch (stage) {
             case RAW_GENERATION, LAKES, LOCAL_MODIFICATIONS, TOP_LAYER_MODIFICATION -> true;
             case SURFACE_STRUCTURES -> structures;
+            case STRONGHOLDS -> WwooSurfaceFeatures.windsweptTerrain(feature, id);
             case VEGETAL_DECORATION -> trees;
             case UNDERGROUND_ORES -> feature.feature().value().feature() == net.minecraft.world.level.levelgen.feature.Feature.DISK;
             case UNDERGROUND_DECORATION -> nether;

@@ -207,7 +207,7 @@ public final class ColumnStorageReadPipeline {
         VSSServerConfig config = VSSServerConfig.CONFIG;
         boolean submitted = diskRuntime.<DiskNbtReadResult>submitCoalescedNbtRead(
                 new DiskTaskRuntime.ReadKey(
-                        readContext.level().dimension().location(), readContext.cx(), readContext.cz()),
+                        readContext.level().dimension().location(), readContext.cx(), readContext.cz(), dirtyTimestamp),
                 config.maxConcurrentNbtReads,
                 config.nbtReadQueueLimit,
                 config.diskReadQueueLimit,
@@ -394,8 +394,9 @@ public final class ColumnStorageReadPipeline {
                 return;
             }
         }
-        if (latestDirtyTimestamp > columnTimestamp) {
-            handleMissingDiskColumn(readContext, player, effectiveColumnTimestamp);
+        if (readFailed || latestDirtyTimestamp > columnTimestamp) {
+            requestState.clearRequest(requestId);
+            sendBackpressured(player, requestId);
             return;
         }
         if (diskData == null || !diskData.hasBody() || !diskData.isDeliverable()) {

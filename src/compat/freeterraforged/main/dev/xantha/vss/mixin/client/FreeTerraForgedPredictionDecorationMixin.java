@@ -9,6 +9,7 @@ import org.spongepowered.asm.mixin.Pseudo;
         "etcodehome.freeterraforged.world.worldgen.feature.placement.UndergroundFeatureEnclosure",
         "etcodehome.freeterraforged.world.worldgen.feature.RiverGasketFeature",
         "etcodehome.freeterraforged.world.worldgen.feature.DecorateSnowFeature",
+        "etcodehome.freeterraforged.world.worldgen.feature.ScreeFeature",
         "etcodehome.freeterraforged.world.worldgen.feature.template.TemplateFeature",
         "raccoonman.reterraforged.world.worldgen.feature.placement.poisson.FastPoissonModifier",
         "raccoonman.reterraforged.world.worldgen.feature.placement.UndergroundFeatureEnclosure",

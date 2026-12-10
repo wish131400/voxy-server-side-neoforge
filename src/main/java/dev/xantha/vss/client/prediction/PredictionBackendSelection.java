@@ -40,6 +40,10 @@ final class PredictionBackendSelection {
         // Older Java/TerraBlender paths could skip their declared surface stage.
         if (execution != null && (execution.javaSurface() || generator.has("vss_original_stages")))
             identity = "staged-worldgen-r3:" + WorldgenJson.cacheSha256(generator) + ':' + WorldgenJson.sha256(registries);
+        // Both early cache display and the initialized sampler must reject
+        // previous epoch surfaces that were generated without the column pass.
+        if (generator != null && generator.has(dev.xantha.vss.common.worldgen.FreeTerraForgedRuntime.FIELD))
+            identity = "ftf-runtime-surface-r1:" + identity;
         if (!dev.xantha.vss.api.worldgen.DensityFunctionReplacements.empty())
             identity = "density-replacements-r1:" + dev.xantha.vss.api.worldgen.DensityFunctionReplacements.identity() + ':' + identity;
         // The old 16-block preview scan could permanently cache a lower terrain layer.

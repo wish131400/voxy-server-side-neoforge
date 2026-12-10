@@ -76,8 +76,8 @@ public final class PersistentColumnWriter {
         return diskRuntime.submitWriteUnrestricted(() -> {
             boolean saved = false;
             try {
-                saved = !lifecycle.isStale(epoch) && isWriteFresh(dimension, columnData)
-                        && persistentStore.writeConfirmed(server, dimension, columnData);
+                saved = persistentStore.writeConfirmed(server, dimension, columnData,
+                        () -> !lifecycle.isStale(epoch) && isWriteFresh(dimension, columnData));
             } finally {
                 completion.accept(saved);
             }
@@ -111,10 +111,8 @@ public final class PersistentColumnWriter {
     private void runWriteDrain(long lifecycleEpoch) {
         try {
             for (PendingWrite write : drainWrites(32)) {
-                if (!lifecycle.isStale(lifecycleEpoch)
-                        && isWriteFresh(write.dimension(), write.columnData())) {
-                    persistentStore.write(write.server(), write.dimension(), write.columnData());
-                }
+                persistentStore.writeConfirmed(write.server(), write.dimension(), write.columnData(),
+                        () -> !lifecycle.isStale(lifecycleEpoch) && isWriteFresh(write.dimension(), write.columnData()));
             }
         } finally {
             synchronized (this) {
@@ -131,9 +129,8 @@ public final class PersistentColumnWriter {
                 return;
             }
             for (PendingWrite write : batch) {
-                if (isWriteFresh(write.dimension(), write.columnData())) {
-                    persistentStore.write(write.server(), write.dimension(), write.columnData());
-                }
+                persistentStore.writeConfirmed(write.server(), write.dimension(), write.columnData(),
+                        () -> isWriteFresh(write.dimension(), write.columnData()));
             }
         }
     }

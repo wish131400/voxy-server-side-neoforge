@@ -62,14 +62,17 @@ final class VoxyCompat {
         LocalSectionIndex index = localIndexes.get(engine);
         VoxyRealIngestAccess.bind(engine);
         VoxyRealCoverage sections=VoxyRealCoverage.of(engine);
+        var restored = VoxyRealCoveragePersistence.binding(engine);
         return new VoxyPredictionBridge.RealColumn() {
             public boolean contains(int x,int z) { return index!=null && index.hasSettled(x,z) || sections.contains(x,z); }
             public boolean containsSection(int x,int y,int z) { return contains(x,z) || sections.containsSection(x,y,z); }
             public boolean containsSectionAtLod(int x,int y,int z,int lod) {
-                return containsSection(x,y,z) || VoxyRealCoveragePersistence.contains(engine,x,y,z,lod);
+                return containsSection(x,y,z) || restored != null && restored.contains(x,y,z,lod);
             }
             public int coverageMask(int x,int y,int z,int count,int lod) {
-                return contains(x,z)?-1:sections.coverageMask(x,y,z,count,lod) | VoxyRealCoveragePersistence.coverageMask(engine,x,y,z,count,lod);
+                if (contains(x,z)) return -1;
+                int live = sections.coverageMask(x,y,z,count,lod);
+                return restored == null ? live : live | restored.coverageMask(x,y,z,count,lod);
             }
         };
     }

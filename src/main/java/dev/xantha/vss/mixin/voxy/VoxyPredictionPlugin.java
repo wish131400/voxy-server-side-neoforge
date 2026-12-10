@@ -85,12 +85,34 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
                         .anyMatch(i -> i instanceof LdcInsnNode ldc && Float.valueOf(48000F).equals(ldc.cst));
             } catch (Exception unavailable) { return false; }
         }
+        if (mixin.endsWith(".PredictionVoxyNodeCommitMixin")) {
+            try {
+                var provider = MixinService.getService().getBytecodeProvider();
+                if (!supportsNodeCommit(name -> provider.getClassNode(name.replace('/', '.')))) return false;
+            } catch (Exception unavailable) { return false; }
+        }
         if (!mixin.substring(mixin.lastIndexOf('.') + 1).startsWith("PredictionVoxy")) return true;
         if (overlay == null) {
             try { overlay = supports(name -> MixinService.getService().getBytecodeProvider().getClassNode(name.replace('/', '.'))); }
             catch (Exception missing) { overlay = false; }
         }
         return overlay;
+    }
+
+    public static boolean supportsNodeCommit(Classes classes) throws Exception {
+        String rendering = ROOT + "client/core/rendering/";
+        String section = rendering + "building/BuiltSection";
+        String hierarchy = rendering + "hierachical/";
+        ClassNode nodes = classes.get(hierarchy + "NodeManager");
+        String mesh = "L" + section + ";";
+        return method(nodes, "processGeometryResult", "(" + mesh + ")V")
+                && calls(nodes, "processGeometryResult", nodes.name, "updateNodeGeometry", "(I" + mesh + ")I")
+                && nodes.fields.stream().anyMatch(field -> field.name.equals("activeSectionMap")
+                        && (field.desc.equals("Lit/unimi/dsi/fastutil/longs/Long2IntOpenHashMap;")
+                        || field.desc.equals("Lit/unimi/dsi/fastutil/longs/Long2IntMap;")))
+                && method(classes.get(hierarchy + "NodeStore"), "getNodeChildExistence", "(I)B")
+                && classes.get(section).fields.stream()
+                        .anyMatch(field -> field.name.equals("childExistence") && field.desc.equals("B"));
     }
     public static boolean supportsCapacity(Classes classes) throws Exception {
         ClassNode node = classes.get(ROOT + "client/core/rendering/hierachical/HierarchicalOcclusionTraverser");

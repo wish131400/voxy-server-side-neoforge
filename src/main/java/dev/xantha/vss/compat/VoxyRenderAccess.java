@@ -9,15 +9,32 @@ import java.lang.invoke.MethodType;
 public final class VoxyRenderAccess {
     private VoxyRenderAccess() { }
 
-    private record Updates(java.lang.reflect.Field router, Method interests,
-                           java.lang.reflect.Field cache, Method clear) { }
+    private record GeometryCache(java.lang.reflect.Field field, Method clear) {
+        void invalidate(Object nodes, long position) throws ReflectiveOperationException {
+            clear.invoke(field.get(nodes), position);
+        }
+    }
+    private record Updates(java.lang.reflect.Field router, Method interests, GeometryCache cache, Method remesh) {
+        void invalidate(Object nodes, long position) throws ReflectiveOperationException {
+            if (cache != null) cache.invalidate(nodes, position);
+        }
+    }
     private static final ClassValue<java.util.Optional<Updates>> UPDATES = new ClassValue<>() {
         @Override protected java.util.Optional<Updates> computeValue(Class<?> nodes) {
             try {
                 var router=nodes.getDeclaredField("router"); router.setAccessible(true);
-                var cache=nodes.getDeclaredField("geometryCache"); cache.setAccessible(true);
-                return java.util.Optional.of(new Updates(router,router.getType().getMethod("get",long.class),
-                        cache,cache.getType().getMethod("clear",long.class)));
+                GeometryCache cache = null;
+                try {
+                    var field = nodes.getDeclaredField("geometryCache");
+                    field.setAccessible(true);
+                    cache = new GeometryCache(field, field.getType().getMethod("clear", long.class));
+                } catch (NoSuchFieldException absent) {
+                    // NeoVoxy without a geometry cache still has the native key router.
+                }
+                Method remesh;
+                try { remesh = router.getType().getMethod("triggerRemesh", long.class); }
+                catch (NoSuchMethodException unavailable) { remesh = null; }
+                return java.util.Optional.of(new Updates(router,router.getType().getMethod("get",long.class), cache, remesh));
             } catch (ReflectiveOperationException | RuntimeException unavailable) { return java.util.Optional.empty(); }
         }
     };
@@ -27,10 +44,40 @@ public final class VoxyRenderAccess {
         if(binding.isEmpty())return false;
         var methods=binding.get(); Object router=methods.router.get(nodes);
         if(((Number)methods.interests.invoke(router,position)).intValue()!=0)return false;
-        methods.clear.invoke(methods.cache.get(nodes),position);
+        methods.invalidate(nodes, position);
         // A concurrent watch either sees the cleared cache and requests a fresh mesh,
         // or becomes visible here and receives the ordinary update below.
         return ((Number)methods.interests.invoke(router,position)).intValue()==0;
+    }
+
+    /** Request a native mesh by key. A child-only watcher still needs the occupancy path. */
+    static boolean remeshWatched(Object nodes, long position) throws ReflectiveOperationException {
+        var binding = UPDATES.get(nodes.getClass());
+        if (binding.isEmpty() || binding.get().remesh == null) return false;
+        var methods = binding.get();
+        Object router = methods.router.get(nodes);
+        if ((((Number) methods.interests.invoke(router, position)).intValue() & 1) == 0) return false;
+        methods.invalidate(nodes, position);
+        methods.remesh.invoke(router, position);
+        // A transition to child-only interest during the handoff still needs the exact mask.
+        return (((Number) methods.interests.invoke(router, position)).intValue() & 1) != 0;
+    }
+
+    static boolean watchesChildren(Object nodes, long position) throws ReflectiveOperationException {
+        return (interests(nodes, position) & 2) != 0;
+    }
+
+    static boolean watchesBlocks(Object nodes, long position) throws ReflectiveOperationException {
+        return (interests(nodes, position) & 1) != 0;
+    }
+
+    private static int interests(Object nodes, long position) throws ReflectiveOperationException {
+        var methods = UPDATES.get(nodes.getClass()).orElseThrow();
+        return ((Number) methods.interests.invoke(methods.router.get(nodes), position)).intValue();
+    }
+
+    static boolean supportsKeyRemesh(Object nodes) {
+        return UPDATES.get(nodes.getClass()).filter(methods -> methods.remesh != null).isPresent();
     }
 
     private record Backlog(java.lang.reflect.Field service, Method count) { }
@@ -96,8 +143,14 @@ public final class VoxyRenderAccess {
 
     /** Only used after checking current native data has neither blocks nor occupied children. */
     static void withdraw(Object nodes, long position) throws ReflectiveOperationException {
+        withdraw(nodes, position, mesh -> { });
+    }
+    static void withdraw(Object nodes, long position, java.util.function.Consumer<Object> prepare)
+            throws ReflectiveOperationException {
         var methods = WITHDRAWALS.get(nodes.getClass());
-        methods.submit.invoke(nodes, methods.empty.invoke(null, position));
+        Object mesh = methods.empty.invoke(null, position);
+        prepare.accept(mesh);
+        methods.submit.invoke(nodes, mesh);
     }
 
     /** A uniform native section can be inspected without allocating a 256 KiB array. */

@@ -55,6 +55,34 @@ class PredictionInputSnapshotsTest {
         assertThrows(UnsupportedOperationException.class,()->oldSet.iterator().remove());
         var it=nextSet.iterator();while(it.hasNext())it.next();assertThrows(NoSuchElementException.class,it::next);
     }
+    @Test void setChangesBetweenNonconsecutiveSnapshotsSkipSharedShards() {
+        var snapshots = new PredictionInputSnapshots();
+        Set<Key> keys = PredictionInputSnapshots.concurrentSet();
+        for (int i = 0; i < 32768; i++) keys.add(new Key(i));
+        var first = snapshots.set(keys);
+        var deleted = new Key(71);
+        var transientKey = new Key(40000);
+        int addedId = 40001;
+        while (PredictionInputSnapshots.shard(new Key(addedId)) == PredictionInputSnapshots.shard(deleted)) {
+            addedId++;
+        }
+        var inserted = new Key(addedId);
+        keys.remove(deleted);
+        keys.add(transientKey);
+        snapshots.set(keys);
+        keys.remove(transientKey);
+        keys.add(inserted);
+        var latest = snapshots.set(keys);
+
+        var removed = new ArrayList<Key>();
+        var added = new ArrayList<Key>();
+        Key.hashes = 0;
+        PredictionInputSnapshots.forEachSetChange(first, latest, removed::add, added::add);
+        assertTrue(Key.hashes < 32768 / 8, "Lookups must stay within changed shards: " + Key.hashes);
+        assertEquals(List.of(deleted), removed);
+        assertEquals(List.of(inserted), added);
+    }
+
     @Test void canceledChangesReuseSnapshotIdentityAndClearCannotMutatePublishedBuckets() {
         var snapshots=new PredictionInputSnapshots();Set<Integer> set=PredictionInputSnapshots.concurrentSet();
         Map<Integer,Integer> map=PredictionInputSnapshots.concurrentMap();

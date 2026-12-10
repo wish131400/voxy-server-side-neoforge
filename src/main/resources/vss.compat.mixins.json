@@ -25,6 +25,7 @@
     "voxy.PredictionVoxyNeighborSourceMixin",
     "voxy.PredictionVoxyWorldEventMixin",
     "voxy.PredictionVoxyDetailMixin",
+    "voxy.PredictionVoxyNodeCommitMixin",
     "voxy.PredictionVoxyTraversalShaderMixin",
     "voxy.VoxyTraversalCapacityMixin",
     "voxy.VoxyTraversalQueueShaderMixin",

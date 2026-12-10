@@ -13,17 +13,93 @@ import org.junit.jupiter.api.io.TempDir;
 /** Real admission and publication with deliberately blocked IO/CPU lanes. */
 class PredictionTeleportSchedulingTest {
 
+    @Test void appliesLatestDemandAfterSkippingAnIntermediateSnapshot() throws Exception {
+        try (var manager = manager(null, new AtomicInteger())) {
+            var early = new PredictionVoxySource.Detail(0, 0, 0);
+            var planned = new PredictionVoxySource.Detail(1, 0, 0);
+            var steady = new PredictionVoxySource.Detail(2, 0, 0);
+            var transientDetail = new PredictionVoxySource.Detail(3, 0, 0);
+            var late = new PredictionVoxySource.Detail(4, 0, 0);
+            var queue = new PredictionVoxyDetailQueue(16, Runnable::run);
+            for (var detail : List.of(early, planned, steady)) queue.request(detail, false);
+            set(manager, "ordinaryTargets", Map.of(key(1, 0), 64));
+            set(manager, "scheduledPlan", List.of(key(1, 0)));
+            applyDemand(manager, queue.keys(), false);
+            var traces = (Map<?, ?>) get(manager, "detailTraces");
+            var steadyTrace = traces.get(key(2, 0));
+            assertNotNull(steadyTrace);
+
+            queue.removeIf(early::equals);
+            queue.request(transientDetail, false);
+            queue.keys();
+            queue.drainChanges();
+            queue.removeIf(planned::equals);
+            queue.removeIf(transientDetail::equals);
+            queue.request(late, false);
+            set(manager, "cameraBlockX", 1.0);
+            applyDemand(manager, queue.keys(), false);
+
+            assertEquals(Set.of(key(2, 0), key(4, 0)), keys(manager, "voxyDetailTargets"));
+            assertEquals(Set.of(key(1, 0), key(2, 0), key(4, 0)), keys(manager, "desiredKeys"));
+            assertSame(steadyTrace, traces.get(key(2, 0)));
+            assertFalse(traces.containsKey(key(0, 0)));
+        }
+    }
+
+    @Test void rechecksRangeWhenUnchangedDemandCrossesTheBoundary() throws Exception {
+        try (var manager = manager(null, new AtomicInteger())) {
+            var layout = new VssLodLayout(1024, 6, 64, true, true);
+            set(manager, "layout", layout);
+            set(manager, "cameraBlockX", -1.0);
+            var edge = new PredictionVoxySource.Detail(16, 0, 0);
+            var coarse = new PredictionVoxySource.Detail(0, 0, 5);
+            var queue = new PredictionVoxyDetailQueue(16, Runnable::run);
+            queue.request(edge, false);
+            queue.request(coarse, false);
+            var demand = queue.keys();
+            applyDemand(manager, demand, false);
+            assertEquals(Set.of(key(0, 5)), keys(manager, "voxyDetailTargets"));
+
+            set(manager, "cameraBlockX", 0.0);
+            applyDemand(manager, demand, true);
+            assertEquals(Set.of(key(0, 5), key(16, 0)), keys(manager, "voxyDetailTargets"));
+
+            queue.request(new PredictionVoxySource.Detail(1, 0, 0), false);
+            set(manager, "cameraBlockX", -1.0);
+            demand = queue.keys();
+            applyDemand(manager, demand, false);
+            assertEquals(Set.of(key(0, 5), key(1, 0)), keys(manager, "voxyDetailTargets"));
+
+            set(manager, "layout", new VssLodLayout(2048, 5, 64, true, true));
+            applyDemand(manager, demand, false);
+            assertEquals(Set.of(key(1, 0), key(16, 0)), keys(manager, "voxyDetailTargets"));
+        }
+    }
+
+    private static void applyDemand(PredictionTileManager manager, Set<PredictionVoxySource.Detail> demand,
+                                    boolean refill) throws Exception {
+        set(get(manager, "voxyDemand"), "pending", CompletableFuture.completedFuture(new PredictionVoxySource.DemandUpdate(demand, Map.of())));
+        invoke(manager, "refreshVoxyDetails", refill);
+    }
+
     @Test void completedOldDemandCannotRepinTilesAfterRelocation() throws Exception {
         try(var manager=manager(null,new AtomicInteger())) {
             var old=key(-100000,0);var current=key(2,0);
-            var changes=new PredictionVoxyDetailQueue.Changes(List.of(
-                    new PredictionVoxySource.Detail(old.tileX(),old.tileZ(),old.lod()),
-                    new PredictionVoxySource.Detail(current.tileX(),current.tileZ(),current.lod())),List.of());
-            set(get(manager,"voxyDemand"),"pending",CompletableFuture.completedFuture(changes));
+            var demand=Set.of(new PredictionVoxySource.Detail(old.tileX(),old.tileZ(),old.lod()),
+                    new PredictionVoxySource.Detail(current.tileX(),current.tileZ(),current.lod()));
+            set(get(manager,"voxyDemand"),"pending",CompletableFuture.completedFuture(new PredictionVoxySource.DemandUpdate(demand,Map.of())));
             invoke(manager,"refreshVoxyDetails",true);
             assertFalse(keys(manager,"voxyDetailTargets").contains(old));
             assertFalse(keys(manager,"desiredKeys").contains(old));
             assertTrue(keys(manager,"voxyDetailTargets").contains(current));
+
+            // The source still owns the same native membership when we return.
+            set(manager,"cameraBlockX", (double) old.tileX() * manager.layout().tileBlocks(old.lod()));
+            invoke(manager,"abandonOldViewWork");
+            set(get(manager,"voxyDemand"),"pending",CompletableFuture.completedFuture(new PredictionVoxySource.DemandUpdate(demand,Map.of())));
+            invoke(manager,"refreshVoxyDetails",true);
+            assertTrue(keys(manager,"voxyDetailTargets").contains(old));
+            assertFalse(keys(manager,"voxyDetailTargets").contains(current));
         }
     }
 
@@ -191,6 +267,31 @@ class PredictionTeleportSchedulingTest {
             ((Map<PredictionDiskCache.Key,Long>)get(cache,"pendingProbes")).put(disk,System.nanoTime()-TimeUnit.SECONDS.toNanos(1));
             invoke(manager,"enqueue",key,0,0,false);awaitTile(manager,key);
             assertEquals(0,calls.get(),"Wait expiry skips the optional header wait, never validated payload restoration");
+            assertTrue(cache.terrainProbePending(disk));
+        }
+    }
+
+    @Test @SuppressWarnings("unchecked") void expiredProbeUpgradesResidentFromWarmPayload() throws Exception {
+        var disk = PredictionDiskCache.Key.terrain(16,0,0);
+        var samples = new ClientColumnSample[66*66];
+        Arrays.fill(samples, PredictionVoxelFixtures.sample(64));
+        try (var writer = new PredictionDiskCache(directory,77); var lease = writer.lease(disk)) {
+            assertTrue(writer.writeTerrain(lease,samples));
+        }
+        var calls = new AtomicInteger();
+        try (var cache = new PredictionDiskCache(directory,77); var gate = gate(); var manager = manager(cache,calls)) {
+            set(manager,"unifiedVoxy",true);
+            var key = key(16,0);
+            keys(manager,"desiredKeys").add(key);
+            keys(manager,"voxyDetailTargets").add(key);
+            residents(manager).put(key,tile(manager.layout(),key,8));
+            cache.probeTerrain(List.of(disk));
+            ((Map<PredictionDiskCache.Key,Long>)get(cache,"pendingProbes")).put(disk,System.nanoTime()-TimeUnit.SECONDS.toNanos(1));
+            invoke(manager,"enqueue",key,0,0,false);
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+            while(residents(manager).get(key).cellAxis()<64 && System.nanoTime()<deadline) Thread.sleep(2);
+            assertEquals(64,residents(manager).get(key).cellAxis(),manager.surfaceDiagnostics());
+            assertEquals(0,calls.get());
             assertTrue(cache.terrainProbePending(disk));
         }
     }

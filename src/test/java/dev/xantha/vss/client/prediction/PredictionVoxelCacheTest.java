@@ -154,6 +154,31 @@ class PredictionVoxelCacheTest {
         }
     }
 
+    @Test void voxelCheckpointsSkipSmallSurfaceSlicesAndKeepTheFinishedTile() throws Exception {
+        var initial = tile(key, 64, false);
+        var complete = initial.samples()[0];
+        var progress = new ClientColumnSample[66 * 66];
+        Arrays.fill(progress, PredictionSurfaceRefinement.basic(complete));
+        initial.data().surfaceRefinement = progress.clone();
+        try (var disk = new PredictionDiskCache(directory, 77); var lease = disk.lease(diskKey())) {
+            assertTrue(disk.writeVoxelsLater(lease, initial, 3, identity).get(5, TimeUnit.SECONDS));
+
+            var nextSlice = tile(key, 64, false);
+            progress[0] = complete;
+            nextSlice.data().surfaceRefinement = progress.clone();
+            assertFalse(disk.writeVoxelsLater(lease, nextSlice, 3, identity).join());
+
+            var checkpoint = tile(key, 64, false);
+            Arrays.fill(progress, 0, 140, complete);
+            checkpoint.data().surfaceRefinement = progress.clone();
+            assertTrue(disk.writeVoxelsLater(lease, checkpoint, 3, identity).get(5, TimeUnit.SECONDS));
+
+            assertTrue(disk.writeVoxelsLater(lease, tile(key, 64, false), 3, identity).get(5, TimeUnit.SECONDS));
+            var restored = disk.readVoxels(lease, key, 3, identity).restore(2, false);
+            assertFalse(PredictionSurfaceRefinement.pending(restored));
+        }
+    }
+
     @Test void warmRestoreKeepsTerrainFromAProvisionalDecorationTile() throws Exception {
         var original = tile(key,8,true);
         var voxels = original.data().voxyTile;
