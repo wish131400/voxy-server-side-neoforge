@@ -2,23 +2,27 @@
 //! Cells use one compact allocation; erosion brushes are shared by edge shape.
 use crate::density::{integer, number, Result};
 use serde_json::Value;
-use std::collections::HashMap;
 
 #[derive(Clone, Copy)]
 struct Cell {
     values: [f32; 8],
     flags: u32,
+    strength: f32,
 }
 impl Cell {
-    fn modify(&self, amount: f32, min: f32, max: f32, inverse: bool) -> f32 {
+    fn strength(values: &[f32; 8]) -> f32 {
         let mut strength = 1.;
-        if self.values[4] != 1. {
-            let alpha = map(self.values[5], 0., 0.15, 0.15);
-            strength = 1. + alpha * (self.values[4] - 1.);
+        if values[4] != 1. {
+            let alpha = map(values[5], 0., 0.15, 0.15);
+            strength = 1. + alpha * (values[4] - 1.);
         }
-        if self.values[6] < 0.1 {
-            strength *= map(self.values[6], 0.002, 0.1, 0.098);
+        if values[6] < 0.1 {
+            strength *= map(values[6], 0.002, 0.1, 0.098);
         }
+        strength
+    }
+
+    fn modify(&self, amount: f32, min: f32, max: f32, inverse: bool) -> f32 {
         let h = self.values[0];
         let factor = if h > max {
             1.
@@ -27,7 +31,7 @@ impl Cell {
         } else {
             (h - min) / (max - min)
         };
-        (if inverse { 1. - factor } else { factor }) * strength * amount
+        (if inverse { 1. - factor } else { factor }) * self.strength * amount
     }
     fn deposit(&mut self, amount: f32, min: f32, max: f32) {
         if self.flags & 1 == 0 {
@@ -172,11 +176,15 @@ pub fn run(input: &[u8], document: &Value) -> Result<Vec<u8>> {
     }
     let mut cells: Vec<Cell> = input
         .chunks_exact(36)
-        .map(|v| Cell {
-            values: std::array::from_fn(|i| {
+        .map(|v| {
+            let values = std::array::from_fn(|i| {
                 f32::from_le_bytes(v[i * 4..i * 4 + 4].try_into().unwrap())
-            }),
-            flags: u32::from_le_bytes(v[32..36].try_into().unwrap()),
+            });
+            Cell {
+                values,
+                flags: u32::from_le_bytes(v[32..36].try_into().unwrap()),
+                strength: Cell::strength(&values),
+            }
         })
         .collect();
     if cells
@@ -185,7 +193,7 @@ pub fn run(input: &[u8], document: &Value) -> Result<Vec<u8>> {
     {
         return Err("nonfinite FreeTerraForged tile input".into());
     }
-    let mut brushes = HashMap::new();
+    let mut brushes: BrushCache = std::array::from_fn(|_| None);
     let length = o.size as i32 >> 4;
     for iteration in 0..if o.optional { o.drops } else { 0 } {
         let gamma = gamma(seed(o.seed, iteration));
@@ -259,14 +267,17 @@ fn terrain(cells: &[Cell], size: usize, px: f32, pz: f32) -> [f32; 3] {
     ]
 }
 type Brush = Vec<(isize, f32)>;
-fn brush(size: usize, x: usize, z: usize, cache: &mut HashMap<[usize; 4], Brush>) -> &Brush {
-    let key = [
-        x.min(4),
-        (size - 1 - x).min(4),
-        z.min(4),
-        (size - 1 - z).min(4),
-    ];
-    cache.entry(key).or_insert_with(|| {
+// Offsets in the brush reach at most three cells on either axis.
+// Each axis has three clipped shapes per edge and one interior shape.
+type BrushCache = [Option<Brush>; 7 * 7];
+
+fn brush_axis(size: usize, position: usize) -> usize {
+    position.min(3) + 3 - (size - 1 - position).min(3)
+}
+
+fn brush(size: usize, x: usize, z: usize, cache: &mut BrushCache) -> &Brush {
+    let key = brush_axis(size, z) * 7 + brush_axis(size, x);
+    cache[key].get_or_insert_with(|| {
         let mut result = vec![];
         let mut sum = 0.;
         for dz in -4i32..=4 {
@@ -288,13 +299,7 @@ fn brush(size: usize, x: usize, z: usize, cache: &mut HashMap<[usize; 4], Brush>
         result
     })
 }
-fn drop(
-    cells: &mut [Cell],
-    o: &Options,
-    mut x: f32,
-    mut z: f32,
-    brushes: &mut HashMap<[usize; 4], Brush>,
-) {
+fn drop(cells: &mut [Cell], o: &Options, mut x: f32, mut z: f32, brushes: &mut BrushCache) {
     let (mut dx, mut dz, mut sediment, mut speed, mut water) = (0., 0., 0., o.speed, o.water);
     for _ in 0..o.lifetime {
         let nx = x as usize;
