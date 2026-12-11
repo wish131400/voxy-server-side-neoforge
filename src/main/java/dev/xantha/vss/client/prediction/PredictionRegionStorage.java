@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
 import java.util.zip.InflaterInputStream;
@@ -35,6 +36,7 @@ final class PredictionRegionStorage implements AutoCloseable {
     static final int MAX_PATHS = 256;
     private final Path root;
     private final boolean isolatedVoxels;
+    private final LongSupplier readerDrainClock;
     private final Map<RegionAddress, RegionPaths> paths = new LinkedHashMap<>(16, .75F, true);
     private volatile RegionPaths lastPaths;
     private final LinkedHashMap<Path, Region> open = new LinkedHashMap<>(16, .75F, true);
@@ -67,8 +69,14 @@ final class PredictionRegionStorage implements AutoCloseable {
     }
 
     PredictionRegionStorage(Path root, boolean isolatedVoxels) {
+        this(root, isolatedVoxels, System::nanoTime);
+    }
+
+    // A supplied clock lets the reader-drain tests control deadlines without a wall-clock race.
+    PredictionRegionStorage(Path root, boolean isolatedVoxels, LongSupplier readerDrainClock) {
         this.root = root;
         this.isolatedVoxels = isolatedVoxels;
+        this.readerDrainClock = readerDrainClock;
         Arrays.setAll(mutations, ignored -> new Object());
     }
 
@@ -580,7 +588,8 @@ final class PredictionRegionStorage implements AutoCloseable {
         return new Entry(offset, length, header, false);
     }
 
-    private record Candidate(long waste, long live) {
+    // Package access keeps threshold tests from having to allocate large regions.
+    record Candidate(long waste, long live) {
         private static final Candidate PROBE = new Candidate(-1, 0);
         boolean idle() { return waste >= IDLE_WASTE && waste >= live / 4; }
         boolean active() { return waste >= LARGE_WASTE || waste >= ACTIVE_WASTE && waste >= live; }
@@ -748,9 +757,9 @@ final class PredictionRegionStorage implements AutoCloseable {
     }
 
     private synchronized boolean awaitReaders(Path path, BooleanSupplier keepRunning) {
-        long deadline = System.nanoTime() + READER_DRAIN_NANOS;
+        long deadline = readerDrainClock.getAsLong() + READER_DRAIN_NANOS;
         while (activePins.containsKey(path) && keepRunning.getAsBoolean()) {
-            long remaining = deadline - System.nanoTime();
+            long remaining = deadline - readerDrainClock.getAsLong();
             if (remaining <= 0) return false;
             try { TimeUnit.NANOSECONDS.timedWait(this, Math.min(remaining, 16_000_000L)); }
             catch (InterruptedException interrupted) {

@@ -2,9 +2,17 @@ package dev.xantha.vss.client.prediction;
 
 import static org.junit.jupiter.api.Assertions.*;
 import java.io.*;
+import java.lang.reflect.Field;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
 import java.nio.file.*;
+import java.nio.file.attribute.FileTime;
+import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.zip.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.RepeatedTest;
@@ -12,6 +20,279 @@ import org.junit.jupiter.api.io.TempDir;
 
 class PredictionRegionStorageTest {
     @TempDir Path root;
+
+    private static final long MIB = 1L << 20;
+
+    @Test void compactionCatchesUpWritesAndDeletesDuringCopy() throws Exception {
+        var updated = PredictionDiskCache.Key.terrain(0, 0, 0);
+        var removed = PredictionDiskCache.Key.terrain(1, 0, 0);
+        var unchanged = PredictionDiskCache.Key.terrain(2, 0, 0);
+        var added = PredictionDiskCache.Key.terrain(3, 0, 0);
+        byte[] initial = payload(11, 4096);
+        byte[] latest = payload(12, 2048);
+        byte[] other = payload(13, 1024);
+        var worker = Executors.newSingleThreadExecutor();
+        try (var store = new PredictionRegionStorage(root)) {
+            write(store, updated, initial);
+            write(store, removed, initial);
+            write(store, unchanged, other);
+            Path region = store.path(updated);
+            queueCompaction(store, region);
+            var copying = new CompletableFuture<Path>();
+            var resume = new CountDownLatch(1);
+            var publication = worker.submit(() -> store.compactOne(
+                    () -> pauseCopy(region, copying, resume, true), false));
+            try {
+                copying.get(5, TimeUnit.SECONDS);
+                write(store, updated, latest);
+                store.delete(removed);
+                write(store, added, other);
+                assertEquals(0, store.compactionStats().regions());
+            } finally {
+                resume.countDown();
+            }
+            assertTrue(publication.get(5, TimeUnit.SECONDS));
+            assertEquals(1, store.compactionStats().regions());
+            assertArrayEquals(latest, store.read(updated).bytes());
+            assertNull(store.read(removed));
+            assertArrayEquals(other, store.read(unchanged).bytes());
+            assertArrayEquals(other, store.read(added).bytes());
+            Files.createDirectories(store.legacy(removed).getParent());
+            Files.write(store.legacy(removed), initial);
+        } finally {
+            worker.shutdownNow();
+        }
+        try (var reopened = new PredictionRegionStorage(root)) {
+            assertArrayEquals(latest, reopened.read(updated).bytes());
+            assertNull(reopened.read(removed), "the copied tombstone still shadows legacy data");
+        }
+    }
+
+    @Test void compactionWaitsForPinnedReaderBeforePublishing() throws Exception {
+        var key = PredictionDiskCache.Key.terrain(0, 0, 0);
+        byte[] bytes = payload(14, 4096);
+        var clockReads = new AtomicInteger();
+        var draining = new CompletableFuture<Boolean>();
+        var worker = Executors.newSingleThreadExecutor();
+        try (var store = new PredictionRegionStorage(root, false, () -> {
+            if (clockReads.incrementAndGet() == 2) draining.complete(true);
+            return 0;
+        })) {
+            write(store, key, bytes);
+            Path region = store.path(key);
+            queueCompaction(store, region);
+            Future<Boolean> publication;
+            FileChannel channel;
+            try (var pin = PinnedRegion.open(store, region)) {
+                channel = pin.channel();
+                publication = worker.submit(() -> {
+                    try {
+                        return store.compactOne(() -> true, false);
+                    } finally {
+                        draining.complete(false);
+                    }
+                });
+                assertTrue(draining.get(5, TimeUnit.SECONDS), "publication must enter the reader drain");
+                synchronized (store) {
+                    var pins = (Map<?, ?>) field(PredictionRegionStorage.class, "activePins").get(store);
+                    assertEquals(1, pins.get(region));
+                    assertEquals(0, store.compactionStats().regions());
+                }
+                var copy = ByteBuffer.allocate(bytes.length);
+                while (copy.hasRemaining())
+                    assertTrue(channel.read(copy, PredictionRegionStorage.DATA_START + copy.position()) > 0);
+                assertArrayEquals(bytes, copy.array(), "the pinned reader still sees the complete original record");
+                assertFalse(publication.isDone());
+            }
+            assertTrue(publication.get(5, TimeUnit.SECONDS));
+            assertFalse(channel.isOpen());
+            assertEquals(1, store.compactionStats().regions());
+            assertArrayEquals(bytes, store.read(key).bytes());
+        } finally {
+            worker.shutdownNow();
+        }
+    }
+
+    @Test void compactionAbandonsReplacementWhenReaderDrainExpires() throws Exception {
+        var key = PredictionDiskCache.Key.terrain(0, 0, 0);
+        byte[] bytes = payload(15, 4096);
+        var time = new AtomicLong();
+        try (var store = new PredictionRegionStorage(root, false, () -> time.getAndSet(Long.MAX_VALUE))) {
+            write(store, key, bytes);
+            Path region = store.path(key);
+            queueCompaction(store, region);
+            long size = Files.size(region);
+            try (var pin = PinnedRegion.open(store, region)) {
+                assertFalse(store.compactOne(() -> true, false));
+                assertTrue(pin.channel().isOpen());
+                assertEquals(0, store.compactionStats().regions());
+                assertEquals(size, Files.size(region));
+                assertNull(compactionStaging(region, false));
+            }
+            assertArrayEquals(bytes, store.read(key).bytes());
+        }
+    }
+
+    @Test void closeCancelsCopyAndReleasesTheRegion() throws Exception {
+        var key = PredictionDiskCache.Key.terrain(0, 0, 0);
+        byte[] bytes = payload(16, 2048);
+        Path world = root.resolve("world");
+        var workers = Executors.newFixedThreadPool(2);
+        try (var store = new PredictionRegionStorage(world)) {
+            write(store, key, bytes);
+            Path region = store.path(key);
+            queueCompaction(store, region);
+            long size = Files.size(region);
+            FileChannel channel;
+            try (var pin = PinnedRegion.open(store, region)) {
+                channel = pin.channel();
+            }
+            var lifecycle = (ReentrantReadWriteLock) field(PredictionRegionStorage.class, "lifecycle").get(store);
+            var copying = new CompletableFuture<Path>();
+            var resume = new CountDownLatch(1);
+            var publication = workers.submit(() -> store.compactOne(
+                    () -> pauseCopy(region, copying, resume, false), false));
+            Future<?> closed;
+            Path staging;
+            try {
+                staging = copying.get(5, TimeUnit.SECONDS);
+                closed = workers.submit(() -> { store.close(); return null; });
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (!lifecycle.hasQueuedThreads() && !closed.isDone() && System.nanoTime() < deadline)
+                    Thread.yield();
+                assertTrue(lifecycle.hasQueuedThreads(), "close must request the lifecycle lock during the copy");
+            } finally {
+                resume.countDown();
+            }
+            assertFalse(publication.get(5, TimeUnit.SECONDS));
+            closed.get(5, TimeUnit.SECONDS);
+            assertEquals(0, store.compactionStats().regions());
+            assertFalse(Files.exists(staging));
+            assertFalse(channel.isOpen());
+            assertEquals(size, Files.size(region));
+            Path moved = Files.move(world, root.resolve("closed"));
+            try (var reopened = new PredictionRegionStorage(moved)) {
+                assertArrayEquals(bytes, reopened.read(key).bytes());
+            }
+        } finally {
+            workers.shutdownNow();
+        }
+    }
+
+    @Test void discoveryRemovesOrphanedCompactionStaging() throws Exception {
+        Path directory = Files.createDirectories(root.resolve("0-0"));
+        Path orphan = Files.writeString(directory.resolve("region-compact-old.tmp"), "old");
+        Path current = Files.writeString(directory.resolve("region-compact-current.tmp"), "current");
+        Path unrelated = Files.writeString(directory.resolve("unrelated.tmp"), "unrelated");
+        Files.setLastModifiedTime(orphan, FileTime.from(Instant.EPOCH));
+        Files.setLastModifiedTime(current, FileTime.from(Instant.parse("2100-01-01T00:00:00Z")));
+        Files.setLastModifiedTime(unrelated, FileTime.from(Instant.EPOCH));
+        try (var store = new PredictionRegionStorage(root)) {
+            store.discoverMaintenance();
+            assertFalse(Files.exists(orphan));
+            assertTrue(Files.exists(current));
+            assertTrue(Files.exists(unrelated));
+        }
+    }
+
+    @Test void compactionThresholdsUseWasteRelativeToLiveBytes() {
+        assertFalse(new PredictionRegionStorage.Candidate(8 * MIB - 1, 4096).active());
+        assertTrue(new PredictionRegionStorage.Candidate(8 * MIB, 4096).active());
+        assertTrue(new PredictionRegionStorage.Candidate(8 * MIB, 8 * MIB).active());
+        assertFalse(new PredictionRegionStorage.Candidate(8 * MIB, 8 * MIB + 1).active());
+        assertFalse(new PredictionRegionStorage.Candidate(64 * MIB - 1, 200 * MIB).active());
+        assertTrue(new PredictionRegionStorage.Candidate(64 * MIB, 200 * MIB).active());
+        assertFalse(new PredictionRegionStorage.Candidate(4 * MIB - 1, 4096).idle());
+        assertTrue(new PredictionRegionStorage.Candidate(4 * MIB, 16 * MIB).idle());
+        assertFalse(new PredictionRegionStorage.Candidate(4 * MIB, 16 * MIB + 4).idle());
+        var dense = new PredictionRegionStorage.Candidate(4 * MIB, 200 * MIB);
+        assertFalse(dense.idle());
+        assertFalse(dense.active());
+    }
+
+    @Test void compactionPreservesCompressedBytesAndTombstoneSlot() throws Exception {
+        var live = PredictionDiskCache.Key.terrain(0, 0, 0);
+        var removed = PredictionDiskCache.Key.terrain(1, 0, 0);
+        byte[] bytes = payload(17, 4096);
+        try (var store = new PredictionRegionStorage(root)) {
+            write(store, removed, payload(18, 1024));
+            write(store, live, bytes);
+            store.delete(removed);
+            Path region = store.path(live);
+            queueCompaction(store, region);
+            byte[] tombstone = indexSlot(region, 1);
+            assertTrue(store.compactOne(() -> true, false));
+            assertEquals(1, store.compactionStats().regions());
+            assertEquals(PredictionRegionStorage.DATA_START + bytes.length, Files.size(region));
+            assertArrayEquals(bytes, store.read(live).bytes());
+            assertArrayEquals(tombstone, indexSlot(region, 1));
+            assertNull(store.read(removed));
+        }
+    }
+
+    private static void queueCompaction(PredictionRegionStorage store, Path region) throws IOException {
+        store.close();
+        try (var file = new RandomAccessFile(region.toFile(), "rw")) {
+            file.setLength(file.length() + 4 * MIB);
+        }
+        store.discoverMaintenance();
+        assertTrue(store.hasMaintenance());
+    }
+
+    private static byte[] indexSlot(Path region, int slot) throws IOException {
+        byte[] bytes = new byte[PredictionRegionStorage.ENTRY_BYTES];
+        try (var file = new RandomAccessFile(region.toFile(), "r")) {
+            file.seek(PredictionRegionStorage.HEADER_BYTES + (long) slot * bytes.length);
+            file.readFully(bytes);
+        }
+        return bytes;
+    }
+
+    private static Path compactionStaging(Path region, boolean hasPayload) throws IOException {
+        try (var files = Files.newDirectoryStream(region.getParent(), "region-compact-*.tmp")) {
+            for (Path path : files)
+                if (!hasPayload || Files.size(path) > PredictionRegionStorage.DATA_START) return path;
+        }
+        return null;
+    }
+
+    private static boolean pauseCopy(Path region, CompletableFuture<Path> copying, CountDownLatch resume, boolean hasPayload) {
+        if (copying.isDone()) return true;
+        try {
+            Path stage = compactionStaging(region, hasPayload);
+            if (stage != null && copying.complete(stage)) assertTrue(resume.await(5, TimeUnit.SECONDS));
+            return true;
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            return false;
+        }
+    }
+
+    private static Field field(Class<?> owner, String name) throws ReflectiveOperationException {
+        var field = owner.getDeclaredField(name);
+        field.setAccessible(true);
+        return field;
+    }
+
+    private record PinnedRegion(PredictionRegionStorage store, Object region) implements AutoCloseable {
+        static PinnedRegion open(PredictionRegionStorage store, Path path) throws ReflectiveOperationException {
+            var pin = PredictionRegionStorage.class.getDeclaredMethod("region", Path.class, boolean.class);
+            pin.setAccessible(true);
+            return new PinnedRegion(store, pin.invoke(store, path, false));
+        }
+
+        FileChannel channel() throws ReflectiveOperationException {
+            return (FileChannel) field(region.getClass(), "file").get(region);
+        }
+
+        @Override public void close() throws ReflectiveOperationException {
+            var release = PredictionRegionStorage.class.getDeclaredMethod("release", region.getClass());
+            release.setAccessible(true);
+            release.invoke(store, region);
+        }
+    }
 
     @Test void newForegroundDemandCancelsCompactionWithoutLosingData() throws Exception {
         var key = PredictionDiskCache.Key.terrain(0, 0, 0);
