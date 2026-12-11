@@ -10,7 +10,7 @@ import java.nio.file.attribute.FileTime;
 import java.time.Instant;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.zip.*;
@@ -68,68 +68,124 @@ class PredictionRegionStorageTest {
         }
     }
 
-    @Test void compactionWaitsForPinnedReaderBeforePublishing() throws Exception {
-        var key = PredictionDiskCache.Key.terrain(0, 0, 0);
+    @Test void failedRegionBacksOffWithoutStarvingOtherCandidates() throws Exception {
+        var bad = PredictionDiskCache.Key.terrain(0, 0, 0);
+        var healthy = PredictionDiskCache.Key.terrain(32, 0, 0);
         byte[] bytes = payload(14, 4096);
-        var clockReads = new AtomicInteger();
-        var draining = new CompletableFuture<Boolean>();
-        var worker = Executors.newSingleThreadExecutor();
+        var now = new AtomicLong();
+        try (var store = new PredictionRegionStorage(root, false, now::get)) {
+            write(store, bad, bytes);
+            write(store, healthy, bytes);
+            Path badRegion = store.path(bad), healthyRegion = store.path(healthy);
+            store.close();
+            try (var damaged = new RandomAccessFile(badRegion.toFile(), "rw");
+                 var good = new RandomAccessFile(healthyRegion.toFile(), "rw")) {
+                damaged.setLength(damaged.length() + 9 * MIB);
+                good.setLength(good.length() + 8 * MIB);
+            }
+            store.discoverMaintenance();
+            long badSize = Files.size(badRegion);
+            try (var file = new RandomAccessFile(badRegion.toFile(), "rw")) { file.writeInt(0); }
+
+            var failures = new ArrayList<Exception>();
+            assertTrue(store.compactOne(() -> true, true, failure -> {
+                assertTrue(failures.isEmpty(), "the failed region must yield to the healthy one");
+                failures.add(failure);
+            }));
+            assertEquals(1, failures.size());
+            assertInstanceOf(IOException.class, failures.getFirst());
+            assertEquals(1, store.compactionStats().regions());
+            assertEquals(PredictionRegionStorage.DATA_START + bytes.length, Files.size(healthyRegion));
+            assertArrayEquals(bytes, store.read(healthy).bytes());
+
+            long retry = PredictionRegionStorage.MAINTENANCE_BACKOFF_NANOS;
+            for (long before : List.of(0L, retry / 2, retry - 1)) {
+                now.set(before);
+                assertFalse(store.hasActiveMaintenance());
+                assertTrue(store.compactOne(() -> true, true, failure -> fail("retried before the deadline", failure)));
+            }
+            now.set(retry);
+            assertTrue(store.hasActiveMaintenance());
+            assertTrue(store.compactOne(() -> true, true, failures::add));
+            assertEquals(2, failures.size(), "retry when the deadline expires");
+            assertEquals(1, store.compactionStats().regions());
+            assertEquals(badSize, Files.size(badRegion));
+            try (var file = new RandomAccessFile(badRegion.toFile(), "r")) {
+                assertEquals(0, file.readInt(), "maintenance must not repair the corrupt source");
+            }
+        }
+    }
+
+    @Test void pinnedReaderDefersPublicationWithoutBlockingProbesOrWrites() throws Exception {
+        var key = PredictionDiskCache.Key.terrain(0, 0, 0);
+        var added = PredictionDiskCache.Key.terrain(1, 0, 0);
+        byte[] bytes = payload(15, 4096), latest = payload(16, 2048);
+        var now = new AtomicLong();
+        var pauseRetry = new AtomicBoolean();
+        var retryReached = new CountDownLatch(1);
+        var resumeRetry = new CountDownLatch(1);
+        var copying = new CompletableFuture<Path>();
+        var resumeCopy = new CountDownLatch(1);
+        var workers = Executors.newFixedThreadPool(3);
         try (var store = new PredictionRegionStorage(root, false, () -> {
-            if (clockReads.incrementAndGet() == 2) draining.complete(true);
-            return 0;
+            if (pauseRetry.getAndSet(false)) {
+                retryReached.countDown();
+                try { resumeRetry.await(); }
+                catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new AssertionError(interrupted);
+                }
+            }
+            return now.get();
         })) {
             write(store, key, bytes);
             Path region = store.path(key);
             queueCompaction(store, region);
-            Future<Boolean> publication;
-            FileChannel channel;
-            try (var pin = PinnedRegion.open(store, region)) {
-                channel = pin.channel();
-                publication = worker.submit(() -> {
+            byte[] header = store.header(key);
+            var publication = workers.submit(() -> store.compactOne(
+                    () -> pauseCopy(region, copying, resumeCopy, true), false));
+            try {
+                copying.get(5, TimeUnit.SECONDS);
+                try (var pin = PinnedRegion.open(store, region)) {
+                    pauseRetry.set(true);
+                    resumeCopy.countDown();
                     try {
-                        return store.compactOne(() -> true, false);
-                    } finally {
-                        draining.complete(false);
-                    }
-                });
-                assertTrue(draining.get(5, TimeUnit.SECONDS), "publication must enter the reader drain");
-                synchronized (store) {
-                    var pins = (Map<?, ?>) field(PredictionRegionStorage.class, "activePins").get(store);
-                    assertEquals(1, pins.get(region));
+                        assertTrue(retryReached.await(5, TimeUnit.SECONDS), "publication encountered the pinned reader");
+                        var finished = new CountDownLatch(2);
+                        var probe = workers.submit(() -> {
+                            try { return store.headers(List.of(key)).get(key); }
+                            finally { finished.countDown(); }
+                        });
+                        var writer = workers.submit(() -> {
+                            try { write(store, added, latest); return null; }
+                            finally { finished.countDown(); }
+                        });
+                        assertTrue(finished.await(5, TimeUnit.SECONDS),
+                                "the same-region probe and write must finish before the reader releases its pin");
+                        assertArrayEquals(header, probe.get());
+                        writer.get();
+                        assertEquals(0, store.compactionStats().regions());
+                        var copy = ByteBuffer.allocate(bytes.length);
+                        while (copy.hasRemaining())
+                            assertTrue(pin.channel().read(copy, PredictionRegionStorage.DATA_START + copy.position()) > 0);
+                        assertArrayEquals(bytes, copy.array());
+                    } finally { resumeRetry.countDown(); }
+                    assertTrue(publication.get(5, TimeUnit.SECONDS));
+                    assertNull(compactionStaging(region, false));
+                    assertTrue(store.compactOne(() -> true, false));
                     assertEquals(0, store.compactionStats().regions());
                 }
-                var copy = ByteBuffer.allocate(bytes.length);
-                while (copy.hasRemaining())
-                    assertTrue(channel.read(copy, PredictionRegionStorage.DATA_START + copy.position()) > 0);
-                assertArrayEquals(bytes, copy.array(), "the pinned reader still sees the complete original record");
-                assertFalse(publication.isDone());
+                now.set(PredictionRegionStorage.MAINTENANCE_BACKOFF_NANOS);
+                assertTrue(store.compactOne(() -> true, false));
+                assertEquals(1, store.compactionStats().regions());
+                assertArrayEquals(bytes, store.read(key).bytes());
+                assertArrayEquals(latest, store.read(added).bytes());
+            } finally {
+                resumeCopy.countDown();
+                resumeRetry.countDown();
             }
-            assertTrue(publication.get(5, TimeUnit.SECONDS));
-            assertFalse(channel.isOpen());
-            assertEquals(1, store.compactionStats().regions());
-            assertArrayEquals(bytes, store.read(key).bytes());
         } finally {
-            worker.shutdownNow();
-        }
-    }
-
-    @Test void compactionAbandonsReplacementWhenReaderDrainExpires() throws Exception {
-        var key = PredictionDiskCache.Key.terrain(0, 0, 0);
-        byte[] bytes = payload(15, 4096);
-        var time = new AtomicLong();
-        try (var store = new PredictionRegionStorage(root, false, () -> time.getAndSet(Long.MAX_VALUE))) {
-            write(store, key, bytes);
-            Path region = store.path(key);
-            queueCompaction(store, region);
-            long size = Files.size(region);
-            try (var pin = PinnedRegion.open(store, region)) {
-                assertFalse(store.compactOne(() -> true, false));
-                assertTrue(pin.channel().isOpen());
-                assertEquals(0, store.compactionStats().regions());
-                assertEquals(size, Files.size(region));
-                assertNull(compactionStaging(region, false));
-            }
-            assertArrayEquals(bytes, store.read(key).bytes());
+            workers.shutdownNow();
         }
     }
 

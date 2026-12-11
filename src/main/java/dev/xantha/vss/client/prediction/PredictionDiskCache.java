@@ -1150,9 +1150,9 @@ final class PredictionDiskCache implements AutoCloseable {
                     shared.regions.inspectColdMaintenance(this::maintenanceCurrent);
                     if (maintenanceIdle()) shared.voxels.maintain();
                     if (shared.regions.hasActiveMaintenance())
-                        complete = shared.regions.compactOne(this::maintenanceCurrent, true);
+                        complete = shared.regions.compactOne(this::maintenanceCurrent, true, this::error);
                     else if (maintenanceIdle())
-                        complete = shared.regions.compactOne(this::maintenanceIdle, false);
+                        complete = shared.regions.compactOne(this::maintenanceIdle, false, this::error);
                 } catch (IOException | RuntimeException failure) {
                     complete = false;
                     error(failure);

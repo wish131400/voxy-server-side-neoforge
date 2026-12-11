@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.LockSupport;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.function.BooleanSupplier;
+import java.util.function.Consumer;
 import java.util.function.LongSupplier;
 import java.util.stream.Stream;
 import java.util.zip.CRC32;
@@ -29,14 +30,15 @@ final class PredictionRegionStorage implements AutoCloseable {
     private static final int MAGIC = 0x56535052, VERSION = 1, MAX_OPEN = 32;
     private static final long MIB = 1L << 20;
     private static final long IDLE_WASTE = 4 * MIB, ACTIVE_WASTE = 8 * MIB, LARGE_WASTE = 64 * MIB;
-    private static final long LOCKED_COPY_BYTES = 8 * MIB;
+    private static final long UNPACED_COPY_BYTES = 8 * MIB;
     private static final int COPY_BUFFER_BYTES = 128 * 1024;
-    private static final long READER_DRAIN_NANOS = TimeUnit.MILLISECONDS.toNanos(500);
+    static final long MAINTENANCE_BACKOFF_NANOS = TimeUnit.SECONDS.toNanos(30);
+    private static final long MAX_MAINTENANCE_BACKOFF_NANOS = TimeUnit.MINUTES.toNanos(5);
     private static final int MAX_MAINTENANCE = 4096;
     static final int MAX_PATHS = 256;
     private final Path root;
     private final boolean isolatedVoxels;
-    private final LongSupplier readerDrainClock;
+    private final LongSupplier maintenanceClock;
     private final Map<RegionAddress, RegionPaths> paths = new LinkedHashMap<>(16, .75F, true);
     private volatile RegionPaths lastPaths;
     private final LinkedHashMap<Path, Region> open = new LinkedHashMap<>(16, .75F, true);
@@ -44,6 +46,7 @@ final class PredictionRegionStorage implements AutoCloseable {
     private final Object[] mutations = new Object[64];
     private final ReentrantReadWriteLock lifecycle = new ReentrantReadWriteLock(true);
     private final Map<Path, Candidate> maintenance = new LinkedHashMap<>();
+    private final Map<Path, Retry> retries = new HashMap<>();
     private FileTime orphanCutoff = FileTime.from(Instant.now());
     private volatile boolean closing;
     private long compactedRegions, reclaimedBytes;
@@ -72,11 +75,11 @@ final class PredictionRegionStorage implements AutoCloseable {
         this(root, isolatedVoxels, System::nanoTime);
     }
 
-    // A supplied clock lets the reader-drain tests control deadlines without a wall-clock race.
-    PredictionRegionStorage(Path root, boolean isolatedVoxels, LongSupplier readerDrainClock) {
+    // A supplied clock lets maintenance tests advance retry deadlines directly.
+    PredictionRegionStorage(Path root, boolean isolatedVoxels, LongSupplier maintenanceClock) {
         this.root = root;
         this.isolatedVoxels = isolatedVoxels;
-        this.readerDrainClock = readerDrainClock;
+        this.maintenanceClock = maintenanceClock;
         Arrays.setAll(mutations, ignored -> new Object());
     }
 
@@ -503,10 +506,8 @@ final class PredictionRegionStorage implements AutoCloseable {
 
     private void unpinPath(Path path) {
         int remaining = activePins.get(path) - 1;
-        if (remaining == 0) {
-            activePins.remove(path);
-            notifyAll();
-        } else activePins.put(path, remaining);
+        if (remaining == 0) activePins.remove(path);
+        else activePins.put(path, remaining);
     }
 
     private void closePinnedHandle(Region region) throws IOException {
@@ -602,11 +603,40 @@ final class PredictionRegionStorage implements AutoCloseable {
     private void rememberCandidate(Path path, Candidate entry) {
         if (entry == Candidate.PROBE || entry.idle() || entry.active()) {
             if (maintenance.size() < MAX_MAINTENANCE || maintenance.containsKey(path)) maintenance.put(path, entry);
-        } else maintenance.remove(path);
+        } else forgetCandidate(path);
+    }
+
+    private void forgetCandidate(Path path) {
+        maintenance.remove(path);
+        retries.remove(path);
+    }
+
+    private record Retry(long at, long delay) { }
+
+    private void defer(Path path) {
+        long now = maintenanceClock.getAsLong();
+        synchronized (this) {
+            if (!maintenance.containsKey(path)) return;
+            Retry previous = retries.get(path);
+            long delay = previous == null ? MAINTENANCE_BACKOFF_NANOS
+                    : Math.min(MAX_MAINTENANCE_BACKOFF_NANOS, previous.delay * 2);
+            retries.put(path, new Retry(now + delay, delay));
+        }
+    }
+
+    private boolean eligible(Path path, long now) {
+        Retry retry = retries.get(path);
+        return retry == null || now - retry.at >= 0;
     }
 
     synchronized boolean hasMaintenance() { return !maintenance.isEmpty(); }
-    synchronized boolean hasActiveMaintenance() { return maintenance.values().stream().anyMatch(Candidate::active); }
+
+    boolean hasActiveMaintenance() {
+        long now = maintenanceClock.getAsLong();
+        synchronized (this) {
+            return maintenance.entrySet().stream().anyMatch(entry -> entry.getValue().active() && eligible(entry.getKey(), now));
+        }
+    }
 
     private static Candidate inspect(Path path) throws IOException {
         try (var file = FileChannel.open(path, StandardOpenOption.READ, LinkOption.NOFOLLOW_LINKS)) {
@@ -678,27 +708,60 @@ final class PredictionRegionStorage implements AutoCloseable {
     }
 
     boolean compactOne(BooleanSupplier keepRunning, boolean activeOnly) throws IOException {
+        var failures = new ArrayList<Exception>();
+        boolean complete = compactOne(keepRunning, activeOnly, failures::add);
+        if (!failures.isEmpty()) {
+            Exception failure = failures.getFirst();
+            if (failure instanceof IOException io) throw io;
+            throw (RuntimeException) failure;
+        }
+        return complete;
+    }
+
+    /** The maintenance worker processes at most one healthy candidate per round. */
+    boolean compactOne(BooleanSupplier keepRunning, boolean activeOnly, Consumer<Exception> failed) {
         lifecycle.readLock().lock();
-        try { return compactRegion(() -> running(keepRunning), activeOnly); }
-        finally { lifecycle.readLock().unlock(); }
+        try {
+            BooleanSupplier current = () -> running(keepRunning);
+            while (current.getAsBoolean()) {
+                Path path = largestCandidate(activeOnly);
+                if (path == null) return true;
+                Exception error = null;
+                try {
+                    // Avoid copying the entire image again while a long-lived reader still owns the path.
+                    CompactionResult result = hasPins(path) ? CompactionResult.DEFERRED : compactRegion(path, current, activeOnly);
+                    if (result != CompactionResult.DEFERRED) return result == CompactionResult.COMPLETE;
+                } catch (IOException | RuntimeException failure) {
+                    error = failure;
+                }
+                defer(path);
+                if (error != null) failed.accept(error);
+            }
+            return false;
+        } finally { lifecycle.readLock().unlock(); }
     }
 
     private boolean running(BooleanSupplier keepRunning) {
         return !closing && !Thread.currentThread().isInterrupted() && keepRunning.getAsBoolean();
     }
 
-    private synchronized Path largestCandidate(boolean activeOnly) {
-        return maintenance.entrySet().stream()
-                .filter(entry -> activeOnly ? entry.getValue().active() : entry.getValue().idle() || entry.getValue().active())
-                .max(Comparator.comparingLong(entry -> entry.getValue().waste))
-                .map(Map.Entry::getKey).orElse(null);
+    private Path largestCandidate(boolean activeOnly) {
+        long now = maintenanceClock.getAsLong();
+        synchronized (this) {
+            return maintenance.entrySet().stream()
+                    .filter(entry -> eligible(entry.getKey(), now))
+                    .filter(entry -> activeOnly ? entry.getValue().active() : entry.getValue().idle() || entry.getValue().active())
+                    .max(Comparator.comparingLong(entry -> entry.getValue().waste))
+                    .map(Map.Entry::getKey).orElse(null);
+        }
     }
 
-    /** The append-only source stays readable during the bulk copy and any large catch-up pass. */
-    private boolean compactRegion(BooleanSupplier keepRunning, boolean activeOnly) throws IOException {
-        if (!keepRunning.getAsBoolean()) return false;
-        Path path = largestCandidate(activeOnly);
-        if (path == null) return true;
+    private synchronized boolean hasPins(Path path) { return activePins.containsKey(path); }
+
+    private enum CompactionResult { COMPLETE, DEFERRED, CANCELLED }
+
+    /** The append-only source stays readable while the image catches up and verifies its staged index. */
+    private CompactionResult compactRegion(Path path, BooleanSupplier keepRunning, boolean activeOnly) throws IOException {
         Path temp = Files.createTempFile(path.getParent(), "region-compact-", ".tmp");
         try (var input = FileChannel.open(path, StandardOpenOption.READ);
              var output = FileChannel.open(temp, StandardOpenOption.READ, StandardOpenOption.WRITE)) {
@@ -706,68 +769,58 @@ final class PredictionRegionStorage implements AutoCloseable {
             Candidate available = new Candidate(initial.size - DATA_START - initial.liveBytes, initial.liveBytes);
             if (activeOnly ? !available.active() : !available.idle() && !available.active()) {
                 synchronized (this) { rememberCandidate(path, available); }
-                return true;
+                return CompactionResult.COMPLETE;
             }
             long rate = available.waste >= LARGE_WASTE ? (activeOnly ? 32 : 24) * MIB : (activeOnly ? 4 : 8) * MIB;
             var image = new CompactionImage(input, output, keepRunning, rate);
-            if (!image.copy(initial.entries, true)) return false;
-            for (;;) {
-                if (!keepRunning.getAsBoolean()) return false;
-                // Flush bulk data before taking a region's mutation lock. Only the final small delta and index are dirty at publish.
-                output.force(false);
-                Entry[] changed;
+            if (!image.copy(initial.entries, true)) return CompactionResult.CANCELLED;
+            Region current = region(path, false);
+            if (current == null) {
+                synchronized (this) { forgetCandidate(path); }
+                return CompactionResult.COMPLETE;
+            }
+            try {
+                Entry[] snapshot;
                 long fileSize;
                 synchronized (mutationLock(path)) {
-                    if (!keepRunning.getAsBoolean()) return false;
-                    Region current = region(path, false);
-                    if (current == null) {
-                        synchronized (this) { maintenance.remove(path); }
-                        return true;
-                    }
-                    boolean ready;
-                    try {
-                        changed = current.entries.clone();
-                        fileSize = current.length;
-                        ready = image.deltaBytes(changed) <= LOCKED_COPY_BYTES;
-                        if (ready) {
-                            if (!image.copy(changed, false) || !keepRunning.getAsBoolean()) return false;
-                            image.seal();
-                            if (!keepRunning.getAsBoolean()) return false;
-                            input.close();
-                            output.close();
-                            // Block new pins on this path before releasing our own. Existing readers can finish without the mutation lock.
-                            discard(current);
-                        }
-                    } finally { release(current); }
-                    if (ready) {
-                        if (!awaitReaders(path, keepRunning)) return false;
-                        long copiedBytes = image.nextOffset - DATA_START;
-                        Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
-                        synchronized (this) {
-                            maintenance.remove(path);
-                            compactedRegions++;
-                            reclaimedBytes += fileSize - DATA_START - copiedBytes;
-                        }
-                        return true;
-                    }
+                    if (!keepRunning.getAsBoolean()) return CompactionResult.CANCELLED;
+                    if (current.retired) return CompactionResult.DEFERRED;
+                    snapshot = current.entries.clone();
+                    fileSize = current.length;
                 }
-                if (!image.copy(changed, true)) return false;
-            }
+                if (!image.copy(snapshot, image.deltaBytes(snapshot) > UNPACED_COPY_BYTES)) return CompactionResult.CANCELLED;
+                image.seal();
+                synchronized (mutationLock(path)) {
+                    if (!keepRunning.getAsBoolean()) return CompactionResult.CANCELLED;
+                    if (current.retired) return CompactionResult.DEFERRED;
+                    // A changing region yields to its peers instead of re-sealing indefinitely.
+                    if (fileSize != current.length || !Arrays.equals(snapshot, current.entries))
+                        return CompactionResult.DEFERRED;
+                    if (!detachForPublication(current)) return CompactionResult.DEFERRED;
+                    Region detached = current;
+                    current = null;
+                    // Only handle closure and the atomic replacement require exclusive access to the path.
+                    try {
+                        input.close();
+                        output.close();
+                    } finally { release(detached); }
+                    Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                    synchronized (this) {
+                        forgetCandidate(path);
+                        compactedRegions++;
+                        reclaimedBytes += fileSize - image.nextOffset;
+                    }
+                    return CompactionResult.COMPLETE;
+                }
+            } finally { release(current); }
         } finally { Files.deleteIfExists(temp); }
     }
 
-    private synchronized boolean awaitReaders(Path path, BooleanSupplier keepRunning) {
-        long deadline = readerDrainClock.getAsLong() + READER_DRAIN_NANOS;
-        while (activePins.containsKey(path) && keepRunning.getAsBoolean()) {
-            long remaining = deadline - readerDrainClock.getAsLong();
-            if (remaining <= 0) return false;
-            try { TimeUnit.NANOSECONDS.timedWait(this, Math.min(remaining, 16_000_000L)); }
-            catch (InterruptedException interrupted) {
-                Thread.currentThread().interrupt();
-                return false;
-            }
-        }
-        return keepRunning.getAsBoolean();
+    private synchronized boolean detachForPublication(Region region) {
+        // The compactor owns the only pin. Removing the cached handle prevents fast-path readers from adding another one.
+        if (activePins.getOrDefault(region.path, 0) != 1) return false;
+        discard(region);
+        return true;
     }
 
     private static boolean sameEntry(Entry a, Entry b) {
@@ -895,7 +948,7 @@ final class PredictionRegionStorage implements AutoCloseable {
             synchronized (this) {
                 retired = new ArrayList<>(open.values());
                 retired.forEach(this::retireUnpinned);
-                open.clear(); maintenance.clear();
+                open.clear(); maintenance.clear(); retries.clear();
                 orphanCutoff = FileTime.from(Instant.now());
             }
             synchronized (paths) { paths.clear(); lastPaths = null; }
