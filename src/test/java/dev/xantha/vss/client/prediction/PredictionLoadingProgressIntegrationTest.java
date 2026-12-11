@@ -137,7 +137,7 @@ class PredictionLoadingProgressIntegrationTest {
         }
     }
 
-    @Test void scopedOrDirtyResidentsCannotSatisfyOrdinaryNearCoverage() throws Exception {
+    @Test void scopedResidentsDoNotCountAndDirtySurfacesStillBlockAdmission() throws Exception {
         try (var manager = manager()) {
             var key = nearKey();
             plan(manager, key, 128);
@@ -154,8 +154,9 @@ class PredictionLoadingProgressIntegrationTest {
             residents(manager).put(key, tile(manager, key, 128, false));
             keys(manager, "dirtyTiles").add(key);
             var dirty = refresh(manager, List.of(key));
-            assertEquals(0, dirty.nearReady());
-            assertEquals(0, dirty.targetReady());
+            // Refresh keeps the published ordinary terrain resident until its replacement commits.
+            assertEquals(1, dirty.nearReady());
+            assertEquals(1, dirty.targetReady());
             assertEquals(0, dirty.surfaceReady());
             assertFalse(dirty.ready(95));
             keys(manager, "dirtyTiles").remove(key);
