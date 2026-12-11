@@ -74,8 +74,7 @@ public final class VoxyPredictionBridge {
         t.setPriority(Thread.NORM_PRIORITY - 1); return t;
     });
     private static volatile Context current;
-    private static volatile java.lang.ref.WeakReference<net.minecraft.client.multiplayer.ClientLevel> unloadedLevel =
-            new java.lang.ref.WeakReference<>(null);
+    private static volatile java.lang.ref.WeakReference<net.minecraft.client.multiplayer.ClientLevel> unloadedLevel;
     private static volatile boolean meshHook, neighborHook, eventHook, detailHook;
     private static volatile boolean subdivisionShaderReady;
     private static final java.util.regex.Pattern ADD_REQUEST = java.util.regex.Pattern.compile(
@@ -138,7 +137,8 @@ public final class VoxyPredictionBridge {
      * so they must not keep a retired context, its renderer and its world reachable. */
     private record BuildStamp(java.lang.ref.WeakReference<Context> owner, long position, long version, boolean display) {
         BuildStamp(Context context, long position, long version) { this(context.self(), position, version, enabled()); }
-        /** Null once a retired context has been collected; callers treat that as closed. */
+        boolean ownedBy(Context context) { return owner == context.self(); }
+        /** Retirement clears the shared reference; only live owners are needed by mesh completions. */
         Context context() { return owner.get(); }
     }
     private static final ThreadLocal<BuildStamp> ACQUIRED = new ThreadLocal<>();
@@ -424,14 +424,14 @@ public final class VoxyPredictionBridge {
             if (overlay) {
                 // Model-bake retries can reuse held sections without acquiring them again.
                 BuildStamp acquired=ACQUIRED.get();
-                if(acquired==null || acquired.context()!=ctx || acquired.position!=pos || acquired.version!=ctx.version(pos))
+                if(acquired==null || !acquired.ownedBy(ctx) || acquired.position!=pos || acquired.version!=ctx.version(pos))
                     source.requestMeshDetail(pos,ctx);
                 ctx.requested.computeIfAbsent(pos, ignored -> new java.util.concurrent.atomic.AtomicLong(EPOCH.incrementAndGet()));
             }
             long version = ctx == null ? -1 : ctx.observe(pos);
             BuildStamp heldStamp = SNAPSHOTS.get(held);
             if (ctx != null && !ctx.closed && (heldStamp != null
-                    ? heldStamp.context() != ctx || heldStamp.version != version || !overlay : overlay)) {
+                    ? !heldStamp.ownedBy(ctx) || heldStamp.version != version || !overlay : overlay)) {
                 fresh = compose(engine, pos, ctx.acquireReal.invoke(engine, pos));
                 if (fresh == null) fresh = ctx.empty(pos);
             }
@@ -536,7 +536,7 @@ public final class VoxyPredictionBridge {
                 BuildStamp stamp = SNAPSHOTS.get(borrowed);
                 // Synthetic updates already carry the composed data and its change version.
                 // Re-composing here both copies the section twice and invalidates in-flight meshes again.
-                boolean composedEvent = stamp != null && stamp.context() == ctx || NOTIFICATION_SECTION.get() == borrowed;
+                boolean composedEvent = stamp != null && stamp.ownedBy(ctx) || NOTIFICATION_SECTION.get() == borrowed;
                 int watched = ((Number) invoke(router.getClass().getMethod("get", long.class), router, pos)).intValue();
                 if (!composedEvent) {
                     synchronized (ctx) {
@@ -653,7 +653,14 @@ public final class VoxyPredictionBridge {
 
     /** Unload fires before Minecraft's forced loading-screen frame and renderer replacement. */
     public static boolean isLevelActive(net.minecraft.client.multiplayer.ClientLevel level) {
-        return level != null && level != unloadedLevel.get();
+        var unloaded = unloadedLevel;
+        return level != null && (unloaded == null || !unloaded.refersTo(level));
+    }
+
+    /** The client tick sees the installed level after the unload and forced loading-screen frame. */
+    public static void levelLoaded(net.minecraft.client.multiplayer.ClientLevel level) {
+        var unloaded = unloadedLevel;
+        if (level != null && unloaded != null && !unloaded.refersTo(level)) unloadedLevel = null;
     }
 
     public static void levelUnloaded(net.minecraft.client.multiplayer.ClientLevel level) {
@@ -662,7 +669,7 @@ public final class VoxyPredictionBridge {
             WORLDS.remove(ctx.engine, ctx);
             ctx.close();
             if (current == ctx) current = null;
-            synchronized (SNAPSHOTS) { SNAPSHOTS.values().removeIf(stamp -> stamp.context() == ctx); }
+            synchronized (SNAPSHOTS) { SNAPSHOTS.values().removeIf(stamp -> stamp.ownedBy(ctx)); }
         }
     }
 
@@ -1113,7 +1120,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
         final Map<BlockState, Integer> blocks = new ConcurrentHashMap<>();
         final Map<String, Integer> biomes = new ConcurrentHashMap<>();
         final LinkedHashMap<Long, CachedSection> cachedSections = new LinkedHashMap<>(64, .75f, true);
-        private volatile java.lang.ref.WeakReference<Context> self;
+        private final java.lang.ref.WeakReference<Context> self = new java.lang.ref.WeakReference<>(this);
         Context(Object engine, Object nodes, net.minecraft.client.multiplayer.ClientLevel level) throws ReflectiveOperationException {
             this.engine = engine; this.nodes = nodes; this.level = level; this.dimension = level.dimension();
             VoxyRealCoverage.of(engine).verticalRange(level.getMinSection(),level.getSectionsCount());
@@ -1136,15 +1143,12 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
             refAcquire.invoke(engine); worldHeld = true;
         }
         float configDistance() throws IllegalAccessException { return ((Number) configDistance.get(config)).floatValue(); }
-        /** One weak owner shared by all stamps of this context; a racing duplicate is equivalent. */
-        java.lang.ref.WeakReference<Context> self() {
-            var reference = self;
-            if (reference == null) self = reference = new java.lang.ref.WeakReference<>(this);
-            return reference;
-        }
+        /** A single token still identifies its stamps after its referent has been cleared. */
+        java.lang.ref.WeakReference<Context> self() { return self; }
         synchronized void close() {
             if (closed) return;
             closed = true;
+            self.clear();
             Source previous = source; source = null;
             if (previous != null) previous.releaseMapper(this);
             dirty.clear(); withdrawals.clear(); notificationCursor = null; requested.clear(); predictionOnly.clear();
@@ -1493,7 +1497,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                                     // snapshot. Leave no-op and child-only notifications out of the cache.
                                     BuildStamp stamp = SNAPSHOTS.get(section);
                                     if ((flags & 1) != 0 && owner != null && stamp != null
-                                            && stamp.context() == this && stamp.version == version) {
+                                            && stamp.ownedBy(this) && stamp.version == version) {
                                         cache(owner, pos, version, section);
                                     }
                                     notifySection(section,flags);

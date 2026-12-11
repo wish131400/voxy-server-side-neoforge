@@ -359,6 +359,7 @@ public final class ClientPredictionState {
         VoxyPredictionBridge.updatePredictionState();
         Minecraft current = Minecraft.getInstance();
         if (!VoxyPredictionBridge.isLevelActive(current.level)) return;
+        VoxyPredictionBridge.levelLoaded(current.level);
         requestCurrentDimension(current, System.nanoTime());
         updateLoadingState(current.level == null ? null : current.level.dimension());
         if (!profileReady || !VSSClientConfig.CONFIG.enablePrediction) {

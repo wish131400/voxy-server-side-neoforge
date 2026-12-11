@@ -8,6 +8,7 @@ import dev.xantha.vss.config.VSSClientConfig;
 import dev.xantha.vss.networking.client.VSSClientNetworking;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile;
+import java.lang.ref.WeakReference;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.*;
@@ -49,6 +50,36 @@ class PredictionDimensionLifecycleTest {
         assertSame(payload,get("acceptedProfile"));assertSame(payload,profiles.restore(Level.OVERWORLD,null));
         assertFalse(VoxyPredictionBridge.isLevelActive(world));
         assertTrue(VoxyPredictionBridge.isLevelActive(level(Level.OVERWORLD)),"A new ClientLevel for the same dimension is a new visit");
+    }
+
+    @Test void unloadedLevelCheckDoesNotReadItsWeakReferent() throws Exception {
+        ClientLevel unloaded = level(Level.OVERWORLD);
+        ClientLevel replacement = level(Level.OVERWORLD);
+        var reads = new AtomicInteger();
+        var marker = new WeakReference<ClientLevel>(unloaded) {
+            @Override public ClientLevel get() {
+                reads.incrementAndGet();
+                return super.get();
+            }
+        };
+        var field = VoxyPredictionBridge.class.getDeclaredField("unloadedLevel");
+        field.setAccessible(true);
+        Object previous = field.get(null);
+        try {
+            field.set(null, marker);
+            assertFalse(VoxyPredictionBridge.isLevelActive(null));
+            assertFalse(VoxyPredictionBridge.isLevelActive(unloaded));
+            assertTrue(VoxyPredictionBridge.isLevelActive(replacement));
+            VoxyPredictionBridge.levelLoaded(unloaded);
+            assertSame(marker, field.get(null), "An unload-screen tick must keep rejecting its old level");
+            assertFalse(VoxyPredictionBridge.isLevelActive(unloaded));
+            VoxyPredictionBridge.levelLoaded(replacement);
+            assertNull(field.get(null), "The installed replacement releases the old marker");
+            assertTrue(VoxyPredictionBridge.isLevelActive(replacement));
+            assertEquals(0, reads.get(), "Level identity checks must never read the weak referent");
+        } finally {
+            field.set(null, previous);
+        }
     }
 
     @Test void unloadCancelsTheOldDecodeAndItsCompletionCannotClearANewInitialization() throws Exception {
