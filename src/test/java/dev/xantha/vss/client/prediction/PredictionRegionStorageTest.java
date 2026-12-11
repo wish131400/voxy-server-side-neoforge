@@ -1,6 +1,7 @@
 package dev.xantha.vss.client.prediction;
 
 import static org.junit.jupiter.api.Assertions.*;
+import com.sun.nio.file.ExtendedOpenOption;
 import java.io.*;
 import java.lang.reflect.Field;
 import java.nio.ByteBuffer;
@@ -16,6 +17,8 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
 import java.util.zip.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.RepeatedTest;
+import org.junit.jupiter.api.condition.EnabledOnOs;
+import org.junit.jupiter.api.condition.OS;
 import org.junit.jupiter.api.io.TempDir;
 
 class PredictionRegionStorageTest {
@@ -113,6 +116,50 @@ class PredictionRegionStorageTest {
             try (var file = new RandomAccessFile(badRegion.toFile(), "r")) {
                 assertEquals(0, file.readInt(), "maintenance must not repair the corrupt source");
             }
+        }
+    }
+
+    @Test @EnabledOnOs(OS.WINDOWS)
+    void unreadableColdIndexBacksOffWithoutStarvingOtherCandidates() throws Exception {
+        var locked = PredictionDiskCache.Key.terrain(0, 0, 0);
+        var healthy = PredictionDiskCache.Key.terrain(32, 0, 0);
+        byte[] bytes = payload(21, 4096);
+        var now = new AtomicLong();
+        var failures = new ArrayList<Exception>();
+        try (var store = new PredictionRegionStorage(root, false, now::get)) {
+            write(store, locked, bytes);
+            write(store, healthy, bytes);
+            Path lockedRegion = store.path(locked), healthyRegion = store.path(healthy);
+            store.close();
+            try (var busy = new RandomAccessFile(lockedRegion.toFile(), "rw");
+                 var good = new RandomAccessFile(healthyRegion.toFile(), "rw")) {
+                busy.setLength(busy.length() + 9 * MIB);
+                good.setLength(good.length() + 8 * MIB);
+            }
+            long retry = PredictionRegionStorage.MAINTENANCE_BACKOFF_NANOS;
+            try (var blocked = FileChannel.open(lockedRegion, StandardOpenOption.READ, ExtendedOpenOption.NOSHARE_READ)) {
+                store.discoverMaintenance(() -> true, failures::add);
+                assertEquals(1, failures.size());
+                store.inspectColdMaintenance(() -> true, failures::add);
+                assertEquals(1, failures.size(), "the index must respect the retry deadline");
+                assertTrue(store.compactOne(() -> true, true, failures::add));
+                assertEquals(1, store.compactionStats().regions());
+                assertEquals(PredictionRegionStorage.DATA_START + bytes.length, Files.size(healthyRegion));
+                now.set(retry);
+                store.inspectColdMaintenance(() -> true, failures::add);
+                assertEquals(2, failures.size());
+            }
+            now.set(3 * retry - 1);
+            store.inspectColdMaintenance(() -> true, failures::add);
+            assertFalse(store.hasActiveMaintenance());
+            now.incrementAndGet();
+            store.inspectColdMaintenance(() -> true, failures::add);
+            assertTrue(store.hasActiveMaintenance());
+            assertTrue(store.compactOne(() -> true, true, failures::add));
+            assertEquals(2, store.compactionStats().regions());
+            assertArrayEquals(bytes, store.read(locked).bytes());
+            assertArrayEquals(bytes, store.read(healthy).bytes());
+            assertEquals(2, failures.size());
         }
     }
 

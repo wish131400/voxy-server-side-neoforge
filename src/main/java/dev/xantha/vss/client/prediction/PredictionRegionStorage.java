@@ -646,11 +646,13 @@ final class PredictionRegionStorage implements AutoCloseable {
     }
 
     void discoverMaintenance() throws IOException {
-        discoverMaintenance(() -> true);
+        var failures = new ArrayList<Exception>();
+        discoverMaintenance(() -> true, failures::add);
+        throwFirstFailure(failures);
     }
 
     /** Scans indices without installing read handles. Only temporary files from an earlier storage lifetime are orphans. */
-    void discoverMaintenance(BooleanSupplier keepRunning) throws IOException {
+    void discoverMaintenance(BooleanSupplier keepRunning, Consumer<Exception> failed) throws IOException {
         lifecycle.readLock().lock();
         try {
             if (!Files.isDirectory(root)) return;
@@ -666,21 +668,43 @@ final class PredictionRegionStorage implements AutoCloseable {
                             if (Files.getLastModifiedTime(path, LinkOption.NOFOLLOW_LINKS).compareTo(orphanCutoff) < 0)
                                 Files.deleteIfExists(path);
                         } catch (NoSuchFileException raced) { /* A producer already removed its staging file. */ }
+                        catch (IOException | RuntimeException failure) { failed.accept(failure); }
                     } else if (name.endsWith(".vpr")) {
-                        Candidate entry = inspect(path);
-                        synchronized (this) {
-                            Region current = open.get(path);
-                            if (current != null) considerMaintenance(current);
-                            else if (!maintenance.containsKey(path)) rememberCandidate(path, entry);
-                        }
+                        inspectMaintenanceCandidate(path, failed);
                     }
                 }
             }
         } finally { lifecycle.readLock().unlock(); }
     }
 
+    /** Index probes share the per-path retry state with compaction. */
+    private void inspectMaintenanceCandidate(Path path, Consumer<Exception> failed) {
+        long now = maintenanceClock.getAsLong();
+        synchronized (this) {
+            if (!eligible(path, now)) return;
+        }
+        Candidate entry;
+        try { entry = inspect(path); }
+        catch (IOException | RuntimeException failure) {
+            synchronized (this) {
+                if (!maintenance.containsKey(path)) rememberCandidate(path, Candidate.PROBE);
+            }
+            defer(path);
+            failed.accept(failure);
+            return;
+        }
+        synchronized (this) {
+            Region current = open.get(path);
+            if (current != null) considerMaintenance(current);
+            else if (!maintenance.containsKey(path) || maintenance.get(path) == Candidate.PROBE) {
+                rememberCandidate(path, entry);
+                retries.remove(path);
+            }
+        }
+    }
+
     /** Cold tombstones queue a read-only index probe, never an estimate based on physical file length. */
-    void inspectColdMaintenance(BooleanSupplier keepRunning) throws IOException {
+    void inspectColdMaintenance(BooleanSupplier keepRunning, Consumer<Exception> failed) {
         lifecycle.readLock().lock();
         try {
             List<Path> probes;
@@ -690,10 +714,7 @@ final class PredictionRegionStorage implements AutoCloseable {
             }
             for (Path path : probes) {
                 if (!running(keepRunning)) return;
-                Candidate entry = inspect(path);
-                synchronized (this) {
-                    if (maintenance.get(path) == Candidate.PROBE) rememberCandidate(path, entry);
-                }
+                inspectMaintenanceCandidate(path, failed);
             }
         } finally { lifecycle.readLock().unlock(); }
     }
@@ -703,19 +724,25 @@ final class PredictionRegionStorage implements AutoCloseable {
     }
 
     void compactOne(BooleanSupplier keepRunning) throws IOException {
-        inspectColdMaintenance(keepRunning);
-        compactOne(keepRunning, false);
+        var failures = new ArrayList<Exception>();
+        inspectColdMaintenance(keepRunning, failures::add);
+        compactOne(keepRunning, false, failures::add);
+        throwFirstFailure(failures);
     }
 
     boolean compactOne(BooleanSupplier keepRunning, boolean activeOnly) throws IOException {
         var failures = new ArrayList<Exception>();
         boolean complete = compactOne(keepRunning, activeOnly, failures::add);
+        throwFirstFailure(failures);
+        return complete;
+    }
+
+    private static void throwFirstFailure(List<Exception> failures) throws IOException {
         if (!failures.isEmpty()) {
             Exception failure = failures.getFirst();
             if (failure instanceof IOException io) throw io;
             throw (RuntimeException) failure;
         }
-        return complete;
     }
 
     /** The maintenance worker processes at most one healthy candidate per round. */
