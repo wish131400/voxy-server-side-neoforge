@@ -3,6 +3,7 @@ package dev.xantha.vss.compat;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import dev.xantha.vss.config.VSSClientConfig;
+import java.lang.ref.WeakReference;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -30,6 +31,7 @@ class VoxyPredictionNotificationTest {
         engine=new Engine();
         Class<?> type=Class.forName(VoxyPredictionBridge.class.getName()+"$Context");
         context=mock(type,CALLS_REAL_METHODS);
+        set("self", new WeakReference<>(context));
         set("engine",engine); set("nodes",engine); set("supported",true);
         set("dimension",net.minecraft.world.level.Level.OVERWORLD);
         set("requested",new VoxySectionVersions());
@@ -77,7 +79,12 @@ class VoxyPredictionNotificationTest {
         Object previous=current.get(null);var hookValues=new HashMap<Field,Boolean>();
         try {
             current.set(null,context);Object stopped=context;
+            var ownerField = stopped.getClass().getDeclaredField("self");
+            ownerField.setAccessible(true);
+            var owner = (WeakReference<?>) ownerField.get(stopped);
+            assertSame(stopped, owner.get());
             VoxyPredictionBridge.renderClosed(new Renderer(engine));
+            assertNull(owner.get(), "Closing clears mesh ownership while the context is still live");
             assertNull(current.get(null));assertFalse(worlds().containsKey(engine));
             assertEquals(1,releases.get());assertEquals(0,leases.get());assertEquals(0,snapshot.references);
             assertFalse(((VoxyPredictionBridge.Mapper)stopped).isOpen());
@@ -133,16 +140,18 @@ class VoxyPredictionNotificationTest {
         } finally {VoxyPredictionBridge.meshAttemptFinished();borrowed.release();}
     }
     /** Mockito's own bookkeeping may hold a mock; reachability needs a plain instance with the same state. */
-    private java.lang.ref.WeakReference<Object> usePlainContext() throws Exception {
+    private WeakReference<Object> usePlainContext() throws Exception {
         var unsafeField=sun.misc.Unsafe.class.getDeclaredField("theUnsafe");unsafeField.setAccessible(true);
         Object plain=((sun.misc.Unsafe)unsafeField.get(null)).allocateInstance(context.getClass());
         for(Field field:context.getClass().getDeclaredFields())if(!Modifier.isStatic(field.getModifiers())) {
             field.setAccessible(true);field.set(plain,field.get(context));
         }
-        worlds().put(engine,plain);context=plain;
-        return new java.lang.ref.WeakReference<>(plain);
+        context=plain;
+        set("self", new WeakReference<>(plain));
+        worlds().put(engine,plain);
+        return new WeakReference<>(plain);
     }
-    private void retireAndCollect(java.lang.ref.WeakReference<Object> retired) throws Exception {
+    private void retireAndCollect(WeakReference<Object> retired) throws Exception {
         VoxyPredictionBridge.renderClosed(new Renderer(engine));
         assertFalse(worlds().containsKey(engine));
         boolean originalEnabled=enabled,originalLayout=faceLayout;setup();enabled=originalEnabled;faceLayout=originalLayout;
