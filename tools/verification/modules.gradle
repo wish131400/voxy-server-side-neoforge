@@ -37,6 +37,7 @@ tasks.register('moduleRegressionTest', Test) {
     include '**/PredictionCoarsePlanHandoffTest.class', '**/PredictionTeleportLoadingTest.class'
     include '**/SurfaceBiomeZoomTest.class'
     include '**/PredictionDemandLifecycleTest.class', '**/PredictionViewRefinementTest.class'
+    include '**/PredictionDimensionLifecycleTest.class'
     include '**/FreeTerraForgedSamplesTest.class', '**/PredictionSchedulingConcurrencyTest.class'
     include '**/LegacyRtfRuntimeTest.class'
     include '**/RtfTerraBlenderRegionsTest.class', '**/TerraBlenderRegionSourceTest.class'
