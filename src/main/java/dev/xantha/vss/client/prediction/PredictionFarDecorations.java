@@ -60,8 +60,11 @@ final class PredictionFarDecorations {
         var session=models(current).session();
         try(var scope=session.enter(current,captured,base)) {
             boolean regenerate=!base.approximateDecorations() || base.needsDecorationRefinement()
+                    // A coarse preview used resident columns, not the final anchor sampler.
+                    || complete && !base.surfaceComplete() && base.decorationStep() >= 4
                     || PredictionDecorationRange.partial(base);
-            var scattered=regenerate ? session.generate(base.baseX(),base.baseZ(),base.span(),base.step(),true) : null;
+            if (!complete && base.step()>=4) session.usePreviewGround();
+            var scattered=regenerate ? session.generate(base.baseX(),base.baseZ(),base.span(),Math.min(16,base.step()),true) : null;
             var fallback=complete && !base.surfaceComplete() ? vegetation().tileForRendering(base.baseX(),base.baseZ(),base.span(),1,trees,captured,current)
                     : PredictionVegetation.Tile.EMPTY;
             var retained=base.withVegetation(fallback,cities,complete);

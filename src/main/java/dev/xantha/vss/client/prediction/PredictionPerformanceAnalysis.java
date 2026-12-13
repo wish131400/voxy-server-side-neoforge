@@ -27,11 +27,30 @@ final class PredictionPerformanceAnalysis {
             result.put(key + "PerSecond", delta(current, previous, key) / seconds);
         result.put("workerCpuCores", (delta(current, previous, "visibleCpuNanos")
                 + delta(current, previous, "backgroundCpuNanos")) / (seconds * 1e9));
-        for (String key : List.of("sample", "surface", "mesh", "pack", "disk", "native", "color", "exterior", "queueWait"))
+        for (String key : List.of("sample", "surface", "mesh", "pack", "disk", "native", "grid", "color", "exterior", "queueWait"))
             result.put(key + "WallMsPerSecond", delta(current, previous, key + "Nanos") / (seconds * 1e6));
+        if (current.get("terrainSampling") instanceof Map<?, ?> terrain && previous.get("terrainSampling") instanceof Map<?, ?> prior) {
+            addSamplingRates(result, terrain, prior, seconds, "");
+            if (terrain.get("surfaceChunks") instanceof Map<?, ?> chunks && prior.get("surfaceChunks") instanceof Map<?, ?> oldChunks)
+                addSamplingRates(result, chunks, oldChunks, seconds, "surfaceChunk");
+        }
         if (current.get("voxyOverlay") instanceof Map<?, ?> overlay && previous.get("voxyOverlay") instanceof Map<?, ?> priorOverlay)
             addVoxyRates(result, overlay, priorOverlay, seconds);
         return Map.copyOf(result);
+    }
+
+    private static void addSamplingRates(Map<String, Object> rates, Map<?, ?> now, Map<?, ?> before,
+                                         double seconds, String prefix) {
+        for (var entry : now.entrySet()) {
+            if (!(entry.getKey() instanceof String key) || key.isEmpty() || !(entry.getValue() instanceof Number)
+                    || !(before.get(key) instanceof Number)) continue;
+            String name = prefix.isEmpty() ? key : prefix + Character.toUpperCase(key.charAt(0)) + key.substring(1);
+            if (key.endsWith("Nanos")) {
+                rates.put(name.substring(0, name.length() - 5) + "WallMsPerSecond", delta(now, before, key) / (seconds * 1e6));
+            } else if (!prefix.isEmpty() || key.equals("biomeReused")) {
+                rates.put(name + "PerSecond", delta(now, before, key) / seconds);
+            }
+        }
     }
 
     private static void addVoxyRates(Map<String, Object> rates, Map<?, ?> current, Map<?, ?> previous, double seconds) {

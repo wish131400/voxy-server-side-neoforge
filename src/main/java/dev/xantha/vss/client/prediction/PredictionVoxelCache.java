@@ -13,6 +13,7 @@ import net.minecraft.world.level.block.state.BlockState;
 final class PredictionVoxelCache {
     // Version 12 retains staged surface progress, including the sampling halo.
     static final int VERSION = 12;
+    static final int SURFACE_PREVIEW_VERSION = 1 << 21;
     static final int FEATURE_PAGE_SIZE = 4096, MAX_FEATURES = 2_097_152;
     private static final int MAX_STATES = 262_144, MAX_RUNS = 1_048_576;
     private static long tagGeneration = -1;
@@ -237,7 +238,9 @@ final class PredictionVoxelCache {
                      PredictionDiskCache disk, int version) throws IOException {
         int axis = count(in.readInt(), 64);
         if (axis == 0 || (axis & (axis-1)) != 0) throw new IOException("voxel axis invalid");
-        if (in.readInt() != settings) throw new IOException("voxel settings changed");
+        int storedSettings = in.readInt();
+        boolean legacyPreview = storedSettings != settings && (storedSettings | SURFACE_PREVIEW_VERSION) == settings;
+        if (storedSettings != settings && !legacyPreview) throw new IOException("voxel settings changed");
         if (!Arrays.equals(identity, in.readNBytes(32))) throw new IOException("voxel world or tag identity changed");
         byte[] storedCatalog = in.readBoolean() ? in.readNBytes(32) : null;
         if (!Arrays.equals(catalog, storedCatalog)) throw new IOException("voxel template catalog changed");
@@ -262,19 +265,13 @@ final class PredictionVoxelCache {
                 throw new IOException("voxel biome name invalid");
         }
         var columns = new PredictionVoxySource.Column[axis*axis];
-        var palette = new PredictionVoxyColumns();
+        var palette = new PredictionColumnDecoder(columns.length, states);
         int remainingRuns = MAX_RUNS;
-        for (int i=0;i<columns.length;i++) {
-            String biome = biomes[index(in.readInt(),biomes.length)];
-            int runs = count(in.readInt(), remainingRuns); remainingRuns -= runs;
-            var list = new ArrayList<PredictionVoxySource.Run>(runs);
-            for (int r=0;r<runs;r++) {
-                int bottom = in.readInt(), top = in.readInt();
-                if (top <= bottom) throw new IOException("voxel interval invalid");
-                list.add(new PredictionVoxySource.Run(bottom,top,states[index(in.readInt(),states.length)]));
-            }
-            columns[i] = palette.column(list,biome);
-
+        for (int i = 0; i < columns.length; i++) {
+            String biome = biomes[index(in.readInt(), biomes.length)];
+            int runs = count(in.readInt(), remainingRuns);
+            remainingRuns -= runs;
+            columns[i] = palette.read(in, biome, runs);
         }
         int features = count(in.readInt(), version >= 11 ? MAX_FEATURES : 262_144);
         if (cities < 0 || cities > features) throw new IOException("voxel feature range invalid");
@@ -303,8 +300,11 @@ final class PredictionVoxelCache {
                 throw new IOException("voxel refinement version invalid");
             refinement = disk.decodeTerrain(in,refinementVersion,(axis+2)*(axis+2)).samples();
         }
+        // Only an unfinished staged surface can contain the old four-block height preview.
+        if (legacyPreview && PredictionSurfaceRefinement.pending(refinement == null ? samples : refinement))
+            throw new IOException("staged surface preview changed");
         var tile = new PredictionVoxySource.Tile(key,key.tileX()*span,key.tileZ()*span,span,axis,span/axis,
-                columns,boxes.build(),palette.bytes(columns.length),complete,cities);
+                columns,boxes.build(),palette.bytes(),complete,cities);
         var data = new Data(tile,heights,ground,samples,bounds,null,refinement);
         if (in.read() != -1) throw new IOException("voxel record has trailing data");
         int canonicalSampleVersion = disk.mappings() != null ? 6

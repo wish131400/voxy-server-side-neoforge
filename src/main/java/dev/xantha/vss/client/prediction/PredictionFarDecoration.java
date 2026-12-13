@@ -24,8 +24,13 @@ final class PredictionFarDecoration {
     private PredictionVoxySource.Tile displayGround;
     private java.util.function.LongPredicate captured = ignored -> false;
     private boolean isCaptured(int x,int z) { return captured.test((long)Math.floorDiv(x,16)<<32 | Math.floorDiv(z,16)&0xffffffffL); }
+    private PredictionPreviewGround previewGround;
+    private int previewChecks;
+    void usePreviewGround() {
+        previewGround = new PredictionPreviewGround(displayGround,sampler.cacheBiomes());
+    }
     private void checkCurrent() {
-        if (Thread.currentThread().isInterrupted() || !currentBuild.getAsBoolean())
+        if (Thread.currentThread().isInterrupted() || (previewGround==null || (previewChecks++ & 63)==0) && !currentBuild.getAsBoolean())
             throw new java.util.concurrent.CancellationException("far decoration changed");
     }
     Scope enter(java.util.function.BooleanSupplier current, java.util.function.LongPredicate captured,
@@ -408,7 +413,8 @@ final class PredictionFarDecoration {
             checkCurrent();int cx=gx+i%8,cz=gz+i/8;
             long root=anchorGround.root(cx,cz);
             int anchorX=anchorGround.x(cx,root),anchorZ=anchorGround.z(cz,root);
-            var ground=anchorGround.at(cx,cz,this::checkCurrent);anchorSamples++;
+            var ground=previewGround==null ? anchorGround.at(cx,cz,this::checkCurrent) : previewGround.sample(anchorX,anchorZ);
+            if (previewGround==null) anchorSamples++;
             int biome=ground.biomeIndex(),chosen=0;
             var sites=new ArrayList<Anchor>();
             if(ground.hasSurface() && !ground.hasFluid())for(var rule:biomeRules.getOrDefault(biome,List.of())) {
@@ -418,8 +424,8 @@ final class PredictionFarDecoration {
                     checkCurrent();long hash=candidate==0?cellHash:mix(cellHash^candidate*0x632be59bd9b4e019L);
                     int x=candidate==0?anchorX:cx*5+(int)Long.remainderUnsigned(mix(hash^11),5)-2;
                     int z=candidate==0?anchorZ:cz*5+(int)Long.remainderUnsigned(mix(hash^17),5)-2;
-                    var support=candidate==0?ground:anchorGround.sample(x,z,this::checkCurrent);
-                    if(candidate!=0)anchorSamples++;
+                    var support=candidate==0?ground:previewGround==null ? anchorGround.sample(x,z,this::checkCurrent) : previewGround.sample(x,z);
+                    if(candidate!=0 && previewGround==null)anchorSamples++;
                     if(!support.hasSurface() || support.hasFluid()
                             || !biomeRules.getOrDefault(support.biomeIndex(),List.of()).contains(rule))continue;
                     chosen++;
@@ -480,10 +486,13 @@ final class PredictionFarDecoration {
             var page = strip[index];
             if (page == null) {
                 long selectionKey=(long)px<<32 | pz&0xffffffffL;
-                page = selections.get(selectionKey,()->selectPage(px*8,pz*8),this::checkCurrent);
+                // Approximate selections depend on this grid and must never enter the world cache.
+                page = previewGround!=null ? selectPage(px*8,pz*8)
+                        : selections.get(selectionKey,()->selectPage(px*8,pz*8),this::checkCurrent);
                 strip[index] = page;
             }
             var selection=page.cells[Math.floorMod(gz,8)*8+Math.floorMod(gx,8)];
+            if (selection.biome<0) continue;
             String biome=sampler.cacheBiomes().get(selection.biome);
             groundByBiome.merge(biome,1L,Long::sum);selected+=selection.selected;
             for(var site:selection.sites) {

@@ -257,22 +257,28 @@ class PredictionProgressiveLoadingTest {
         int oldDistance = config.predictionDistanceBlocks;
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
+        var unblocked = new CountDownLatch(1);
         var blockOnce = new AtomicBoolean(true);
         int fixtureDistance = surface ? VSSClientConfig.MAX_PREDICTION_DISTANCE_BLOCKS : 1024;
         config.predictionDistanceBlocks = fixtureDistance;
+        var layout = VssLodLayout.of(fixtureDistance, 1, true, false);
+        var root = key(1, layout.levelCount() - 1);
+        int rootStartX = layout.tileBlocks(root.lod());
         var sampler = new ClientTerrainSampler(PROFILE.seed(), PROFILE) {
             @Override public ClientColumnSample sample(int x, int z) {
                 return source.sample(x, z);
             }
             @Override ClientTerrainSampler decorationContext() { return source; }
             @Override public ClientColumnSample sampleForLod(int x, int z, int step) {
-                if (x > fixtureDistance && blockOnce.compareAndSet(true, false)) {
+                if (x >= rootStartX && blockOnce.compareAndSet(true, false)) {
                     entered.countDown();
                     try {
                         if (!release.await(20, TimeUnit.SECONDS)) throw new IllegalStateException("blocked root timed out");
                     } catch (InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
                         throw new java.util.concurrent.CancellationException();
+                    } finally {
+                        unblocked.countDown();
                     }
                 }
                 return source.sampleForLod(x, z, step);
@@ -289,7 +295,6 @@ class PredictionProgressiveLoadingTest {
                 // Start one unrelated root before applying the telescope's
                 // priority. This fixture must not build the whole distant horizon
                 // merely to exercise a single decoration publication.
-                var root=key(1,manager.layout().levelCount()-1);
                 var desiredField=PredictionTileManager.class.getDeclaredField("desiredKeys");desiredField.setAccessible(true);
                 ((Set<PredictionTileManager.PredictionTileKey>)desiredField.get(manager)).add(root);
                 var enqueue=PredictionTileManager.class.getDeclaredMethod("enqueue",PredictionTileManager.PredictionTileKey.class,int.class,int.class,boolean.class);
@@ -304,7 +309,7 @@ class PredictionProgressiveLoadingTest {
             }
             assertTrue(hasNearDetail(manager, surface), "near detail finishes while unrelated distant coverage is still blocked: "
                     + manager.surfaceDiagnostics());
-            if(surface) assertEquals(1, release.getCount(), "explicit telescope work bypasses the distant medium wave");
+            assertEquals(1, unblocked.getCount(), "the root must still be blocked when near detail publishes");
             assertEquals(0, manager.failedTileCount());
             release.countDown();
         } finally {

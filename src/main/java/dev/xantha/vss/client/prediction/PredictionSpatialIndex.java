@@ -78,6 +78,27 @@ final class PredictionSpatialIndex<T> {
         if(high==Integer.MIN_VALUE) maxY[lod].remove(at);else maxY[lod].put(at,high);
     }
 
+    /** Only nodes crossing either boundary or changing sides need their display clipped again. */
+    void changedRange(PredictionDecorationRange before, PredictionDecorationRange after, Consumer<T> visit) {
+        var roots = counts[TOP].keySet().iterator();
+        while (roots.hasNext()) {
+            long key=roots.nextLong();
+            changedRange((int)(key>>32),(int)key,TOP,before,after,visit);
+        }
+    }
+
+    private void changedRange(int x,int z,int lod,PredictionDecorationRange a,PredictionDecorationRange b,Consumer<T> visit) {
+        long key=pack(x,z);
+        if (!counts[lod].containsKey(key)) return;
+        int span=64<<lod, bx=x*span, bz=z*span;
+        if (a.contains(bx,bz,span) && b.contains(bx,bz,span)
+                || !a.allows(bx,bz,span) && !b.allows(bx,bz,span)) return;
+        T value=values[lod].get(key);
+        if (value!=null) visit.accept(value);
+        if (lod>0) for(int dz=0;dz<2;dz++) for(int dx=0;dx<2;dx++)
+            changedRange(x*2+dx,z*2+dz,lod-1,a,b,visit);
+    }
+
     void intersect(long minX,long minZ,long maxX,long maxZ,Consumer<T> visit) {
         if (minX>=maxX || minZ>=maxZ) return;
         long span=64L<<TOP;

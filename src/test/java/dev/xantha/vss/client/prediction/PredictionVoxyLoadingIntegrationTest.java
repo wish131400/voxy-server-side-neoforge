@@ -998,10 +998,19 @@ class PredictionVoxyLoadingIntegrationTest {
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(20);
         var executor = (java.util.concurrent.ThreadPoolExecutor) field("executor").get(manager);
         var cacheExecutor = (java.util.concurrent.ThreadPoolExecutor) field("cacheExecutor").get(manager);
-        while((manager.pendingCount()>0 || executor.getActiveCount()>0 || !executor.getQueue().isEmpty()
-                || cacheExecutor.getActiveCount()>0 || !cacheExecutor.getQueue().isEmpty())
-                && System.nanoTime()<deadline)Thread.sleep(5);
+        // A worker can post its completion between the mailbox and pool reads. Fence the
+        // owner after observing idle workers, then check for follow-up work it admitted.
+        while (System.nanoTime() < deadline) {
+            if (!manager.completionPending() && manager.pendingCount() == 0 && executor.getActiveCount() == 0
+                    && executor.getQueue().isEmpty() && cacheExecutor.getActiveCount() == 0 && cacheExecutor.getQueue().isEmpty()) {
+                PredictionClientPreparation.WORKER.submit(() -> {}).get(10, TimeUnit.SECONDS);
+                if (manager.pendingCount() == 0 && executor.getActiveCount() == 0 && executor.getQueue().isEmpty()
+                        && cacheExecutor.getActiveCount() == 0 && cacheExecutor.getQueue().isEmpty() && !manager.completionPending()) break;
+            }
+            Thread.sleep(5);
+        }
         assertEquals(0,manager.pendingCount()); assertEquals(0,manager.failedTileCount(),manager.surfaceDiagnostics());
+        assertFalse(manager.completionPending(),"the owner must drain completed generation and cache tasks");
         assertEquals(0,executor.getActiveCount(),"generation completion handoffs must also finish");
         assertEquals(0,cacheExecutor.getActiveCount(),"cache completion handoffs must also finish");
     }

@@ -158,6 +158,32 @@ class DeferredColumnQueueTest {
         assertIterableEquals(List.of(normal), queue.pollClosestCandidates(10));
     }
 
+    @Test
+    void flightReordersAtLastCenterIncludingEditsAndEviction() {
+        var queue = new DeferredColumnQueue(4);
+        queue.recenter(0, 0);
+        queue.defer(position(-500, 0));
+        queue.defer(position(2, 0));
+        queue.defer(position(505, 2));
+        queue.defer(position(501, 0));
+        assertIterableEquals(List.of(position(2, 0)), queue.pollClosestCandidates(1));
+        queue.recenter(30, 0);
+        queue.remove(position(505, 2));
+        queue.recenter(500, 0);
+        queue.defer(position(2, 0), true);
+        queue.defer(position(503, 0));
+        queue.defer(position(502, 0));
+        assertFalse(queue.contains(position(-500, 0)));
+        assertEquals(4, queue.queuedEntries());
+        assertIterableEquals(List.of(position(2, 0), position(501, 0), position(502, 0), position(503, 0)),
+                queue.pollClosestCandidates(8));
+        queue.requeue(position(501, 0), false);
+        queue.compact();
+        queue.recenter(-10, 0);
+        assertEquals(4, queue.pollClosestCandidates(8).size());
+        assertEquals(0, queue.queuedEntries());
+    }
+
     private static long position(int cx, int cz) {
         return PositionUtil.packPosition(cx, cz);
     }

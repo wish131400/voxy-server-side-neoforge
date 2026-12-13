@@ -34,7 +34,7 @@ class PredictionNearFirstSchedulingTest {
         }
     }
 
-    @Test void nearbyRendererPriorityUsesRequestAgeAndExcludesSpeculativeTiles() throws Exception {
+    @Test void nearbyRendererPriorityFavorsNativeRequestsWithinTheSameDistanceBand() throws Exception {
         var cpu = PredictionCpuBudget.fixed(1);
         try (var manager = manager(sampler(new AtomicInteger(), new CountDownLatch(0), new CountDownLatch(0)),
                 null, cpu)) {
@@ -50,7 +50,7 @@ class PredictionNearFirstSchedulingTest {
                     Set.of(speculative, older, newer, far), Set.of(), Set.of(), Set.of(),
                     manager.renderSnapshot(), Map.of(), 0, true, demand);
             var result = PredictionVoxyWorkPreparation.build(input);
-            assertEquals(List.of(older, newer), result.nearbyRendererTerrain());
+            assertEquals(List.of(newer, speculative, older, far), result.nearbyRendererTerrain());
             assertTrue(result.terrain().containsAll(Set.of(speculative, older, newer, far)));
         }
     }

@@ -647,7 +647,7 @@ final class PredictionVegetation {
     record Voxel(int x, int y, int z, int size, BlockState state) { }
 
     static final class Tile {
-        @FunctionalInterface interface Visitor {void accept(int x,int y,int z,int size,BlockState state);}
+        @FunctionalInterface interface Visitor {void accept(int x,int y,int z,int size,int height,BlockState state);}
         private final PredictionVegetationBlocks blocks;
         private final int baseX,baseZ,voxelSize,maxY,span,spacing;
         private final int[] order;
@@ -690,8 +690,27 @@ final class PredictionVegetation {
         private int cellIndex(int i){return (blocks.z(i)-baseZ)/spacing*(span/spacing)+(blocks.x(i)-baseX)/spacing;}
         void forEachVoxel(Visitor visitor) {
             if(voxelSize!=1) { // Preserve legacy overwrite order for enlarged, overlapping proxies.
-                for(var cell:cells().values())for(var voxel:cell)visitor.accept(voxel.x(),voxel.y(),voxel.z(),voxel.size(),voxel.state());
-            } else for(int i:order)visitor.accept(blocks.x(i)-baseX,blocks.y(i),blocks.z(i)-baseZ,1,blocks.state(i));
+                for (var cell : cells().values()) for (var voxel : cell)
+                    visitor.accept(voxel.x(), voxel.y(), voxel.z(), voxel.size(), voxel.size(), voxel.state());
+                return;
+            }
+            // Exact display tiles are already ordered by column and height. Emit
+            // consecutive edits of the same state as one box, including air cuts.
+            for (int start = 0; start < order.length;) {
+                int index = order[start];
+                int x = blocks.x(index), y = blocks.y(index), z = blocks.z(index);
+                BlockState state = blocks.state(index);
+                int end = start + 1;
+                // Each fluid block has its own surface encoding at coarser Voxy levels.
+                while (state.getFluidState().isEmpty() && end < order.length) {
+                    int next = order[end];
+                    if (blocks.x(next) != x || blocks.z(next) != z || blocks.y(next) != y + end - start
+                            || blocks.state(next) != state) break;
+                    end++;
+                }
+                visitor.accept(x - baseX, y, z - baseZ, 1, end - start, state);
+                start = end;
+            }
         }
         Map<Integer,List<Voxel>> cells() {
             var result=cells;if(result!=null)return result;

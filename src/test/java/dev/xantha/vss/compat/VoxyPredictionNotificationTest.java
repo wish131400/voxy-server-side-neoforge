@@ -33,6 +33,7 @@ class VoxyPredictionNotificationTest {
         context=mock(type,CALLS_REAL_METHODS);
         set("self", new WeakReference<>(context));
         set("engine",engine); set("nodes",engine); set("supported",true);
+        set("feedback", new VoxyPublicationFeedback()); set("fastFaces",true);
         set("dimension",net.minecraft.world.level.Level.OVERWORLD);
         set("requested",new VoxySectionVersions());
         set("pruner",new VoxySectionPruner());
@@ -617,6 +618,100 @@ class VoxyPredictionNotificationTest {
         var flush=context.getClass().getDeclaredMethod("flushUpdates");flush.setAccessible(true);flush.invoke(context);
         assertTrue(engine.event.await(5,TimeUnit.SECONDS));assertEquals(1,reads.get());
     }
+    @Test void terrainAndVegetationShareTheNativeRequestUntilLatestCommit() throws Exception {
+        var node = new LazyNode();
+        set("refinementNodes", node);
+        set("keyPublication", true);
+        var block = new AtomicLong(1L << 27);
+        VoxyPredictionBridge.Source source = (position, mapper) -> {
+            long[] data = new long[32768];
+            data[0] = block.get();
+            return data;
+        };
+        set("source", source);
+        versions().put(pos, new AtomicLong(1));
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        flush(); drainUpdates();
+        assertEquals(List.of(pos), engine.router.remeshes);
+        var service = new QueueService(engine);
+        var accepted = new ArrayList<Object>();
+        var consumer = VoxyPredictionBridge.meshConsumer(service, accepted::add);
+        var section = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+        var old = new LazyMesh(section.children);
+        section.release();
+        block.set(9L << 27);
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        flush(); drainUpdates();
+        assertEquals(List.of(pos), engine.router.remeshes);
+        assertEquals(List.of(pos, pos), engine.geometryCache.cleared);
+        var feedback = (VoxyPublicationFeedback) get("feedback");
+        assertTrue(feedback.pending(0, 0, 1, 1));
+        var duplicate = new LazyMesh(section.children);
+        try {
+            consumer.accept(old);
+            consumer.accept(duplicate);
+        } finally { VoxyPredictionBridge.meshAttemptFinished(); }
+        assertEquals(1, old.frees);
+        assertEquals(1, duplicate.frees);
+        assertEquals(1, service.requeued);
+        assertEquals(1L, ((Map<?, ?>) feedback.snapshot().get("inFlight")).get("staleCoalesced"));
+        assertTrue(accepted.isEmpty());
+        section = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+        assertEquals(block.get(), section.data[0]);
+        var latest = new LazyMesh(section.children);
+        section.release();
+        try { consumer.accept(latest); }
+        finally { VoxyPredictionBridge.meshAttemptFinished(); }
+        VoxyPredictionBridge.commitMesh(node, latest, () -> { });
+        assertEquals(List.of(latest), accepted);
+        assertFalse(feedback.pending(0, 0, 1, 1));
+        assertFalse(feedback.due(Long.MAX_VALUE));
+    }
+
+    @Test void failedCacheInvalidationDoesNotMergeAwayTheRetry() throws Exception {
+        set("keyPublication", true);
+        var source = (VoxyPredictionBridge.Source) get("source");
+        versions().put(pos, new AtomicLong(1));
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        flush(); drainUpdates();
+        engine.geometryCache.failOnce = true;
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        flush(); drainUpdates();
+        assertEquals(List.of(pos, pos), engine.router.remeshes);
+        var feedback = (VoxyPublicationFeedback) get("feedback");
+        assertEquals(1L, feedback.snapshot().get("retries"));
+        assertFalse(feedback.pending(0, 0, 1, 1));
+        VSSClientConfig.CONFIG.enablePrediction = false;
+        VoxyPredictionBridge.updatePredictionState();
+        drainUpdates();
+        assertTrue(engine.withdrawn.contains(pos));
+        assertEquals(0, feedback.snapshot().get("pendingCommitSamples"));
+    }
+
+    @Test void missingCallbackReissuesOnlyDeferredEditsAndNeverExtendsTheirDeadline() {
+        var feedback = new VoxyPublicationFeedback();
+        var dirty = new VoxyPendingSections();
+        long deadline = 100 + VoxyPublicationFeedback.REMESH_TIMEOUT;
+        feedback.remesh(pos, 100);
+        feedback.remesh(pos + 1, 101);
+        assertTrue(feedback.merge(pos, 105));
+        assertTrue(feedback.merge(pos, deadline - 1));
+        feedback.expire(deadline - 1, dirty);
+        assertTrue(dirty.isEmpty());
+        feedback.expire(deadline, dirty);
+        assertEquals(Set.of(pos), dirty);
+        dirty.clear();
+        feedback.remesh(pos, deadline + 1);
+        feedback.expire(3 * deadline, dirty);
+        assertTrue(dirty.isEmpty(), "No new content: no perpetual remesh loop");
+        feedback.remesh(pos, 4 * deadline);
+        assertTrue(feedback.merge(pos, 4 * deadline + 1));
+        feedback.resetPending();
+        feedback.expire(6 * deadline, dirty);
+        assertTrue(dirty.isEmpty());
+        assertFalse(feedback.pending(0, 0, 1, 1));
+    }
+
     @Test void keyPublicationCommitsGeometryAndOccupancyTogetherAndRejectsStaleQueuedMeshes() throws Exception {
         var node = new LazyNode();
         set("refinementNodes", node);
@@ -662,6 +757,9 @@ class VoxyPredictionNotificationTest {
         finally { VoxyPredictionBridge.meshAttemptFinished(); }
         var nativeAccepts = new AtomicInteger();
         VoxyPredictionBridge.commitMesh(node, first, nativeAccepts::incrementAndGet);
+        var feedback = ((VoxyPublicationFeedback) get("feedback")).snapshot();
+        assertEquals(1L, feedback.get("remeshCommitSamples"));
+        assertEquals(0, feedback.get("pendingCommitSamples"));
         assertEquals(1, nativeAccepts.get());
         assertEquals(List.of((byte) 1), node.masks);
         assertEquals(1, reads.get());
@@ -1049,6 +1147,61 @@ class VoxyPredictionNotificationTest {
         assertEquals(0,reads.get());assertEquals(1,real.references,"engine retains its own reference");
     }
 
+    @Test void failedCompositionRetriesOnlyTheBadPositionAndNeverPublishesFalseAir() throws Exception {
+        var bad = new AtomicInteger();
+        var real = new Section(pos);
+        engine.real = real;
+        long other = VoxyPredictionBridge.position(2, 1, 0, 0);
+        VoxyPredictionBridge.Source source = (position, mapper) -> {
+            if (position == pos && bad.incrementAndGet() <= 3) throw new IllegalStateException("bad local sample");
+            return new long[32768];
+        };
+        set("source", source);
+        set("dirty", new VoxyPendingSections());
+        versions().put(pos, new AtomicLong(1));
+        versions().put(other, new AtomicLong(2));
+        VoxyPredictionBridge.changed(source, 0, 0, 256, 128);
+        flush(); drainUpdates();
+        assertEquals(3, bad.get());
+        assertEquals(Set.of(other), engine.delivered);
+        assertTrue((boolean) get("supported"));
+        assertEquals(1, real.references);
+        var feedback = ((VoxyPublicationFeedback) get("feedback")).snapshot();
+        assertEquals(2L, feedback.get("retries"));
+        assertEquals(1L, feedback.get("exhausted"));
+        var queue = ((VoxyPendingSections) get("dirty")).coverageDiagnostics();
+        assertEquals(4L, queue.get("claimed"));
+        assertEquals(0L, queue.get("oldestPendingNanos"));
+        VoxyPredictionBridge.changed(source, 0, 0, 32, 32);
+        flush(); drainUpdates();
+        assertEquals(Set.of(other, pos), engine.delivered);
+        assertEquals(1, real.references);
+    }
+
+    @Test void failedWithdrawalKeepsTheOtherRemovalsAndRetriesTheFailedOne() throws Exception {
+        long other = VoxyPredictionBridge.position(2, 1, 0, 0);
+        versions().put(pos, new AtomicLong(1));
+        versions().put(other, new AtomicLong(2));
+        engine.beforeAcquireReturn = () -> { throw new IllegalStateException("temporary renderer failure"); };
+        VSSClientConfig.CONFIG.enablePrediction = false;
+        VoxyPredictionBridge.updatePredictionState(); drainUpdates();
+        assertEquals(2, engine.withdrawn.size());
+        assertEquals(Set.of(pos, other), new HashSet<>(engine.withdrawn));
+        assertTrue(((Queue<?>) get("withdrawals")).isEmpty());
+        assertTrue((boolean) get("supported"));
+    }
+
+    @Test void failedNeighborReadFallsBackWithoutRetiringOtherMeshes() throws Exception {
+        var calls = new AtomicInteger();
+        set("source", (VoxyPredictionBridge.Source) (p, mapper) -> {
+            if (calls.incrementAndGet() == 1) throw new IllegalArgumentException("bad face");
+            return new long[32768];
+        });
+        assertFalse(VoxyPredictionBridge.copyNeighborFaces(new FaceFactory(engine), new Section(pos), 1));
+        assertTrue(VoxyPredictionBridge.copyNeighborFaces(new FaceFactory(engine), new Section(pos), 1));
+        assertTrue((boolean) get("supported"));
+    }
+
     @Test void activePredictionPublicationsYieldBetweenSlicesAndFinishWithoutMoreFrames() throws Exception {
         set("renderSystem",new BusyRenderer());
         for(int x=0;x<150;x++)versions().put(VoxyPredictionBridge.position(0,x,0,0),new AtomicLong(1));
@@ -1313,7 +1466,14 @@ class VoxyPredictionNotificationTest {
     }
     public static final class GeometryCache {
         final List<Long> cleared = new CopyOnWriteArrayList<>();
-        public void clear(long position) { cleared.add(position); }
+        volatile boolean failOnce;
+        public void clear(long position) {
+            if (failOnce) {
+                failOnce = false;
+                throw new IllegalStateException("transient cache failure");
+            }
+            cleared.add(position);
+        }
     }
     public static final class Section {
         public final long key; final long[] data=new long[32768]; int releases, references=1;

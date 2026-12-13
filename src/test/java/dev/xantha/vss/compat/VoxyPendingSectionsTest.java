@@ -6,6 +6,42 @@ import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 
 class VoxyPendingSectionsTest {
+    @Test void emptyFlightRootsProgressWhileLookingBackAndYieldAfterStopping() {
+        var queue = new VoxyPendingSections();
+        queue.view(256, 256, -1, 0, 16384, new VoxyPredictionBridge.FlightLead(13, 0));
+        long ahead = VoxyPredictionBridge.position(4, 5, 0, 0);
+        long bank = VoxyPredictionBridge.position(4, 5, 0, 1);
+        long back = VoxyPredictionBridge.position(4, -4, 0, 0);
+        long urgent = VoxyPredictionBridge.position(0, 0, 0, 0);
+        queue.add(back); queue.add(bank); queue.add(ahead); queue.add(urgent); queue.promote(urgent);
+        assertEquals(urgent, queue.poll());
+        assertEquals(ahead, queue.poll());
+        queue.add(urgent); queue.promote(urgent);
+        assertEquals(bank, queue.poll());
+        queue.view(256, 256, -1, 0, 16384);
+        queue.add(ahead);
+        assertEquals(urgent, queue.poll());
+        assertEquals(1, queue.coverageDiagnostics().get("pendingPriorityRegions"));
+    }
+
+    @Test void oldPositionsProgressUnderContinuousPromotions() {
+        var queue = new VoxyPendingSections();
+        var old = new HashSet<Long>();
+        for (int i = 0; i < 128; i++) {
+            long pos = VoxyPredictionBridge.position(0, 3200 + i, 0, 0);
+            old.add(pos); queue.add(pos);
+        }
+        long now = System.nanoTime() + 600_000_000L;
+        for (int i = 0; i < 512; i++) {
+            long near = VoxyPredictionBridge.position(0, i % 16, i / 16, 0);
+            queue.add(near); queue.promote(near);
+            long next = queue.poll(p -> { }, now);
+            if (i == 0) assertEquals(near, next);
+            old.remove(next);
+        }
+        assertTrue(old.isEmpty());
+        assertTrue((long) queue.coverageDiagnostics().get("oldestTurns") > 0);
+    }
     @Test void localRootCoveragePrecedesFineUpdatesAfterExplicitMeshDemand() {
         var queue = new VoxyPendingSections();
         queue.view(128, 128, 1, 0);

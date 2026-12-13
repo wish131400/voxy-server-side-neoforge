@@ -39,14 +39,31 @@ class PredictionPackedVegetationTest {
         for(int spacing:List.of(1,2,4,8))for(int size:List.of(1,2,4)) {
             var tile=PredictionVegetation.Tile.of(blocks,-32,-32,64,spacing,size);var expected=reference(blocks,-32,-32,64,spacing,size);
             var actual=new HashMap<Integer,List<PredictionVegetation.Voxel>>();var sequence=new ArrayList<PredictionVegetation.Voxel>();
-            tile.forEachVoxel((x,y,z,s,state)->{var voxel=new PredictionVegetation.Voxel(x,y,z,s,state);sequence.add(voxel);
-                actual.computeIfAbsent(z/spacing*(64/spacing)+x/spacing,k->new ArrayList<>()).add(voxel);});
+            tile.forEachVoxel((x, y, z, width, height, state) -> {
+                for (int dy = 0; dy < (size == 1 ? height : 1); dy++) {
+                    var voxel = new PredictionVegetation.Voxel(x, y + dy, z, width, state);
+                    sequence.add(voxel);
+                    actual.computeIfAbsent(z / spacing * (64 / spacing) + x / spacing, k -> new ArrayList<>()).add(voxel);
+                }
+            });
             assertEquals(expected,actual);assertEquals(blocks,tile.blocks());
             assertEquals(size!=1,tile.hasCellObjects(),"unit-size display must avoid per-cell objects");
             if(size!=1)assertEquals(expected.values().stream().flatMap(List::stream).toList(),sequence);
             assertEquals(expected,tile.cells());
         }
     }
+    @Test void consecutiveRockAndAirEditsUseOneBoxPerRun() {
+        var blocks = new LinkedHashMap<BlockPos, BlockState>();
+        for (int y = 48; y < 80; y++) blocks.put(new BlockPos(0, y, 0),
+                y < 76 ? Blocks.DEEPSLATE.defaultBlockState() : Blocks.AIR.defaultBlockState());
+        blocks.put(new BlockPos(1, 78, 0), Blocks.WATER.defaultBlockState());
+        blocks.put(new BlockPos(1, 79, 0), Blocks.WATER.defaultBlockState());
+        var tile = PredictionVegetation.Tile.of(blocks, 0, 0, 64, 1, 1);
+        var heights = new ArrayList<Integer>();
+        tile.forEachVoxel((x, y, z, width, height, state) -> heights.add(height));
+        assertEquals(List.of(28, 4, 1, 1), heights);
+    }
+
     @Test void mergedSourcesKeepLastWriterAndCaptureBoundaryRules() {
         var first=Map.of(new BlockPos(-1,70,0),Blocks.OAK_LOG.defaultBlockState(),new BlockPos(0,71,0),Blocks.OAK_LEAVES.defaultBlockState(),new BlockPos(64,71,0),Blocks.OAK_LEAVES.defaultBlockState());
         var last=Map.of(new BlockPos(0,71,0),Blocks.BIRCH_LEAVES.defaultBlockState(),new BlockPos(65,71,0),Blocks.OAK_LOG.defaultBlockState());

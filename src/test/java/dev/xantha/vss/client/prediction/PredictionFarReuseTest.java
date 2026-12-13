@@ -101,11 +101,16 @@ class PredictionFarReuseTest {
                 }
             }
         }
+        assertTrue((long)model.projections.statistics().get("firstVisitBypasses") > 0);
+        assertTrue(projectionCounter(model,"templateStencils","loads") > 0);
+        assertTrue(projectionCounter(model,"templateStencils","hits") > 0);
         var before = model.projections.statistics().toString();
         long resolvedHits = projectionCounter(model, "resolvedChunks", "hits");
         long reducedHits = projectionCounter(model, "lodReductions", "hits");
         assertProjection(model, -64, -64, 64, 8, null, key -> false);
         assertProjection(model, -64, -64, 64, 4, null, key -> false);
+        assertProjection(model, -64, -64, 64, 8, null, key -> false);
+        // First visit bypasses the cache; the first retained 8-block reduction is reused on the next visit.
         assertProjection(model, -64, -64, 64, 8, null, key -> false);
         assertTrue(projectionCounter(model, "resolvedChunks", "hits") > resolvedHits, before);
         assertTrue(projectionCounter(model, "lodReductions", "hits") > reducedHits, before);
@@ -115,7 +120,7 @@ class PredictionFarReuseTest {
         // A smaller child and a larger parent share the same cache of world-chunk projections.
         assertProjection(model,-128,-128,128,8,null,key->false);
         assertProjection(model,-64,-64,64,4,null,key->false);
-        for (String layer : List.of("templateGeometry", "resolvedChunks", "lodReductions"))
+        for (String layer : List.of("templateGeometry", "templateStencils", "resolvedChunks", "lodReductions"))
             assertTrue(projectionCounter(model,layer,"bytes") <= 8L << 20);
     }
 

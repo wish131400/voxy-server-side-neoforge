@@ -16,7 +16,7 @@ class VoxyPredictionBridgeTest {
         predictionOnly.add(pos);dirty.add(pos);waiters.add(pos);
         var fields=java.util.Map.of("requested",requested,"dirty",dirty,"predictionOnly",predictionOnly,
                 "delivered",delivered,"cachedSections",new java.util.LinkedHashMap<>(),
-                "pruner",new VoxySectionPruner(),"subdivisionWaiters",waiters);
+                "pruner",new VoxySectionPruner(),"subdivisionWaiters",waiters,"feedback",new VoxyPublicationFeedback());
         for(var entry:fields.entrySet()) {
             var field=type.getDeclaredField(entry.getKey());field.setAccessible(true);field.set(context,entry.getValue());
         }

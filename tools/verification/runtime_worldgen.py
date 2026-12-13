@@ -27,13 +27,18 @@ def verify_runtime_worldgen(archive, references):
             raise ValueError("Missing runtime worldgen integration: " + owner + " -> " + target + "." + method)
 
     calls = references(archive.read(prefix + "client/prediction/RustTerrainSampler.class"))
-    fill = calls.get("fillNativeChunk", [])
-    # Some class parsers key methods by (name, descriptor).
-    if not fill:
-        fill = [ref for key, entries in calls.items() if isinstance(key, tuple) and key[0] == "fillNativeChunk" for ref in entries]
-    if not any(ref[:2] == (prefix + "client/prediction/RustWorldgenBackend", "columns") for ref in fill):
-        raise ValueError("Full Java surface stage must consume raw native occupancy")
-    if not any(ref[:2] == (prefix + "client/prediction/RustWorldgenBackend", "rawChunk") for ref in fill):
-        raise ValueError("Shared native chunk fill missing from runtime surface stage")
-    if any(ref[:2] == (prefix + "client/prediction/RustWorldgenBackend", "interiorColumns") for ref in fill):
-        raise ValueError("Duplicate native material stage before Java surface hooks")
+    def method_calls(methods, name):
+        return [ref for key, entries in methods.items()
+                if (key[0] if isinstance(key, tuple) else key) == name for ref in entries]
+
+    fill = method_calls(calls, "fillNativeChunk")
+    timer = prefix + "client/prediction/PredictionSamplingTimers"
+    backend = prefix + "client/prediction/RustWorldgenBackend"
+    timed = references(archive.read(timer + ".class"))
+    for method in ("columns", "rawChunk"):
+        targets = method_calls(timed, method)
+        if not any(ref[:2] == (timer, method) for ref in fill) or not any(
+                ref[:2] == (backend, method) for ref in targets):
+            raise ValueError("Missing timed raw native surface input: " + method)
+        if any(ref[0] in (backend, timer) and ref[1] == "interiorColumns" for ref in fill + targets):
+            raise ValueError("Duplicate native material stage before Java surface hooks")

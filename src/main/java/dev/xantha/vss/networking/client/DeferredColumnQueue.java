@@ -2,239 +2,190 @@ package dev.xantha.vss.networking.client;
 
 import dev.xantha.vss.common.PositionUtil;
 import it.unimi.dsi.fastutil.ints.Int2ObjectAVLTreeMap;
+import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
+import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
-import it.unimi.dsi.fastutil.longs.LongLinkedOpenHashSet;
 import it.unimi.dsi.fastutil.longs.LongList;
-import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
+import java.util.ArrayList;
 import java.util.Iterator;
 
 final class DeferredColumnQueue implements Iterable<Long> {
-    private final LongOpenHashSet columns = new LongOpenHashSet();
-    private final LongOpenHashSet queuedColumns = new LongOpenHashSet();
-    private final LongOpenHashSet urgentColumns = new LongOpenHashSet();
-    private final Int2ObjectAVLTreeMap<LongLinkedOpenHashSet> urgentColumnsByRing = new Int2ObjectAVLTreeMap<>();
-    private final Int2ObjectAVLTreeMap<LongLinkedOpenHashSet> normalColumnsByRing = new Int2ObjectAVLTreeMap<>();
+    private final Long2ObjectOpenHashMap<Entry> columns = new Long2ObjectOpenHashMap<>();
+    private final ArrayList<Entry> active = new ArrayList<>();
+    private final Rings urgent = new Rings(), normal = new Rings();
     private final int maxColumns;
-    private int centerCx = Integer.MIN_VALUE;
-    private int centerCz = Integer.MIN_VALUE;
+    private int centerCx = Integer.MIN_VALUE, centerCz = Integer.MIN_VALUE;
+    private boolean moved;
+    private int queued;
 
     DeferredColumnQueue(int maxColumns) {
         this.maxColumns = Math.max(1, maxColumns);
     }
 
-    boolean contains(long packed) {
-        return columns.contains(packed);
+    boolean contains(long packed) { return columns.containsKey(packed); }
+    int size() { return active.size(); }
+    int queuedEntries() { return queued; }
+
+    @Override
+    public Iterator<Long> iterator() { return columns.keySet().iterator(); }
+
+    void clear() {
+        columns.clear();
+        active.clear();
+        normal.clear();
+        urgent.clear();
+        queued = 0;
+        moved = false;
+        centerCx = centerCz = Integer.MIN_VALUE;
     }
 
     boolean remove(long packed) {
-        if (!columns.remove(packed)) {
-            return false;
-        }
-        boolean urgent = urgentColumns.remove(packed);
-        if (queuedColumns.remove(packed)) {
-            removeFromBucket(packed, urgent);
+        Entry entry = columns.remove(packed);
+        if (entry == null) return false;
+        unlink(entry);
+        Entry last = active.remove(active.size() - 1);
+        if (last != entry) {
+            active.set(entry.slot, last);
+            last.slot = entry.slot;
         }
         return true;
     }
 
-    int size() {
-        return columns.size();
-    }
-
-    int queuedEntries() {
-        return queuedColumns.size();
-    }
-
-    void clear() {
-        columns.clear();
-        queuedColumns.clear();
-        urgentColumns.clear();
-        urgentColumnsByRing.clear();
-        normalColumnsByRing.clear();
-        centerCx = Integer.MIN_VALUE;
-        centerCz = Integer.MIN_VALUE;
-    }
-
     void recenter(int playerCx, int playerCz) {
-        if (playerCx == centerCx && playerCz == centerCz) {
-            return;
-        }
+        if (playerCx == centerCx && playerCz == centerCz) return;
         centerCx = playerCx;
         centerCz = playerCz;
-        rebuildBuckets();
+        // A full request window can skip polling for several ticks. Only the
+        // next poll or capacity eviction needs distances at the latest center.
+        moved = true;
+        queued = active.size();
     }
 
-    void defer(long packed) {
-        defer(packed, false);
-    }
+    void defer(long packed) { defer(packed, false); }
+    void defer(long packed, boolean priority) { offer(packed, priority, false); }
+    void requeue(long packed, boolean priority) { offer(packed, priority, true); }
 
-    void defer(long packed, boolean urgent) {
-        boolean existing = columns.contains(packed);
-        if (!existing && !ensureCapacityFor(packed, urgent)) {
-            return;
-        }
-        if (!existing) {
-            columns.add(packed);
-        }
-
-        boolean wasUrgent = urgentColumns.contains(packed);
-        boolean targetUrgent = urgent || wasUrgent;
-        if (urgent && !wasUrgent) {
-            urgentColumns.add(packed);
-            if (queuedColumns.remove(packed)) {
-                removeFromBucket(packed, false);
+    private void offer(long packed, boolean priority, boolean retry) {
+        Entry entry = columns.get(packed);
+        if (entry == null) {
+            if (active.size() >= maxColumns && !makeRoom(packed, priority)) return;
+            entry = new Entry(packed, active.size());
+            columns.put(packed, entry);
+            active.add(entry);
+        } else {
+            if (moved) {
+                entry.urgent |= priority;
+                return;
             }
+            if (!retry && entry.bucket != null && (!priority || entry.urgent)) return;
+            unlink(entry);
         }
-        if (!queuedColumns.contains(packed)) {
-            enqueue(packed, targetUrgent);
-        }
+        entry.urgent |= priority;
+        if (!moved) enqueue(entry);
+        queued++;
     }
 
-    void requeue(long packed, boolean urgent) {
-        boolean existing = columns.contains(packed);
-        if (!existing && !ensureCapacityFor(packed, urgent)) {
-            return;
-        }
-        columns.add(packed);
-
-        boolean wasUrgent = urgentColumns.contains(packed);
-        boolean targetUrgent = urgent || wasUrgent;
-        if (targetUrgent) {
-            urgentColumns.add(packed);
-        }
-        if (queuedColumns.remove(packed)) {
-            removeFromBucket(packed, wasUrgent);
-        }
-        enqueue(packed, targetUrgent);
+    private boolean makeRoom(long packed, boolean priority) {
+        refreshRings();
+        Rings candidates = priority && normal.empty() ? urgent : normal;
+        if (candidates.empty()) return false;
+        Bucket far = candidates.last();
+        if ((!priority || candidates == urgent) && ringFor(packed) >= far.ring) return false;
+        return remove(far.tail.packed);
     }
 
     LongList pollClosestCandidates(int maxAttempts) {
-        int attempts = Math.min(queuedColumns.size(), Math.max(0, maxAttempts));
-        LongArrayList candidates = new LongArrayList(attempts);
-        while (attempts-- > 0 && candidates.size() < maxAttempts) {
-            long packed = pollClosest(urgentColumnsByRing);
-            if (packed == Long.MIN_VALUE) {
-                packed = pollClosest(normalColumnsByRing);
-            }
-            if (packed == Long.MIN_VALUE) {
-                break;
-            }
-            queuedColumns.remove(packed);
-            if (!columns.contains(packed)) {
-                continue;
-            }
-            candidates.add(packed);
+        int count = Math.min(queued, Math.max(0, maxAttempts));
+        LongArrayList candidates = new LongArrayList(count);
+        if (count == 0) return candidates;
+        refreshRings();
+        while (count-- > 0) {
+            Entry entry = (urgent.empty() ? normal : urgent).first().head;
+            unlink(entry);
+            candidates.add(entry.packed);
         }
         return candidates;
     }
 
     void compact() {
-        rebuildBuckets();
+        moved = true;
+        queued = active.size();
     }
 
-    @Override
-    public Iterator<Long> iterator() {
-        return columns.iterator();
-    }
-
-    private boolean ensureCapacityFor(long incoming, boolean incomingUrgent) {
-        while (columns.size() >= maxColumns) {
-            long evicted;
-            if (!normalColumnsByRing.isEmpty() && incomingUrgent) {
-                evicted = evictFurthest(normalColumnsByRing, false);
-            } else {
-                Int2ObjectAVLTreeMap<LongLinkedOpenHashSet> candidates = incomingUrgent
-                        ? urgentColumnsByRing
-                        : normalColumnsByRing;
-                if (candidates.isEmpty() || ringFor(incoming) >= candidates.lastIntKey()) {
-                    return false;
-                }
-                evicted = evictFurthest(candidates, incomingUrgent);
-            }
-            if (evicted == Long.MIN_VALUE) {
-                return false;
-            }
-        }
-        return true;
-    }
-
-    private long evictFurthest(
-            Int2ObjectAVLTreeMap<LongLinkedOpenHashSet> buckets,
-            boolean urgentBucket) {
-        while (!buckets.isEmpty()) {
-            int ring = buckets.lastIntKey();
-            LongLinkedOpenHashSet bucket = buckets.get(ring);
-            long packed = bucket.removeLastLong();
-            if (bucket.isEmpty()) {
-                buckets.remove(ring);
-            }
-            queuedColumns.remove(packed);
-            if (!columns.contains(packed)
-                    || urgentColumns.contains(packed) != urgentBucket) {
-                continue;
-            }
-            columns.remove(packed);
-            urgentColumns.remove(packed);
-            return packed;
-        }
-        return Long.MIN_VALUE;
-    }
-
-    private void enqueue(long packed, boolean urgent) {
-        Int2ObjectAVLTreeMap<LongLinkedOpenHashSet> buckets =
-                urgent ? urgentColumnsByRing : normalColumnsByRing;
-        int ring = ringFor(packed);
-        buckets.computeIfAbsent(ring, ignored -> new LongLinkedOpenHashSet())
-                .add(packed);
-        queuedColumns.add(packed);
-    }
-
-    private long pollClosest(Int2ObjectAVLTreeMap<LongLinkedOpenHashSet> buckets) {
-        while (!buckets.isEmpty()) {
-            int ring = buckets.firstIntKey();
-            LongLinkedOpenHashSet bucket = buckets.get(ring);
-            long packed = bucket.removeFirstLong();
-            if (bucket.isEmpty()) {
-                buckets.remove(ring);
-            }
-            return packed;
-        }
-        return Long.MIN_VALUE;
-    }
-
-    private void removeFromBucket(long packed, boolean urgent) {
-        Int2ObjectAVLTreeMap<LongLinkedOpenHashSet> buckets =
-                urgent ? urgentColumnsByRing : normalColumnsByRing;
-        int ring = ringFor(packed);
-        LongLinkedOpenHashSet bucket = buckets.get(ring);
-        if (bucket == null) {
-            return;
-        }
-        bucket.remove(packed);
-        if (bucket.isEmpty()) {
-            buckets.remove(ring);
-        }
+    private void refreshRings() {
+        if (!moved) return;
+        normal.clear();
+        urgent.clear();
+        for (int i = 0; i < active.size(); i++) enqueue(active.get(i));
+        moved = false;
     }
 
     private int ringFor(long packed) {
-        if (centerCx == Integer.MIN_VALUE || centerCz == Integer.MIN_VALUE) {
-            return 0;
-        }
-        return PositionUtil.chebyshevDistance(
-                PositionUtil.unpackX(packed),
-                PositionUtil.unpackZ(packed),
-                centerCx,
-                centerCz);
+        if (centerCx == Integer.MIN_VALUE || centerCz == Integer.MIN_VALUE) return 0;
+        return PositionUtil.chebyshevDistance(PositionUtil.unpackX(packed), PositionUtil.unpackZ(packed), centerCx, centerCz);
     }
 
-    private void rebuildBuckets() {
-        urgentColumnsByRing.clear();
-        normalColumnsByRing.clear();
-        queuedColumns.clear();
+    private void enqueue(Entry entry) {
+        Bucket bucket = (entry.urgent ? urgent : normal).bucket(ringFor(entry.packed));
+        entry.bucket = bucket;
+        entry.previous = bucket.tail;
+        entry.next = null;
+        if (bucket.tail == null) bucket.head = entry;
+        else bucket.tail.next = entry;
+        bucket.tail = entry;
+    }
 
-        urgentColumns.removeIf(packed -> !columns.contains(packed));
-        for (long packed : columns) {
-            enqueue(packed, urgentColumns.contains(packed));
+    private void unlink(Entry entry) {
+        if (moved) {
+            queued--;
+            return;
         }
+        Bucket bucket = entry.bucket;
+        if (bucket == null) return;
+        queued--;
+        if (entry.previous == null) bucket.head = entry.next;
+        else entry.previous.next = entry.next;
+        if (entry.next == null) bucket.tail = entry.previous;
+        else entry.next.previous = entry.previous;
+        if (bucket.head == null) (entry.urgent ? urgent : normal).remove(bucket.ring);
+        entry.bucket = null;
+        entry.next = entry.previous = null;
+    }
+
+    // Membership is already unique in columns. Link the same entries directly
+    // instead of hashing every position into two more sets on every chunk crossing.
+    private static final class Entry {
+        final long packed;
+        int slot;
+        boolean urgent;
+        Bucket bucket;
+        Entry previous, next;
+        Entry(long packed, int slot) { this.packed = packed; this.slot = slot; }
+    }
+
+    private static final class Bucket {
+        final int ring;
+        Entry head, tail;
+        Bucket(int ring) { this.ring = ring; }
+    }
+
+    private static final class Rings {
+        private final Int2ObjectOpenHashMap<Bucket> index = new Int2ObjectOpenHashMap<>();
+        private final Int2ObjectAVLTreeMap<Bucket> ordered = new Int2ObjectAVLTreeMap<>();
+
+        Bucket bucket(int ring) {
+            Bucket bucket = index.get(ring);
+            if (bucket == null) {
+                bucket = new Bucket(ring);
+                index.put(ring, bucket);
+                ordered.put(ring, bucket);
+            }
+            return bucket;
+        }
+        boolean empty() { return ordered.isEmpty(); }
+        Bucket first() { return index.get(ordered.firstIntKey()); }
+        Bucket last() { return index.get(ordered.lastIntKey()); }
+        void remove(int ring) { index.remove(ring); ordered.remove(ring); }
+        void clear() { index.clear(); ordered.clear(); }
     }
 }

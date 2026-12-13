@@ -1,11 +1,15 @@
 package dev.xantha.vss.compat;
 
 import java.util.*;
-import java.util.concurrent.ConcurrentHashMap;
+import it.unimi.dsi.fastutil.longs.Long2LongLinkedOpenHashMap;
 
 /** Native sections fit inside one aligned 512-block region at every supported LOD. */
 final class VoxyPendingSections extends AbstractSet<Long> {
-    private final Set<Long> positions = ConcurrentHashMap.newKeySet();
+    // One entry per position also records its first invalidation. Repeated edits
+    // cannot reset the wait measurement or push older work to the tail.
+    private final Long2LongLinkedOpenHashMap positions = new Long2LongLinkedOpenHashMap();
+    private final long[] waits = new long[512];
+    private long claims;
     private final Map<Long, Set<Long>> regions = new LinkedHashMap<>();
     private final Map<Long,Set<Long>> urgent = new HashMap<>();
     private final Map<Long, Set<Long>> coarse = new HashMap<>();
@@ -14,19 +18,23 @@ final class VoxyPendingSections extends AbstractSet<Long> {
     private final PriorityQueue<Long> order = new PriorityQueue<>(Comparator
             .comparingDouble((Long region) -> priority(region)).thenComparingLong(Long::longValue));
     private final PriorityQueue<Long> urgentOrder = new PriorityQueue<>(order.comparator());
-    private final PriorityQueue<Long> coverageOrder = new PriorityQueue<>(order.comparator());
-    private volatile View view = new View(0, 0, 0, 0, 4);
+    private final PriorityQueue<Long> coverageOrder = new PriorityQueue<>(Comparator
+            .comparingDouble((Long region) -> coveragePriority(region)).thenComparingLong(Long::longValue));
+    private volatile View view = new View(0, 0, 0, 0, 4, VoxyPredictionBridge.FlightLead.NONE);
     private View orderedView;
     private int turns;
-    private long coverageTurns;
-    record View(int x, int z, int lookX, int lookZ, int coverageRange) { }
+    private long coverageTurns, oldestTurns;
+    record View(int x, int z, int lookX, int lookZ, int coverageRange, VoxyPredictionBridge.FlightLead lead) { }
     /** Publication is cheap on the render thread; only the consumer rebuilds region priorities. */
     void view(double x, double z, double lookX, double lookZ) {
         view(x, z, lookX, lookZ, 4096);
     }
     void view(double x, double z, double lookX, double lookZ, int distance) {
+        view(x, z, lookX, lookZ, distance, VoxyPredictionBridge.FlightLead.NONE);
+    }
+    void view(double x, double z, double lookX, double lookZ, int distance, VoxyPredictionBridge.FlightLead lead) {
         view = new View((int)Math.floor(x / 64), (int)Math.floor(z / 64),
-                (int)Math.round(lookX * 4), (int)Math.round(lookZ * 4), Math.max(2, distance / 1024));
+                (int)Math.round(lookX * 4), (int)Math.round(lookZ * 4), Math.max(2, distance / 1024), lead);
     }
     synchronized void rootUploaded(long pos, boolean drawable) {
         if (VoxyPredictionBridge.level(pos) != 4) return;
@@ -47,10 +55,26 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         int range = orderedView.coverageRange();
         return dx * dx + dz * dz <= (long) range * range
                 && (Math.abs(dx) <= 1 && Math.abs(dz) <= 1
-                    || dx * orderedView.lookX() + dz * orderedView.lookZ() >= 0);
+                    || dx * orderedView.lookX() + dz * orderedView.lookZ() >= 0
+                    || onRoute(dx, dz, orderedView.lead()));
+    }
+    private static boolean onRoute(double x, double z, VoxyPredictionBridge.FlightLead lead) {
+        int length2 = lead.x()*lead.x() + lead.z()*lead.z();
+        double along = x*lead.x() + z*lead.z(), cross = x*lead.z() - z*lead.x();
+        return along > 0 && along <= length2 && cross*cross <= 9.0*length2;
+    }
+    private double coveragePriority(long region) {
+        View v = orderedView;
+        if (v == null || v.lead().equals(VoxyPredictionBridge.FlightLead.NONE)) return priority(region);
+        double x = (int)(region >> 32) + 0.5 - v.x()/8.0, z = (int)region + 0.5 - v.z()/8.0;
+        double distance = x*x + z*z;
+        // An empty root on the flight path should not wait behind an equally
+        // distant side region when looking sideways. Keep immediate holes first.
+        if (distance <= 2) return distance;
+        return 2 + distance * (onRoute(x, z, v.lead()) ? 0.25 : 1);
     }
     synchronized void promote(long pos) {
-        if(!positions.contains(pos))return;
+        if(!positions.containsKey(pos))return;
         long region=region(pos);
         urgent.computeIfAbsent(region,key->{urgentOrder.add(key);return new LinkedHashSet<>();}).add(pos);
     }
@@ -62,9 +86,10 @@ final class VoxyPendingSections extends AbstractSet<Long> {
                 + Math.max(0, Math.abs(dz) - 256) * Math.max(0, Math.abs(dz) - 256);
         return distance * (dx * v.lookX() + dz * v.lookZ() < 0 ? 2 : 1);
     }
-    /** Current view first, with one FIFO turn in eight so distant updates still finish. */
+    /** Preserve coverage and region rotation while giving old positions a bounded share. */
     synchronized Long poll() { return poll(pos -> { }); }
-    synchronized Long poll(java.util.function.LongConsumer claimed) {
+    synchronized Long poll(java.util.function.LongConsumer claimed) { return poll(claimed, System.nanoTime()); }
+    synchronized Long poll(java.util.function.LongConsumer claimed, long now) {
         if (positions.isEmpty()) return null;
         if (!view.equals(orderedView)) {
             orderedView = view; order.clear(); order.addAll(regions.keySet());
@@ -74,14 +99,20 @@ final class VoxyPendingSections extends AbstractSet<Long> {
                 if (!coveredRegions.containsKey(region) && coverageRegion(region)) coverageOrder.add(region);
         }
         int turn = ++turns & 7;
-        if ((turn == 2 || turn == 6) && !coverageOrder.isEmpty()) {
+        if ((turn == 4 || turn == 7) && now - positions.get(positions.firstLongKey()) >= 500_000_000L) {
+            long pos = positions.firstLongKey();
+            oldestTurns++;
+            claim(pos, claimed); return pos;
+        }
+        if ((turn == 2 || turn == 6 || turn == 3 && !orderedView.lead().equals(VoxyPredictionBridge.FlightLead.NONE))
+                && !coverageOrder.isEmpty()) {
             coverageTurns++;
             long pos = coarse.get(coverageOrder.peek()).iterator().next();
-            claimed.accept(pos); remove(pos); return pos;
+            claim(pos, claimed); return pos;
         }
         if (turn != 0 && !urgent.isEmpty()) {
             long pos = urgent.get(urgentOrder.peek()).iterator().next();
-            claimed.accept(pos); remove(pos); return pos;
+            claim(pos, claimed); return pos;
         }
         Long region = turn == 0 ? regions.keySet().iterator().next() : order.peek();
         if (region == null) return null;
@@ -89,12 +120,17 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         // keeps the rest of the horizon moving while visible updates stream in.
         Set<Long> roots = turn == 0 ? null : coarse.get(region);
         long pos = (roots == null ? regions.get(region) : roots).iterator().next();
-        claimed.accept(pos); remove(pos);
+        claim(pos, claimed);
         if (turn == 0) {
             Set<Long> remaining = regions.remove(region);
             if (remaining != null) regions.put(region, remaining);
         }
         return pos;
+    }
+    private void claim(long pos, java.util.function.LongConsumer claimed) {
+        claimed.accept(pos);
+        waits[(int) (claims++ % waits.length)] = System.nanoTime() - positions.get(pos);
+        remove(pos);
     }
     private static long key(int x, int z) { return (long)x << 32 | z & 0xffffffffL; }
     private static long region(long position) {
@@ -104,7 +140,8 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         return key(VoxyPredictionBridge.x(position) >> shift, VoxyPredictionBridge.z(position) >> shift);
     }
     @Override public synchronized boolean add(Long position) {
-        if (!positions.add(position)) return false;
+        if (positions.containsKey(position.longValue())) return false;
+        positions.put(position.longValue(), System.nanoTime());
         long region = region(position);
         Set<Long> bucket = regions.get(region);
         if (bucket == null) {
@@ -121,7 +158,8 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         return true;
     }
     @Override public synchronized boolean remove(Object value) {
-        if (!(value instanceof Long position) || !positions.remove(position)) return false;
+        if (!(value instanceof Long position) || !positions.containsKey(position.longValue())) return false;
+        positions.remove(position.longValue());
         long key = region(position); Set<Long> bucket = regions.get(key);
         Set<Long> promoted=urgent.get(key);
         if(promoted!=null && promoted.remove(position) && promoted.isEmpty()) {
@@ -148,13 +186,18 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         orderedView = null;
     }
     synchronized Map<String, Object> coverageDiagnostics() {
+        long oldest = positions.isEmpty() ? 0 : System.nanoTime() - positions.get(positions.firstLongKey());
+        long[] sorted = Arrays.copyOf(waits, (int) Math.min(claims, waits.length));
+        Arrays.sort(sorted);
+        long p95 = sorted.length == 0 ? 0 : sorted[(sorted.length * 95 - 1) / 100];
         return Map.of("priorityPublications", coverageTurns, "drawableRootRegions", coveredRegions.size(),
-                "pendingPriorityRegions", coverageOrder.size());
+                "pendingPriorityRegions", coverageOrder.size(), "oldestPendingNanos", oldest,
+                "claimed", claims, "oldestTurns", oldestTurns, "queueWaitP95Nanos", p95);
     }
-    @Override public boolean contains(Object value) { return positions.contains(value); }
-    @Override public int size() { return positions.size(); }
-    @Override public Iterator<Long> iterator() {
-        Iterator<Long> iterator = positions.iterator();
+    @Override public synchronized boolean contains(Object value) { return value instanceof Long key && positions.containsKey(key.longValue()); }
+    @Override public synchronized int size() { return positions.size(); }
+    @Override public synchronized Iterator<Long> iterator() {
+        Iterator<Long> iterator = new ArrayList<Long>(positions.keySet()).iterator();
         return new Iterator<>() {
             Long current;
             public boolean hasNext() { return iterator.hasNext(); }

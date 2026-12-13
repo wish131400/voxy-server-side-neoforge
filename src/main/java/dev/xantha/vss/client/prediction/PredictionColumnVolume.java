@@ -21,6 +21,11 @@ public final class PredictionColumnVolume {
         this.runs = runs.clone();
     }
 
+    /** Only for a fresh array whose writer relinquishes ownership. */
+    static PredictionColumnVolume takeDecoded(int[] intervals) {
+        return intervals.length == 0 ? EMPTY : new PredictionColumnVolume(intervals, true);
+    }
+
     /** Public LOD integration factory; intervals are [bottom, top, block registry ID, fluid kind]. */
     public static PredictionColumnVolume ofRuns(int[] runs) { return new PredictionColumnVolume(runs); }
 

@@ -51,14 +51,14 @@ public final class VoxyRenderAccess {
     }
 
     /** Request a native mesh by key. A child-only watcher still needs the occupancy path. */
-    static boolean remeshWatched(Object nodes, long position) throws ReflectiveOperationException {
+    static boolean remeshWatched(Object nodes, long position, boolean enqueue) throws ReflectiveOperationException {
         var binding = UPDATES.get(nodes.getClass());
         if (binding.isEmpty() || binding.get().remesh == null) return false;
         var methods = binding.get();
         Object router = methods.router.get(nodes);
         if ((((Number) methods.interests.invoke(router, position)).intValue() & 1) == 0) return false;
         methods.invalidate(nodes, position);
-        methods.remesh.invoke(router, position);
+        if (enqueue) methods.remesh.invoke(router, position);
         // A transition to child-only interest during the handoff still needs the exact mask.
         return (((Number) methods.interests.invoke(router, position)).intValue() & 1) != 0;
     }

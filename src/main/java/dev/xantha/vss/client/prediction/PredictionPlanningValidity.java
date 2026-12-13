@@ -30,11 +30,16 @@ final class PredictionPlanningValidity {
     }
 
     static boolean plan(PredictionPlanPreparation.Result result, Current current, Predicate<PredictionTileKey> uploaded) {
+        return plan(result,current,uploaded,128);
+    }
+
+    static boolean plan(PredictionPlanPreparation.Result result, Current current, Predicate<PredictionTileKey> uploaded,
+                        int nativeTolerance) {
         var input = result.input();
         if (!current.active() || !input.layout().equals(current.layout()) || input.settings() != current.settings()
                 || input.revision() != current.revision() || input.removalRevision() != current.removalRevision()
                 || !Objects.equals(input.focus(), current.focus())
-                || Math.hypot(input.x() - current.x(), input.z() - current.z()) > 128
+                || Math.hypot(input.x() - current.x(), input.z() - current.z()) > (input.nativeDemand() ? nativeTolerance : 128)
                 || Math.abs(input.y() - current.y()) > 128
                 || !input.nativeDemand() && !current.noViewCut(input.view())) return false;
         int radius = PredictionVoxyOwnership.radiusBlocks(input.voxyRadius());

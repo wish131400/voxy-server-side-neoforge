@@ -14,6 +14,11 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
         "me.jellysquid.mods.sodium.client.gui.options.OptionImpl"
 }, remap = false)
 public abstract class LegacyPredictionThreadOptionsMixin {
+    @Inject(method = "isAvailable()Z", at = @At("HEAD"), cancellable = true, require = 0, remap = false)
+    private void vss$reserveEnabled(org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable<Boolean> ci) {
+        if (!VSSPredictionThreadOptions.reserveEnabled(this)) ci.setReturnValue(false);
+    }
+
     @Inject(method = "setValue(Ljava/lang/Object;)V", at = @At("RETURN"), remap = false)
     private void vss$predictionThreadsChanged(Object value, CallbackInfo ci) {
         VSSPredictionThreadOptions.changed(this);

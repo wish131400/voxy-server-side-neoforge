@@ -28,6 +28,18 @@ final class PredictionFarProjection {
     private final PredictionSharedCache<ReductionKey, PredictionVoxyBoxes> reductions =
             new PredictionSharedCache<>(4096, CACHE_BYTES, PredictionVoxyBoxes::bytes);
     private final AtomicLong ids = new AtomicLong();
+    private final PredictionSharedCache<Phase, Stencil> stencils =
+            new PredictionSharedCache<>(2048, CACHE_BYTES, Stencil::bytes);
+    // A collision can only cause early admission or eviction. Cache lookup still compares every placement.
+    private final java.util.concurrent.atomic.AtomicIntegerArray seen = new java.util.concurrent.atomic.AtomicIntegerArray(65536);
+    private final java.util.concurrent.atomic.LongAdder bypasses = new java.util.concurrent.atomic.LongAdder();
+
+    private boolean repeated(int hash) {
+        int mixed = hash * 0x9e3779b9;
+        int slot = mixed >>> 16;
+        int tag = (mixed & 65535) + 1;
+        return seen.get(slot) == tag || seen.getAndSet(slot, tag) == tag;
+    }
 
     private record TemplateKey(PredictionFarDecoration.Template template, int rotation) {
         @Override public boolean equals(Object other) {
@@ -117,6 +129,17 @@ final class PredictionFarProjection {
             nonLeaves |= !leaf;
             int bit = (z * FINE + x) * FINE + bottom;
             long mask = ((1L << (top - bottom)) - 1) << bit;
+            merge(state, mask);
+        }
+
+        void overlay(FineCell source) {
+            nonLeaves |= source.nonLeaves;
+            merge(source.firstState, source.firstMask);
+            if (source.otherMasks != null) for (var e : source.otherMasks.int2LongEntrySet())
+                merge(e.getIntKey(), e.getLongValue());
+        }
+
+        void merge(int state, long mask) {
             mask &= ~occupied;
             if (mask == 0) return;
             if (occupied == 0) firstState = state;
@@ -165,13 +188,66 @@ final class PredictionFarProjection {
     private static final long[] MASKS_2 = subdivisionMasks(2);
     private record ReductionKey(long id, int step) { }
 
-    private Occupancy resolve(OccupancyKey key, Map<TemplateKey, Geometry> geometryByTemplate, Runnable check) {
+    private record Phase(TemplateKey template, int x, int y, int z) { }
+    private record Fragment(int x, int y, int z, FineCell cell, int spans) { }
+    private record Stencil(Fragment[] fragments, long bytes) { }
+
+    // A 4-block grid divides every chunk. The 64 possible alignments preserve the fine
+    // material masks used by all five LODs, even for overlapping trees and clipped crowns.
+    private static Stencil project(Phase phase, Geometry geometry, Runnable check) {
+        var cells = new Long2ObjectOpenHashMap<FineCell>();
+        var counts = new Long2IntOpenHashMap();
+        for (int i=0; i<geometry.spans.length; i++) {
+            if ((i & 255)==0) check.run();
+            var span = geometry.spans[i];
+            int x=phase.x+span.x(), z=phase.z+span.z();
+            int bottom=phase.y+span.bottom(), top=phase.y+span.top();
+            for (int y=bottom & -FINE; y<top; y+=FINE) {
+                long pos=BlockPos.asLong(x & -FINE,y,z & -FINE);
+                if (y<=bottom) counts.addTo(pos,1);
+                var cell=cells.get(pos);
+                if (cell==null) cells.put(pos,cell=new FineCell());
+                cell.add(geometry.stateIds[i],geometry.leaves[i],x & 3,z & 3,Math.max(y,bottom)-y,Math.min(y+FINE,top)-y);
+            }
+        }
+        var fragments=new Fragment[cells.size()];
+        int index=0;
+        long bytes=96;
+        for (var entry : cells.long2ObjectEntrySet()) {
+            long pos=entry.getLongKey();
+            fragments[index++]=new Fragment(BlockPos.getX(pos), BlockPos.getY(pos), BlockPos.getZ(pos),
+                    entry.getValue(),counts.get(pos));
+            bytes+=48+entry.getValue().bytes();
+        }
+        return new Stencil(fragments,bytes);
+    }
+
+    private Occupancy resolve(List<Placement> placements, Map<TemplateKey, Geometry> geometryByTemplate,
+                              Map<Phase, Stencil> local, Runnable check, boolean retain) {
         var cells = new Long2ObjectOpenHashMap<FineCell>();
         long spans = 0, bytes = 96;
-        for (var placement : key.placements) {
+        for (var placement : placements) {
             check.run();
-            bytes += placement.bytes();
+            if (retain) bytes += placement.bytes();
             var geometry = geometryByTemplate.get(placement.template);
+            if (placement.extensions == null && geometry.spans.length >= 8) {
+                var phase = new Phase(placement.template, placement.x & 3, placement.y & 3, placement.z & 3);
+                var stencil = local.get(phase);
+                if (stencil == null) {
+                    stencil = stencils.get(phase, () -> project(phase, geometry, check), check);
+                    local.put(phase, stencil);
+                }
+                for (var fragment : stencil.fragments) {
+                    int x=(placement.x & -FINE)+fragment.x, z=(placement.z & -FINE)+fragment.z;
+                    if (x<0 || x>=CHUNK || z<0 || z>=CHUNK) continue;
+                    long pos=BlockPos.asLong(x,(placement.y & -FINE)+fragment.y,z);
+                    var cell=cells.get(pos);
+                    if (cell==null) cells.put(pos,cell=new FineCell());
+                    cell.overlay(fragment.cell);
+                    spans+=fragment.spans;
+                }
+                continue;
+            }
             int end = geometry.start(CHUNK - placement.z);
             for (int i = geometry.start(-placement.z); i < end; i++) {
                 if ((i & 255) == 0) check.run();
@@ -197,6 +273,7 @@ final class PredictionFarProjection {
                 spans++;
             }
         }
+        if (!retain) return new Occupancy(0, cells, spans, 0);
         // Account for the retained placement identities, hash table and material masks.
         bytes += cells.size() * 32L;
         for (var cell : cells.values()) bytes += cell.bytes();
@@ -325,14 +402,24 @@ final class PredictionFarProjection {
 
         PredictionVoxyBoxes finish() {
             var output = new ArrayList<PredictionVoxySource.Box>();
+            var local = new HashMap<Phase, Stencil>();
             for (var entry : inputs.entrySet()) {
                 check.run();
                 int x = entry.getKey() % chunks * CHUNK, z = entry.getKey() / chunks * CHUNK;
-                var key = new OccupancyKey(List.copyOf(entry.getValue()));
-                var occupancy = resolved.get(key, () -> resolve(key, localGeometry, check), check);
-                emitted += occupancy.spans;
-                var boxes = reductions.get(new ReductionKey(occupancy.id, step),
-                        () -> reduce(occupancy, step, check), check);
+                var placements = entry.getValue();
+                PredictionVoxyBoxes boxes;
+                if (!repeated(placements.hashCode())) {
+                    bypasses.increment();
+                    var occupancy = resolve(placements, localGeometry, local, check, false);
+                    emitted += occupancy.spans;
+                    boxes = reduce(occupancy, step, check);
+                } else {
+                    var key = new OccupancyKey(List.copyOf(placements));
+                    var occupancy = resolved.get(key, () -> resolve(key.placements, localGeometry, local, check, true), check);
+                    emitted += occupancy.spans;
+                    boxes = reductions.get(new ReductionKey(occupancy.id, step),
+                            () -> reduce(occupancy, step, check), check);
+                }
                 for (var b : boxes) output.add(new PredictionVoxySource.Box(x + b.minX(), b.minY(),
                         z + b.minZ(), x + b.maxX(), b.maxY(), z + b.maxZ(), b.state()));
             }
@@ -345,6 +432,7 @@ final class PredictionFarProjection {
 
     Map<String, Object> statistics() {
         return Map.of("templateGeometry", templates.statistics(), "resolvedChunks", resolved.statistics(),
-                "lodReductions", reductions.statistics());
+                "lodReductions", reductions.statistics(), "templateStencils", stencils.statistics(),
+                "firstVisitBypasses", bypasses.sum());
     }
 }

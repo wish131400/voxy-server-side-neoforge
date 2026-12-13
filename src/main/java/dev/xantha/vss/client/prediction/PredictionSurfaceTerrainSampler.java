@@ -48,6 +48,10 @@ final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
     }
     @Override int initialTerrainCellAxis(int lod){return PredictionWorkOrder.initialCellAxis(lod);}
     @Override boolean stagedSurface(){return true;}
+    @Override void reuseSurfaceGrid(int baseX, int baseZ, int step, int grid, ClientColumnSample[] samples,
+                                    java.util.function.BooleanSupplier current) {
+        surfaces.reuseGrid(baseX, baseZ, step, grid, samples, current);
+    }
     @Override boolean preferChunkSurfaceGrid(int stepBlocks) {
         return stepBlocks == 1 && surfaces.hasFreeTerraForgedPlan();
     }

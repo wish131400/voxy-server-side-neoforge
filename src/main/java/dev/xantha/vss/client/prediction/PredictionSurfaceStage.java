@@ -1,16 +1,20 @@
 package dev.xantha.vss.client.prediction;
 
-import java.util.LinkedHashMap;
+import java.util.HashMap;
+
+import java.util.Map;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutionException;
 import java.util.function.BiConsumer;
+import java.util.function.IntUnaryOperator;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Holder;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.LevelHeightAccessor;
+import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.chunk.ProtoChunk;
@@ -18,39 +22,72 @@ import net.minecraft.world.level.chunk.UpgradeData;
 import net.minecraft.world.level.levelgen.*;
 import net.minecraft.world.level.levelgen.blending.Blender;
 
-/** Runs transformed surface hooks on native occupancy, retaining only immutable vertical runs. */
+/** Runs transformed surface hooks on isolated chunks and retains compact column results. */
 final class PredictionSurfaceStage implements AutoCloseable {
-    private static final int MAX_CHUNKS=512;
-    private static final long MAX_BYTES=16L*1024*1024;
+    private final PredictionBiomePages biomePages;
+    private final java.util.concurrent.atomic.LongAdder reusedGridColumns = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder sharedVolumes = new java.util.concurrent.atomic.LongAdder();
+    private static final long MAX_BYTES = 64L << 20, BIOME_BYTES = 8L << 20;
     private final ClientTerrainSampler context;
     private final FreeTerraForgedSurfaceStage freeTerraForged;
     private final BiConsumer<ChunkPos,ProtoChunk> terrain;
     private final LevelHeightAccessor heights;
-    private final LinkedHashMap<Long,Result> completed=new LinkedHashMap<>(64,.75f,true);
-    private final ConcurrentHashMap<Long,CompletableFuture<Result>> pending=new ConcurrentHashMap<>();
-    private long retainedBytes;
+    private final PredictionSurfaceCache<Result> completed = new PredictionSurfaceCache<>(MAX_BYTES - BIOME_BYTES, 4096);
+    private final HashMap<Long,CompletableFuture<Result>> pending=new HashMap<>();
+    private final long biomeSeed;
+    private final int minQuartY, maxQuartY;
+
     private volatile boolean closed;
     private final java.util.concurrent.atomic.AtomicBoolean warned=new java.util.concurrent.atomic.AtomicBoolean();
     private final java.util.concurrent.atomic.LongAdder failures=new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder builds=new java.util.concurrent.atomic.LongAdder();
-    private final java.util.concurrent.atomic.LongAdder hits=new java.util.concurrent.atomic.LongAdder(),evictions=new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder hits = new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder terrainNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder chunkNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder biomeFillNanos = new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder rulesNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder extractNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder hitNanos = new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder waitNanos = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder waits = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder chunkAllocations = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder biomeHits = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder biomeFallbacks = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder biomeSampleHits = new java.util.concurrent.atomic.LongAdder();
 
-    java.util.Map<String, Long> performanceSnapshot() {
-        return java.util.Map.of("builds", builds.sum(), "hits", hits.sum(), "evictions", evictions.sum(),
-                "terrainNanos", terrainNanos.sum(), "rulesNanos", rulesNanos.sum(), "waitNanos", waitNanos.sum());
+    Map<String, Long> performanceSnapshot() {
+        synchronized (completed) { return snapshotLocked(); }
+    }
+    private Map<String, Long> snapshotLocked() {
+        return Map.ofEntries(Map.entry("builds", builds.sum()), Map.entry("hits", hits.sum()),
+                Map.entry("recentRebuilds", completed.rebuilds()), Map.entry("sharedVolumes", sharedVolumes.sum()),
+                Map.entry("hotChunks", (long) completed.hotSize()), Map.entry("residentChunks", (long) completed.size()),
+                Map.entry("promotions", completed.promotions()), Map.entry("surfaceBytes", completed.bytes()),
+                Map.entry("biomePageBytes", biomePages.bytes()), Map.entry("biomePageRestores", biomePages.restores.sum()),
+                Map.entry("neighborBiomeHits", biomePages.neighborHits.sum()),
+                Map.entry("reusedGridColumns", reusedGridColumns.sum()),
+                Map.entry("evictions", completed.evictions()), Map.entry("terrainNanos", terrainNanos.sum()),
+                Map.entry("rulesNanos", rulesNanos.sum()), Map.entry("waitNanos", waitNanos.sum()),
+                Map.entry("chunkNanos", chunkNanos.sum()), Map.entry("biomeFillNanos", biomeFillNanos.sum()),
+                Map.entry("extractNanos", extractNanos.sum()), Map.entry("waits", waits.sum()),
+                Map.entry("hitNanos", hitNanos.sum()),
+                Map.entry("chunkAllocations", chunkAllocations.sum()), Map.entry("biomeHits", biomeHits.sum()),
+                Map.entry("biomeFallbacks", biomeFallbacks.sum()), Map.entry("biomeSampleHits", biomeSampleHits.sum()));
     }
 
     long builds(){return builds.sum();}
     boolean hasFreeTerraForgedPlan() { return freeTerraForged != null; }
-    private record Result(PredictionColumnVolume[] columns,long bytes) { }
+    private static final int UNRESOLVED_BIOME = Integer.MIN_VALUE;
+    private record Result(PredictionColumnVolume[] columns, int[] biomes, long bytes) implements PredictionSurfaceCache.Sized { }
 
     PredictionSurfaceStage(ClientTerrainSampler context,BiConsumer<ChunkPos,ProtoChunk> terrain) {
         this.context=context;this.terrain=terrain;
         this.freeTerraForged = FreeTerraForgedSurfaceStage.create(context.generatorContext());
         heights=LevelHeightAccessor.create(context.profile().minY(),context.profile().height());
+        biomeSeed = BiomeManager.obfuscateSeed(context.profile().seed());
+        minQuartY = context.profile().minY() >> 2;
+        maxQuartY = (context.profile().minY() + context.profile().height() - 1) >> 2;
+        biomePages = new PredictionBiomePages(minQuartY, maxQuartY, BIOME_BYTES);
     }
     private void active() {
         if(closed || Thread.currentThread().isInterrupted())throw new CancellationException("Surface context closed");
@@ -58,97 +95,188 @@ final class PredictionSurfaceStage implements AutoCloseable {
     PredictionColumnVolume column(int x,int z) {
         return chunk(x,z).columns[(z&15)*16+(x&15)];
     }
-    private Result chunk(int x,int z) {
+    private Result chunk(int x,int z) { return chunk(x,z,false); }
+    private Result chunk(int x,int z,boolean grid) {
         active();long key=(long)(x>>4)<<32 | (z>>4)&0xffffffffL;
-        Result result;
-        synchronized(completed){result=completed.get(key);}
-        if(result!=null)hits.increment();
-        if(result==null) {
-            var future=new CompletableFuture<Result>();
-            var previous=pending.putIfAbsent(key,future);
-            if(previous!=null) {
-                long started = System.nanoTime();
-                try { result=previous.join(); }
-                catch(CompletionException failure) {
-                    if(failure.getCause() instanceof RuntimeException runtime)throw runtime;
-                    throw failure;
-                } finally { waitNanos.add(System.nanoTime() - started); }
-            } else try {
-                // A producer may have completed between the first lookup and admission.
-                synchronized(completed){result=completed.get(key);}
-                if(result==null)result=generate(new ChunkPos(x>>4,z>>4));
-                active();
-                synchronized(completed) {
-                    active();
-                    Result old=completed.put(key,result);
-                    retainedBytes+=result.bytes-(old==null?0:old.bytes);
-                    while(completed.size()>MAX_CHUNKS || retainedBytes>MAX_BYTES) {
-                        retainedBytes-=completed.remove(completed.keySet().iterator().next()).bytes;
-                        evictions.increment();
-                    }
-                }
-                future.complete(result);
-            } catch(Throwable failure) { future.completeExceptionally(failure);throw failure; }
-            finally { pending.remove(key,future); }
+        long started = System.nanoTime();
+        CompletableFuture<Result> future;
+        boolean owner;
+        synchronized (completed) {
+            active();
+            Result existing = completed.get(key, grid);
+            if (existing != null) {
+                hits.increment();
+                hitNanos.add(System.nanoTime() - started);
+                return existing;
+            }
+            future = pending.get(key);
+            owner = future == null;
+            if (owner) {
+                future = new CompletableFuture<>();
+                pending.put(key, future);
+            }
         }
-        active();return result;
+        if (!owner) return await(future);
+        try {
+            var result = generate(new ChunkPos(x >> 4, z >> 4));
+            synchronized (completed) {
+                active();
+                completed.put(key, result);
+                future.complete(result);
+                pending.remove(key);
+            }
+            return result;
+        } catch (Throwable failure) {
+            synchronized (completed) {
+                future.completeExceptionally(failure);
+                pending.remove(key, future);
+            }
+            throw failure;
+        }
+    }
+    private Result await(CompletableFuture<Result> future) {
+        long started = System.nanoTime();
+        waits.increment();
+        try {
+            Result result = future.get();
+            active();
+            return result;
+        } catch (InterruptedException interrupted) {
+            Thread.currentThread().interrupt();
+            throw new CancellationException("Surface wait interrupted");
+        } catch (ExecutionException failure) {
+            if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
+            if (failure.getCause() instanceof Error error) throw error;
+            throw new IllegalStateException(failure.getCause());
+        } finally {
+            waitNanos.add(System.nanoTime() - started);
+        }
+    }
+    /** Reuse only published chunks. A preview must never wait for a surface hook or start one. */
+    void reuseGrid(int baseX, int baseZ, int step, int grid, ClientColumnSample[] samples,
+                   java.util.function.BooleanSupplier current) {
+        int reused = 0;
+        for (int z = 0; z < grid;) {
+            int endZ = PredictionSurfaceRefinement.end(baseZ, z, step, grid);
+            int firstZ = baseZ + (z - VssLodLayout.SAMPLE_MARGIN) * step;
+            for (int x = 0; x < grid;) {
+                int endX = PredictionSurfaceRefinement.end(baseX, x, step, grid);
+                int firstX = baseX + (x - VssLodLayout.SAMPLE_MARGIN) * step;
+                Result result = null;
+                columns: for (int zz = z; zz < endZ; zz++) for (int xx = x; xx < endX; xx++) {
+                    int i = zz * grid + xx;
+                    var prior = samples[i];
+                    if (prior != null && (step > 4 || !prior.surfacePending() || prior.cityGround()
+                            || (prior.flags() & ClientColumnSample.FLAG_CAPTURE_MIP) != 0)) continue;
+                    if (result == null) {
+                        active();
+                        if (!current.getAsBoolean()) throw new CancellationException();
+                        long key = (long) (firstX >> 4) << 32 | (firstZ >> 4) & 0xffffffffL;
+                        synchronized (completed) { result = completed.get(key, step <= 8); }
+                        if (result == null || result.biomes == null) break columns;
+                    }
+                    int bx = firstX + (xx - x) * step, bz = firstZ + (zz - z) * step;
+                    if (result.biomes[(bz & 15) * 16 + (bx & 15)] == UNRESOLVED_BIOME) continue;
+                    samples[i] = sample(result, bx, bz);
+                    reused++;
+                }
+                x = endX;
+            }
+            z = endZ;
+        }
+        if (reused != 0) reusedGridColumns.add(reused);
     }
     ClientColumnSample sample(int x,int z) {
-        return sample(column(x,z),x,z);
+        return sample(chunk(x,z),x,z);
     }
-    private ClientColumnSample sample(PredictionColumnVolume volume,int x,int z) {
+    private ClientColumnSample sample(Result result,int x,int z) {
+        int slot = (z & 15) * 16 + (x & 15);
+        var volume = result.columns[slot];
         var sample=volume.asSample();
         int floor=sample.hasSurface()?sample.surfaceY():context.profile().minY();
         int water=floor,fluid=0;
         for(int i=volume.size()-1;i>=0;i--)if(volume.fluid(i)!=0 && volume.top(i)>water) {
             water=volume.top(i);fluid=volume.fluid(i);break;
         }
-        int index=context.captureBiomeIndex(context.noiseBiome(x>>2,(Math.max(floor,water)-1)>>2,z>>2),-1);
+        int index = result.biomes == null ? UNRESOLVED_BIOME : result.biomes[slot];
+        if (index == UNRESOLVED_BIOME) {
+            biomeFallbacks.increment();
+            index = context.captureBiomeIndex(context.noiseBiome(x>>2,(Math.max(floor,water)-1)>>2,z>>2),-1);
+        } else {
+            biomeSampleHits.increment();
+        }
         return new ClientColumnSample(floor,water,index,sample.topBlockIndex(),0,0,0,0,fluid,sample.flags(),0,
                 volume.blockAt(floor-2),volume.blockAt(floor-7),sample.surfaceBottom(),sample.lowerTop(),
                 sample.lowerBottom(),sample.spanFloor(),volume);
     }
-    /** Hold one immutable result throughout the rectangle, even if another worker evicts its LRU entry. */
+    /** Hold the current chunk's result across columns, even if another worker evicts its entry. */
     void refineChunk(int baseX,int baseZ,int step,int grid,ClientColumnSample[] samples,
             int fromX,int toX,int fromZ,int toZ,java.util.function.BooleanSupplier current) {
         Result result=null;
+        int chunkX = 0, chunkZ = 0;
         for(int z=fromZ;z<toZ;z++)for(int x=fromX;x<toX;x++) {
             int i=z*grid+x;
             if(!PredictionSurfaceRefinement.required(samples[i]))continue;
             active();if(!current.getAsBoolean())throw new CancellationException();
             int bx=baseX+(x-VssLodLayout.SAMPLE_MARGIN)*step,bz=baseZ+(z-VssLodLayout.SAMPLE_MARGIN)*step;
-            if(result==null)result=chunk(bx,bz);
-            samples[i]=sample(result.columns[(bz&15)*16+(bx&15)],bx,bz);
+            if (result == null || (bx >> 4) != chunkX || (bz >> 4) != chunkZ) {
+                result = chunk(bx,bz,true);
+                chunkX = bx >> 4;
+                chunkZ = bz >> 4;
+            }
+            samples[i]=sample(result,bx,bz);
         }
     }
     String diagnostics() {
-        synchronized(completed){return "builds="+builds.sum()+",hits="+hits.sum()+",evictions="+evictions.sum()
-                +",entries="+completed.size()+",bytes="+retainedBytes+",failures="+failures.sum();}
+        synchronized(completed){return "builds="+builds.sum()+",hits="+hits.sum()+",evictions="+completed.evictions()
+                +",entries="+completed.size()+",bytes="+completed.bytes()+",failures="+failures.sum();}
     }
     private Result generate(ChunkPos pos) {
         active();builds.increment();
-        var chunk=new ProtoChunk(pos,UpgradeData.EMPTY,heights,
-                context.decorationAccess().registryOrThrow(Registries.BIOME),null);
+        var chunk = newChunk(pos);
         fillTerrain(pos, chunk);
-        chunk.fillBiomesFromNoise((x,y,z,sampler)->context.noiseBiome(x,y,z),context.randomStateContext().sampler());
+        fillBiomes(chunk);
         try { applyTimed(chunk); }
-        catch(CancellationException cancelled){throw cancelled;}
+        catch(PredictionWorkDeferred | PredictionBiomeCache.LookupFailure | CancellationException cancelled){throw cancelled;}
         catch(RuntimeException failure) {
             failures.increment();
             if(warned.compareAndSet(false,true))dev.xantha.vss.common.VSSLogger.warn(
                     "VSS isolated surface hook requires additional world state; retaining native terrain and Java rules for affected chunks",failure);
             // Discard partially changed geometry before applying the rule-only fallback.
-            chunk=new ProtoChunk(pos,UpgradeData.EMPTY,heights,
-                    context.decorationAccess().registryOrThrow(Registries.BIOME),null);
+            chunk = newChunk(pos);
             fillTerrain(pos, chunk);
             return extract(chunk,true);
         }
         active();return extract(chunk,false);
     }
 
+    private ProtoChunk newChunk(ChunkPos pos) {
+        long started = System.nanoTime();
+        try {
+            chunkAllocations.increment();
+            return new ProtoChunk(pos, UpgradeData.EMPTY, heights,
+                    context.decorationAccess().registryOrThrow(Registries.BIOME), null);
+        } finally {
+            chunkNanos.add(System.nanoTime() - started);
+        }
+    }
+    private void fillBiomes(ProtoChunk chunk) {
+        long started = System.nanoTime();
+        try {
+            var page = biomePages.begin(chunk.getPos().getMinBlockX() >> 4, chunk.getPos().getMinBlockZ() >> 4);
+            chunk.fillBiomesFromNoise((x,y,z,sampler) -> page.resolve(context,x,y,z), context.randomStateContext().sampler());
+            biomePages.publish(page);
+            // Publish the completed palette to transformed surface hooks, including hooks
+            // that consult the chunk directly instead of the supplied BiomeManager.
+            chunk.setPersistedStatus(net.minecraft.world.level.chunk.status.ChunkStatus.BIOMES);
+        } finally {
+            biomeFillNanos.add(System.nanoTime() - started);
+        }
+    }
+
     private void applyTimed(ProtoChunk chunk) {
         long started = System.nanoTime();
-        try { apply(chunk); }
+        try { apply(chunk, biomeManager(chunk)); }
         finally { rulesNanos.add(System.nanoTime() - started); }
     }
 
@@ -158,28 +286,74 @@ final class PredictionSurfaceStage implements AutoCloseable {
         finally { terrainNanos.add(System.nanoTime() - started); }
     }
     private Result extract(ProtoChunk chunk,boolean fallback) {
+        long started = System.nanoTime();
+        try { return extractColumns(chunk, fallback); }
+        finally { extractNanos.add(System.nanoTime() - started); }
+    }
+    private Result extractColumns(ProtoChunk chunk,boolean fallback) {
         var result=new PredictionColumnVolume[256];long bytes=48+256*8;
-        var cursor=new BlockPos.MutableBlockPos();var registry=BuiltInRegistries.BLOCK;
+        var unique = new HashMap<PredictionColumnVolume,PredictionColumnVolume>();
+        int[] biomes = fallback ? null : new int[256];
+        if (biomes != null) bytes += 16 + 256 * 4;
+        int minY = heights.getMinBuildHeight();
+        int baseX = chunk.getPos().getMinBlockX(), baseZ = chunk.getPos().getMinBlockZ();
+        var cursor = new BlockPos.MutableBlockPos();
+        var registry = BuiltInRegistries.BLOCK;
+        IntUnaryOperator blockAt = y -> {
+            var state = chunk.getBlockState(cursor.setY(y));
+            return state.isAir() ? -1 : registry.getId(state.getBlock());
+        };
+        IntUnaryOperator fluidOf = id -> {
+            var state = registry.byId(id).defaultBlockState();
+            return state.getFluidState().isEmpty() ? 0 : state.is(Blocks.LAVA) ? 2 : 1;
+        };
+        ClientTerrainSampler.TerrainFunction floor = fallback
+                ? (x,z) -> chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG,x&15,z&15)+1 : null;
         for(int z=0;z<16;z++)for(int x=0;x<16;x++) {
-            active();int bx=chunk.getPos().getMinBlockX()+x,bz=chunk.getPos().getMinBlockZ()+z;
-            var column=PredictionColumnVolume.sample(heights.getMinBuildHeight(),heights.getHeight(),y->{
-                var state=chunk.getBlockState(cursor.set(bx,y,bz));return state.isAir()?-1:registry.getId(state.getBlock());
-            },id->{var state=registry.byId(id).defaultBlockState();return state.getFluidState().isEmpty()?0:state.is(Blocks.LAVA)?2:1;});
-            if(fallback && column.size()!=0) column=context.resolveInterior(column.asSample(),bx,bz,
-                    (xx,zz)->chunk.getHeight(Heightmap.Types.OCEAN_FLOOR_WG,xx&15,zz&15)+1).volume();
-            result[z*16+x]=column;bytes+=column.bytes();
+            active();
+            int bx = baseX + x, bz = baseZ + z;
+            cursor.set(bx,minY,bz);
+            var column = PredictionColumnVolume.sample(minY, heights.getHeight(), blockAt, fluidOf);
+            if (fallback && column.size() != 0) column = context.resolveInterior(column.asSample(),bx,bz,floor).volume();
+            int slot = z*16+x;
+            var shared = unique.putIfAbsent(column, column);
+            result[slot] = shared == null ? column : shared;
+            if (shared == null) bytes += column.bytes();
+            if (biomes != null) {
+                int y = ((column.size() == 0 ? minY : column.top(column.size()-1)) - 1) >> 2;
+                biomes[slot] = y >= minQuartY && y <= maxQuartY
+                        ? context.captureBiomeIndex(chunk.getNoiseBiome(bx >> 2, y, bz >> 2), -1)
+                        : UNRESOLVED_BIOME;
+            }
         }
-        return new Result(result,bytes);
+        sharedVolumes.add(result.length - unique.size());
+        return new Result(result,biomes,bytes);
+    }
+    BiomeManager biomeManager(ProtoChunk chunk) {
+        int cx = chunk.getPos().getMinBlockX() >> 4, cz = chunk.getPos().getMinBlockZ() >> 4;
+        var neighbors = biomePages.neighbors(cx, cz);
+        return new BiomeManager((x,y,z) -> surfaceBiome(chunk, neighbors, cx, cz, x,y,z), biomeSeed);
+    }
+    private Holder<Biome> surfaceBiome(ProtoChunk chunk, PredictionBiomePages.Page[] neighbors,
+                                       int cx, int cz, int x, int y, int z) {
+        int dx = (x >> 2) - cx, dz = (z >> 2) - cz;
+        if (dx == 0 && dz == 0 && y >= minQuartY && y <= maxQuartY) {
+            biomeHits.increment();
+            return chunk.getNoiseBiome(x,y,z);
+        }
+        var adjacent = biomePages.neighbor(neighbors, dx, dz, x, y, z);
+        if (adjacent != null) return adjacent;
+        biomeFallbacks.increment();
+        return context.noiseBiome(x,y,z);
     }
     private static final DensityFunctions.BeardifierOrMarker NO_STRUCTURES=new DensityFunctions.BeardifierOrMarker() {
         @Override public double compute(DensityFunction.FunctionContext position){return 0;}
         @Override public double minValue(){return 0;}
         @Override public double maxValue(){return 0;}
     };
-    private void apply(ProtoChunk chunk) {
+    private void apply(ProtoChunk chunk, BiomeManager biomeManager) {
         var generator=context.generatorContext();var random=context.randomStateContext();
         var settings = freeTerraForged == null ? generator.generatorSettings().value() : freeTerraForged.settings();
-        var biomeManager = new BiomeManager(context::noiseBiome, BiomeManager.obfuscateSeed(context.profile().seed()));
         var fluid = new Aquifer.FluidStatus(settings.seaLevel(), settings.defaultFluid());
         var noise = FreeTerraForgedCompat.withSurfaceChunk(random, chunk,
                 () -> NoiseChunk.forChunk(chunk, random, NO_STRUCTURES, settings, (x, y, z) -> fluid, Blender.empty()));
@@ -191,8 +365,12 @@ final class PredictionSurfaceStage implements AutoCloseable {
     }
     long failures(){return failures.sum();}
     @Override public void close() {
-        closed=true;
-        synchronized(completed){completed.clear();retainedBytes=0;}
-        pending.values().forEach(future->future.completeExceptionally(new CancellationException("Surface context closed")));
+        synchronized (completed) {
+            closed = true;
+            completed.clear();
+            biomePages.close();
+            pending.values().forEach(future -> future.completeExceptionally(new CancellationException("Surface context closed")));
+            pending.clear();
+        }
     }
 }

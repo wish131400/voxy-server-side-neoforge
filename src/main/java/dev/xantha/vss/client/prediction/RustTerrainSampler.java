@@ -240,7 +240,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             }
         }
         if(pending==0)return rows;
-        if(RustWorldgenBackend.surfacePoints(handle(),input,output,pending)!=pending)
+        if(timers.surfacePoints(handle(),input,output,pending)!=pending)
             throw new IllegalStateException("Incomplete exact decoration page");
         for(int n=0;n<pending;n++) {
             int i=missing[n];int[] row=rows[i]=new int[10];
@@ -256,7 +256,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         long id = handle();
         ByteBuffer input = positions.get(), output = scratch.get(); input.clear();
         for (int i=0;i<16;i++) input.putInt(x+i/4).putInt(z+i%4);
-        if (RustWorldgenBackend.decorationPoints(id,input,output,16)!=16)
+        if (timers.decorationPoints(id,input,output,16)!=16)
             throw new IllegalStateException("Incomplete display decoration page");
         int[][] rows = new int[16][10];
         for (int i=0;i<16;i++) {
@@ -321,13 +321,13 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         }
         ByteBuffer input = terrainHeightInput.get(), output = terrainHeightOutput.get();
         input.putInt(0,x).putInt(4,z);
-        if (RustWorldgenBackend.surfacePoints(handle(),input,output,1)!=1) throw new IllegalStateException("Incomplete terrain height");
+        if (timers.surfacePoints(handle(),input,output,1)!=1) throw new IllegalStateException("Incomplete terrain height");
         return output.getInt(0);
     }
     private int previewTerrainHeight(int x, int z) {
         ByteBuffer input = terrainHeightInput.get(), output = terrainHeightOutput.get();
         input.putInt(0, x).putInt(4, z);
-        if (RustWorldgenBackend.previewPoints(handle(), input, output, 1) != 1)
+        if (timers.previewPoints(handle(), input, output, 1) != 1)
             throw new IllegalStateException("Incomplete preview terrain height");
         return output.getInt(0);
     }
@@ -370,7 +370,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         if (cached != null) return cached;
         ByteBuffer out = scratch.get();
         tintNativeCalls.increment();
-        if(RustWorldgenBackend.tints(handle(),x,y,z,out)!=3) throw new IllegalStateException("Incomplete native tint");
+        if(timers.tints(handle(),x,y,z,out)!=3) throw new IllegalStateException("Incomplete native tint");
         int[] value={out.getInt(0),out.getInt(4),out.getInt(8)};
         tints.put(key, value, generation);
         return value;
@@ -392,17 +392,41 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         queries[at*3+1]=((fluid!=0?water:floor)-1)>>2;
         queries[at*3+2]=z>>2;
     }
-    private void surfaceBiomeIndices(int[] queries,int count,int[] indices) {
-        if (javaBiomes) { context.sampleBiomeIndices(queries,count,indices);
-        } else if (nativeBiomeMapping==null || legacyBiomeIndices) {
-            Arrays.fill(indices,0,count,-1); // Preserve deferred Java resolution for older libraries.
-        } else sampleBiomeIndices(queries,count,indices);
+    private final PredictionSamplingTimers timers = new PredictionSamplingTimers();
+    private final ThreadLocal<PredictionBiomeBatch> biomeBatch = ThreadLocal.withInitial(PredictionBiomeBatch::new);
+
+    @Override java.util.Map<String, ?> samplingPerformance() {
+        var stats = timers.snapshot();
+        stats.put("javaSurfaceNanos", javaSurfaceNanos.sum());
+        if (surfaceStage != null) stats.put("surfaceChunks", surfaceStage.performanceSnapshot());
+        return stats;
+    }
+
+    private void javaBiomeIndices(int[] xyz, int count, int[] indices) {
+        long start = System.nanoTime();
+        try { context.sampleBiomeIndices(xyz, count, indices); }
+        finally { timers.javaBiome.add(System.nanoTime() - start); }
+    }
+
+    private void surfaceBiomeIndices(int[] queries, int count, int[] indices, boolean dense) {
+        if (!javaBiomes && (nativeBiomeMapping == null || legacyBiomeIndices)) {
+            Arrays.fill(indices, 0, count, -1); // Preserve deferred Java resolution for older libraries.
+            return;
+        }
+        PredictionBiomeBatch batch = dense && count > 1 ? biomeBatch.get() : null;
+        int unique = batch == null ? count : batch.compact(queries, count);
+        if (javaBiomes) javaBiomeIndices(queries, unique, indices);
+        else sampleBiomeIndices(queries, unique, indices);
+        if (unique < count) {
+            batch.expand(indices, count);
+            timers.biomeReused.add(count - unique);
+        }
     }
     @Override void sampleBiomeIndices(int[] quartPositions, int count, int[] indices) {
         handle();
         if (javaBiomes || nativeBiomeMapping == null || legacyBiomeIndices) {
             biomeJavaFallbacks.add(count);
-            context.sampleBiomeIndices(quartPositions, count, indices);
+            javaBiomeIndices(quartPositions, count, indices);
             return;
         }
         ByteBuffer input=biomePositions.get(), output=biomeResults.get();
@@ -411,12 +435,12 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             input.clear();
             for (int i=0;i<batch*3;i++) input.putInt(quartPositions[start*3+i]);
             try {
-                if (RustWorldgenBackend.biomeIndices(handle(),input,output,batch)!=batch)
+                if (timers.biomeIndices(handle(),input,output,batch)!=batch)
                     throw new IllegalStateException("Incomplete native biome batch");
             } catch (UnsatisfiedLinkError olderLibrary) {
                 legacyBiomeIndices=true;
                 biomeJavaFallbacks.add(count);
-                context.sampleBiomeIndices(quartPositions,count,indices);
+                javaBiomeIndices(quartPositions,count,indices);
                 return;
             }
             biomeNativeBatches.increment(); biomeNativePoints.add(batch);
@@ -433,7 +457,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             int[] point={quartPositions[i*3],quartPositions[i*3+1],quartPositions[i*3+2]};
             int[] fallback=new int[1];
             biomeJavaFallbacks.increment();
-            context.sampleBiomeIndices(point,1,fallback); indices[i]=fallback[0];
+            javaBiomeIndices(point,1,fallback); indices[i]=fallback[0];
         }
     }
     @Override long colorCacheFingerprint() { return colorFingerprint; }
@@ -453,7 +477,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             possibleBiomeResults.set(output);
         }
         int count;
-        try { count = RustWorldgenBackend.possibleBiomes(id,minX,minZ,maxX,maxZ,output); }
+        try { count = timers.possibleBiomes(id,minX,minZ,maxX,maxZ,output); }
         catch (UnsatisfiedLinkError olderLibrary) { legacyPossibleBiomes = true; return null; }
         if (count < 0) return null;
         if (count > nativeBiomeMapping.length) throw new IllegalStateException("Invalid biome certificate count");
@@ -520,7 +544,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         int[] data=Arrays.copyOf(raw,11);
         int[] queries=surfaceBiomePositions.get(),indices=surfaceBiomes.get();
         surfaceBiomePosition(queries,0,x,z,data[0],data[1],data[2]);
-        surfaceBiomeIndices(queries,1,indices);data[10]=indices[0];
+        surfaceBiomeIndices(queries,1,indices,false);data[10]=indices[0];
         rememberColors(x,z,data,generation);
         rememberPoint((long)x<<32|z&0xffffffffL,data);
         return data;
@@ -582,7 +606,8 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             long key=(long)xx<<32|zz&0xffffffffL;
             int[] cached;
             // Display observations never depend on which exact columns decoration prefetched.
-            synchronized(points) { cached=display ? null : points.getAndMoveToLast(key); }
+            if (display) cached = null;
+            else synchronized (points) { cached = points.getAndMoveToLast(key); }
             if (cached != null && (!preview || cached.length != 10)) {
                 result[target] = sampleRecord(cached.length == 10 ? point(xx, zz) : cached, 0);
                 continue;
@@ -607,16 +632,16 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             long mask = 0;
             for (int n = 0; n < count; n++) mask |= 1L << missing[n];
             try {
-                written = RustWorldgenBackend.displayGrid(handle(), x, z, spacing, mask, output);
+                written = timers.displayGrid(handle(), x, z, spacing, mask, output);
                 if (written != 64) throw new IllegalStateException("Incomplete native display grid");
                 gridResult = true;
             } catch (UnsatisfiedLinkError olderLibrary) {
                 legacyDisplayGrid = true;
             }
         }
-        written=gridResult ? count : display ? RustWorldgenBackend.displayPoints(handle(),input,output,count)
-                : preview ? RustWorldgenBackend.previewPoints(handle(),input,output,count)
-                : RustWorldgenBackend.surfacePoints(handle(),input,output,count);
+        written=gridResult ? count : display ? timers.displayPoints(handle(),input,output,count)
+                : preview ? timers.previewPoints(handle(),input,output,count)
+                : timers.surfacePoints(handle(),input,output,count);
         if(written!=count) throw new IllegalStateException("Incomplete native grid");
         int[] queries=surfaceBiomePositions.get(), indices=surfaceBiomes.get();
         for (int n=0;n<count;n++) {
@@ -624,7 +649,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             surfaceBiomePosition(queries,n,x+i%width*spacing,z+i/width*spacing,
                     output.getInt(record),output.getInt(record+4),output.getInt(record+8));
         }
-        surfaceBiomeIndices(queries,count,indices);
+        surfaceBiomeIndices(queries,count,indices,spacing < 4);
         int[] decoded=decodedScratch.get();
         gridComputedPoints.add(count);
         for(int n=0;n<count;n++) {
@@ -648,12 +673,12 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         ByteBuffer input=positions.get(),output=scratch.get();input.clear();
         for(int i=0;i<count*2;i++)input.putInt(xz[i]);
         long tintGeneration=tints.generation();
-        if(RustWorldgenBackend.displayPoints(handle(),input,output,count)!=count)
+        if(timers.displayPoints(handle(),input,output,count)!=count)
             throw new IllegalStateException("Incomplete native display points");
         int[] queries=surfaceBiomePositions.get(),indices=surfaceBiomes.get();
         for(int i=0;i<count;i++)surfaceBiomePosition(queries,i,xz[i*2],xz[i*2+1],
                 output.getInt(i*40),output.getInt(i*40+4),output.getInt(i*40+8));
-        surfaceBiomeIndices(queries,count,indices);
+        surfaceBiomeIndices(queries,count,indices,true);
         int[] decoded=decodedScratch.get();
         gridComputedPoints.add(count);
         for(int i=0;i<count;i++) {
@@ -683,7 +708,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         // Occupancy needs no biome/surface-rule pass or four neighboring surface queries.
         ByteBuffer input = positions.get(), output = wallColumn.get();
         input.putInt(0, x).putInt(4, z);
-        if (RustWorldgenBackend.columns(handle(), input, output, 1) != 1)
+        if (timers.columns(handle(), input, output, 1) != 1)
             throw new IllegalStateException("Incomplete native exterior column");
         int min = nativeMinY, height = output.getInt(12);
         if (height != nativeHeight) throw new IllegalStateException("Exterior column height mismatch");
@@ -708,7 +733,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
                     .putInt(offset + 12, bottom[index]).putInt(offset + 16, top[index]);
         }
         final int result;
-        try { result = RustWorldgenBackend.exteriorFootprints(handle(), input, output, count); }
+        try { result = timers.exteriorFootprints(handle(), input, output, count); }
         catch (UnsatisfiedLinkError olderLibrary) {
             legacyExteriorBatch = true;
             return super.exteriorFootprints(x, z, step, bottom, top, count, valid);
@@ -735,7 +760,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         if (surfaceStage!=null || legacyExteriorBackend) return super.exteriorFootprint(x, z, step, bottom, top, valid);
         ByteBuffer output = wallColumn.get();
         final int count;
-        try { count = RustWorldgenBackend.exteriorFootprint(handle(), x, z, step, bottom, top, output); }
+        try { count = timers.exteriorFootprint(handle(), x, z, step, bottom, top, output); }
         catch (UnsatisfiedLinkError oldLibrary) {
             legacyExteriorBackend = true;
             return super.exteriorFootprint(x, z, step, bottom, top, valid);
@@ -761,7 +786,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         if(surfaceStage!=null)return surfaceStage.sample(x,z);
         ByteBuffer input = positions.get(), output = wallColumn.get();
         input.putInt(0, x).putInt(4, z);
-        if (RustWorldgenBackend.interiorColumns(handle(), input, output, 1) != 1)
+        if (timers.interiorColumns(handle(), input, output, 1) != 1)
             throw new IllegalStateException("Incomplete native interior column");
         int min = nativeMinY, height = output.getInt(12);
         if (height != nativeHeight) throw new IllegalStateException("Interior column height mismatch");
@@ -779,7 +804,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         ByteBuffer input = positions.get();
         ByteBuffer output = wallColumn.get();
         input.putInt(0, x).putInt(4, z);
-        if (RustWorldgenBackend.columns(world, input, output, 1) != 1) return sample;
+        if (timers.columns(world, input, output, 1) != 1) return sample;
         return PredictionWallEvidence.inspect(sample, nativeMinY, y -> {
             if (y < nativeMinY || y >= nativeMinY + nativeHeight) return false;
             var state = states[output.getInt(16 + (y - nativeMinY) * 4)];
@@ -801,12 +826,17 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     @Override public int foliageColor(int x, int y, int z) { return 0xff000000 | colors(x,y,z)[1]; }
     @Override public int waterTint(int x, int y, int z) { return 0xb2000000 | colors(x,y,z)[2]; }
     @Override public boolean exactWorldgen() { return true; }
-    @Override boolean stagedSurface() { return surfaceStage!=null; }
+    @Override boolean stagedSurface() { return surfaceStage != null; }
+
+    @Override boolean preferChunkSurfaceGrid(int stepBlocks) {
+        // Dense requests need the entire chunk. Skip the approximate grid and run the surface hooks once.
+        return surfaceStage != null && stepBlocks == 1;
+    }
     @Override boolean basicInteriorTerrain() { return context.interiorTerrain(); }
     @Override ClientColumnSample sampleBasicInterior(int x,int z) {
         // Full occupancy is still required for ceiling worlds and floating islands.
         ByteBuffer input=positions.get(),output=wallColumn.get();input.putInt(0,x).putInt(4,z);
-        if(RustWorldgenBackend.columns(handle(),input,output,1)!=1)throw new IllegalStateException("Incomplete basic column");
+        if(timers.columns(handle(),input,output,1)!=1)throw new IllegalStateException("Incomplete basic column");
         if(output.getInt(12)!=nativeHeight)throw new IllegalStateException("Basic column height mismatch");
         var sample=PredictionColumnVolume.sample(nativeMinY,nativeHeight,y->{
             int state=output.getInt(16+(y-nativeMinY)*4);return states[state].isAir()?-1:blocks[state];
@@ -817,6 +847,10 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     @Override boolean interiorTerrain() { return surfaceStage!=null || context.interiorTerrain(); }
     long runtimeSurfaceChunks() { return surfaceStage==null?0:surfaceStage.builds(); }
     private final ThreadLocal<ByteBuffer[]> surfaceChunkBuffers=new ThreadLocal<>();
+    @Override void reuseSurfaceGrid(int baseX, int baseZ, int step, int grid, ClientColumnSample[] samples,
+                          java.util.function.BooleanSupplier current) {
+        if (surfaceStage != null) surfaceStage.reuseGrid(baseX, baseZ, step, grid, samples, current);
+    }
     private volatile boolean legacyRawChunk;
     private final ThreadLocal<ByteBuffer> rawChunkBuffer=new ThreadLocal<>();
     private void fillNativeChunk(net.minecraft.world.level.ChunkPos pos,net.minecraft.world.level.chunk.ProtoChunk chunk) {
@@ -824,7 +858,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             ByteBuffer raw=rawChunkBuffer.get();
             if(raw==null){raw=ByteBuffer.allocateDirect(256*nativeHeight*4).order(ByteOrder.LITTLE_ENDIAN);rawChunkBuffer.set(raw);}
             try {
-                if(RustWorldgenBackend.rawChunk(handle(),pos.getMinBlockX()>>4,pos.getMinBlockZ()>>4,raw)!=256)
+                if(timers.rawChunk(handle(),pos.getMinBlockX()>>4,pos.getMinBlockZ()>>4,raw)!=256)
                     throw new IllegalStateException("Incomplete native raw chunk");
                 var position=new BlockPos.MutableBlockPos();
                 for(int x=0;x<16;x++)for(int z=0;z<16;z++)for(int y=0;y<nativeHeight;y++) {
@@ -846,7 +880,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         for(int first=0;first<256;first+=64) {
             handle();input.clear();
             for(int i=first;i<first+64;i++)input.putInt(pos.getMinBlockX()+(i&15)).putInt(pos.getMinBlockZ()+(i>>4));
-            if(RustWorldgenBackend.columns(handle(),input,output,64)!=64)throw new IllegalStateException("Incomplete native surface chunk");
+            if(timers.columns(handle(),input,output,64)!=64)throw new IllegalStateException("Incomplete native surface chunk");
             for(int i=0;i<64;i++) {
                 int at=(first+i),x=pos.getMinBlockX()+(at&15),z=pos.getMinBlockZ()+(at>>4);
                 if(output.getInt(i*stride+12)!=nativeHeight)throw new IllegalStateException("Native surface height mismatch");

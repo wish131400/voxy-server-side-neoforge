@@ -95,8 +95,8 @@ public class VSSClientConfig extends JsonConfig {
                 + "。为兼容旧配置，此字段保存值为区块数乘以 16；它独立于 VSS 的 lodDistanceChunks。");
         help.put("predictionDecorations", "预测植被与装饰结构总开关；默认 true。关闭后停止对应放置、模板采样和装饰缓存读取，并隐藏已有预测装饰；地形与真实区块不受影响。重新开启可复用已有缓存。");
         help.put("predictionDecorationDistanceChunks", "预测植被与装饰结构的水平加载半径，单位区块；0 跟随预测远景距离，范围 0-" + MAX_LOD_DISTANCE_CHUNKS + "。超出范围不执行装饰放置；不扩大总预测距离。");
-        help.put("predictionFarDecorations", "远区装饰模板与粗网格环境；默认 " + PredictionConfigDefaults.FAR_DECORATIONS + "。仅作用于真实计算半径外，允许改变装饰位置和形态，不扩大总预测距离。");
-        help.put("predictionExactDistanceBlocks", "保留现有装饰计算的半径，默认 " + (PredictionConfigDefaults.EXACT_DISTANCE_BLOCKS / 16) + " 区块；外加 16 区块提前细化区。此字段保存值为区块数乘以 16；仅在开启远区装饰时生效。");
+        help.put("predictionFarDecorations", "快速显示远处植被；默认 " + PredictionConfigDefaults.FAR_DECORATIONS + "。超过 24 区块的空白区域可先显示树林预览，精算范围内会逐步校正树的位置和形状。关闭后全程等待精算。");
+        help.put("predictionExactDistanceBlocks", "植被最终按生成规则计算的半径，默认 " + (PredictionConfigDefaults.EXACT_DISTANCE_BLOCKS / 16) + " 区块；在边界外 16 区块就开始细化。此字段保存值为区块数乘以 16；仅在开启远区装饰时生效。");
         help.put("predictionDetail", "预测地形采样细节等级 low/normal/high/extreme，影响视角细化需求；最终构网、LOD 和绘制使用 Voxy。");
         help.put("predictionBackgroundWorkers", "后台任务分类上限；默认 2，范围 1-4，与预测任务共用总 CPU 预算。可见区域按屏幕细节需求优先，纯视野外已有覆盖的区域停止新升级；画面边缘保留缓冲，最低粗覆盖、必要交接和已加载远景继续保留。");
         help.put("predictionRefinementWorkers", "中等覆盖完成后的普通精修分类上限，包含视野内地形和植被；默认 0 表示跟随性能档位（low、medium 跟随档位线程数，high 为一半逻辑线程），也可指定 1-32。实际并发仍受共享 CPU 预算限制；缺失覆盖、望远镜目标和脏列修复优先处理。");

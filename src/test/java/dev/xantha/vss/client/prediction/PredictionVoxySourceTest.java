@@ -9,6 +9,57 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class PredictionVoxySourceTest {
+    @Test void decodedColumnsRequireMatchingIntervalsEvenWhenHashesCollide() throws java.io.IOException {
+        var bytes = new java.io.ByteArrayOutputStream();
+        var out = new java.io.DataOutputStream(bytes);
+        for (int v : new int[]{0,64,0, 1,33,0, 0,64,0, 0,64,1}) out.writeInt(v);
+        var input = new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()));
+        var decoder = new PredictionColumnDecoder(4,
+                new net.minecraft.world.level.block.state.BlockState[]{Blocks.STONE.defaultBlockState()});
+        var first = decoder.read(input, "test:a", 1);
+        var other = decoder.read(input, "test:a", 1);
+        assertEquals(64, first.runs().get(0).top());
+        assertEquals(33, other.runs().get(0).top());
+        assertSame(first, decoder.read(input, "test:a", 1));
+        assertThrows(java.io.IOException.class, () -> decoder.read(input, "test:a", 1));
+    }
+
+    @Test void unfinishedSnowPreviewIsDisplayOnlyAndYieldsToFinalDecoration() {
+        var sampler = org.mockito.Mockito.mock(ClientTerrainSampler.class);
+        org.mockito.Mockito.when(sampler.cacheBiomeIndices()).thenReturn(Map.of("test:cold", 7));
+        org.mockito.Mockito.when(sampler.snowAt(org.mockito.ArgumentMatchers.eq(7), org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(inv -> ((net.minecraft.core.BlockPos)inv.getArgument(1)).getX() < -1);
+        var key = new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, -1, 2, 0);
+        var column = new PredictionVoxySource.Column(List.of(new PredictionVoxySource.Run(60, 64,
+                Blocks.GRASS_BLOCK.defaultBlockState())), "test:cold");
+        var columns = new PredictionVoxySource.Column[9];
+        Arrays.fill(columns, column);
+        var raw = new PredictionVoxySource.Tile(key, -3, 6, 3, 3, 1, columns, List.of(), 512);
+        var samples = new ClientColumnSample[16];
+        Arrays.fill(samples, PredictionVoxelFixtures.sample(64));
+        samples[4] = snowFixture(0, ClientColumnSample.FLAG_CAPTURED);
+        samples[5] = snowFixture(1, 0);
+        samples[8] = snowFixture(0, ClientColumnSample.FLAG_CITY_GROUND);
+        samples[9] = snowFixture(0, ClientColumnSample.FLAG_CAPTURE_MIP);
+        var preview = PredictionSnowCover.preview(raw, samples, sampler);
+        assertNotSame(raw, preview);
+        assertSame(column, raw.columns()[0]);
+        assertSame(preview.columns()[0], preview.columns()[1]);
+        var runs = preview.columns()[0].runs();
+        assertEquals(63, runs.get(0).top());
+        assertTrue(runs.get(1).state().getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.SNOWY));
+        assertEquals(new PredictionVoxySource.Run(64, 65, Blocks.SNOW.defaultBlockState()), runs.get(2));
+        for (int i = 2; i < 9; i++) assertSame(column, preview.columns()[i]);
+        assertSame(preview, PredictionSnowCover.preview(preview, samples, sampler));
+        var complete = raw.withVegetation(PredictionVegetation.Tile.EMPTY, null, true);
+        assertSame(complete, PredictionSnowCover.preview(complete, samples, sampler));
+    }
+
+    private static ClientColumnSample snowFixture(int fluid, int flags) {
+        return new ClientColumnSample(64, 64 + fluid, 0, PredictionMaterialPalette.grassBlockIndex(), 0, 0, 0, 0,
+                fluid, flags, 0, PredictionMaterialPalette.dirtIndex(), PredictionMaterialPalette.stoneIndex(),
+                ClientColumnSample.NO_SPAN, ClientColumnSample.NO_SPAN, ClientColumnSample.NO_SPAN, ClientColumnSample.NO_SPAN);
+    }
 
     @Test void stagedColumnReuseMatchesFullRebuildAndRetainsUnchangedColumns() {
         int grid=6,axis=grid-2,step=4;
@@ -67,6 +118,81 @@ class PredictionVoxySourceTest {
             // The mesh worker may own this monitor while the render thread updates the switch.
             synchronized(source) {
                 assertTimeoutPreemptively(java.time.Duration.ofSeconds(1), () -> source.detailLoading(false));
+            }
+        }
+    }
+
+    private static final VoxyPredictionBridge.Mapper SKY = (state, biome) ->
+            (15L<<56) | (7L<<47) | (state.is(Blocks.SEA_LANTERN) ? (15L<<60) | (5L<<27) :
+                    state.is(Blocks.SEAGRASS) ? 4L<<27 : PredictionVoxySourceTest.MAPPER.map(state,biome));
+
+    private static PredictionVoxySource.Tile ocean(int spacing,int cap) {
+        var key=new PredictionTileManager.PredictionTileKey(Level.OVERWORLD,0,0,3);
+        var columns=new PredictionVoxySource.Column[(64/spacing)*(64/spacing)];
+        Arrays.fill(columns,new PredictionVoxySource.Column(List.of(
+                new PredictionVoxySource.Run(-64,20,Blocks.STONE.defaultBlockState()),
+                new PredictionVoxySource.Run(20,31,Blocks.WATER.defaultBlockState()),
+                new PredictionVoxySource.Run(31,cap,Blocks.WATER.defaultBlockState())),"minecraft:ocean"));
+        return new PredictionVoxySource.Tile(key,0,0,64,64/spacing,spacing,columns,List.of(
+                new PredictionVoxySource.Box(0,22,0,1,23,1,Blocks.SEAGRASS.defaultBlockState()),
+                new PredictionVoxySource.Box(1,22,0,2,23,1,Blocks.SEA_LANTERN.defaultBlockState())),1024,true,0);
+    }
+
+    @Test void retainedLargeCrownsStayInDistantVoxels() {
+        for(boolean complete:new boolean[]{false,true})try(var source=new PredictionVoxySource()) {
+            var old=tile(0,0,0,2,16,4);
+            var crown=new PredictionVoxySource.Box(0,16,0,16,32,16,Blocks.DIRT.defaultBlockState());
+            var trunk=new PredictionVoxySource.Box(5,4,5,6,20,6,Blocks.STONE.defaultBlockState());
+            var coarse=new PredictionVoxySource.Tile(old.key(),0,0,32,2,16,old.columns(),
+                    List.of(crown,trunk),320,complete,0,null,true,16,1);
+            var fine=tile(0,0,0,32,1,4);
+            long near=VoxyPredictionBridge.position(0,0,0,0);
+            for(var stage:List.of(coarse,fine.retainFeatures(coarse))) {
+                source.put(stage);
+                var data=source.section(near,MAPPER);
+                assertEquals(0,data[24<<10|6<<5|6] & (0xfffffL<<27));
+                assertEquals(1L<<27,data[18<<10|5<<5|5] & (0xfffffL<<27));
+                assertEquals(3L<<27,source.section(VoxyPredictionBridge.position(3,0,0,0),MAPPER)[3<<10] & (0xfffffL<<27));
+            }
+            source.put(new PredictionVoxySource.Tile(fine.key(),0,0,32,32,1,fine.columns(),List.of(trunk),320,true,0));
+            assertEquals(0,source.section(near,MAPPER)[24<<10|6<<5|6] & (0xfffffL<<27));
+        }
+    }
+
+    @Test void underwaterLightTracksDepthAcrossSectionsAndPlacement() {
+        try(var source=new PredictionVoxySource()) {
+            source.put(ocean(1,35));
+            long pos=VoxyPredictionBridge.position(0,0,0,0);
+            long[] face=source.face(pos,SKY,3);
+            long[] data=source.section(pos,SKY);
+            assertEquals(11,face[0]>>>56);
+            assertEquals(data[31<<10],face[0]);
+            assertEquals(10,data[30<<10]>>>56);
+            assertEquals(0,data[20<<10]>>>56);
+            assertEquals(0,data[19<<10]>>>56);
+            assertEquals((2L<<56)|(7L<<47)|(4L<<27),data[22<<10]);
+            assertEquals((242L<<56)|(7L<<47)|(5L<<27),data[(22<<10)+1]);
+            long[] upper=source.section(VoxyPredictionBridge.position(0,0,1,0),SKY);
+            assertEquals(14,upper[2<<10]>>>56);
+            assertEquals(15L<<56,upper[3<<10]);
+            source.put(ocean(1,37));
+            assertEquals(9,source.section(pos,SKY)[31<<10]>>>56);
+        }
+    }
+
+    @Test void underwaterLightMatchesReducedAndDirectColumns() {
+        try(var fine=new PredictionVoxySource();var coarse=new PredictionVoxySource()) {
+            fine.put(ocean(1,63));coarse.put(ocean(16,63));
+            for(int lod=1;lod<=4;lod++) {
+                long pos=VoxyPredictionBridge.position(lod,0,0,0);
+                int y=62>>lod;
+                long[] face=fine.face(pos,SKY,0);
+                long[] data=fine.section(pos,SKY);
+                assertArrayEquals(coarse.section(pos,SKY),data);
+                assertEquals(data[y<<10],face[y<<5]);
+                assertEquals(15-(63-(y<<lod)),data[y<<10]>>>56);
+                assertEquals(17,data[y<<10]&31);
+                assertEquals(0,data[(32>>lod)<<10]>>>56);
             }
         }
     }
@@ -660,6 +786,58 @@ class PredictionVoxySourceTest {
                 assertEquals(1,calls.get(),"Identical state/biome pairs share mapping across columns");
                 assertEquals(1L,source.diagnostics().get("sectionBuilds"));
             } finally {resume.countDown();workers.shutdownNow();}
+        }
+    }
+    @Test void completedCachePressureKeepsAnInFlightSectionAvailableToConcurrentReaders() throws Exception {
+        for (boolean bytePressure : new boolean[]{false, true}) {
+            int capacity = bytePressure ? 64 : 2;
+            long cacheBytes = bytePressure ? 256L * 1024 : 128L * 1024 * 1024;
+            try (var source = new PredictionVoxySource(capacity, cacheBytes)) {
+                for (int x = 0; x < 4; x++) {
+                    var stripes = tile(x, 0, 0, 32, 1, 16);
+                    var stone = new PredictionVoxySource.Column(List.of(
+                            new PredictionVoxySource.Run(0, 16, Blocks.STONE.defaultBlockState())), "minecraft:plains");
+                    for (int i = 1; i < stripes.columns().length; i += 2) stripes.columns()[i] = stone;
+                    source.put(stripes);
+                }
+                var unit = java.util.concurrent.TimeUnit.SECONDS;
+                var entered = new java.util.concurrent.CountDownLatch(1);
+                var resume = new java.util.concurrent.CountDownLatch(1);
+                var workers = java.util.concurrent.Executors.newFixedThreadPool(3);
+                try {
+                    long pos = VoxyPredictionBridge.position(0, 0, 0, 0);
+                    long[] writable = new long[32768];
+                    var owner = workers.submit(() -> source.copySection(pos, MAPPER, true, () -> {
+                        entered.countDown();
+                        try { assertTrue(resume.await(10, unit)); }
+                        catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+                        return writable;
+                    }));
+                    assertTrue(entered.await(5, unit));
+                    for (int x = 1; x < 4; x++)
+                        assertNotNull(source.mappedSection(VoxyPredictionBridge.position(0, x, 0, 0), MAPPER));
+                    assertTrue((long) source.diagnostics().get("cacheEvictions") > 0);
+                    var shared = workers.submit(() -> source.mappedSection(pos, MAPPER));
+                    var plane = workers.submit(() -> source.face(pos, MAPPER, 0));
+                    long deadline = System.nanoTime() + unit.toNanos(5);
+                    while ((long) source.diagnostics().get("coalescedReads") == 0 && !shared.isDone()
+                            && System.nanoTime() < deadline) Thread.sleep(1);
+                    assertEquals(1L, source.diagnostics().get("coalescedReads"));
+                    resume.countDown();
+                    assertTrue(owner.get(5, unit));
+                    var section = shared.get(5, unit);
+                    assertArrayEquals(writable, section.array());
+                    long[] expectedFace = new long[1024];
+                    section.copyFace(0, expectedFace);
+                    assertArrayEquals(expectedFace, plane.get(5, unit));
+                    assertSame(section, source.mappedSection(pos, MAPPER));
+                    assertEquals(4L, source.diagnostics().get("sectionBuilds"));
+                    assertEquals(0L, source.diagnostics().get("faceBuilds"));
+                } finally {
+                    resume.countDown();
+                    workers.shutdownNow();
+                }
+            }
         }
     }
     @Test void relatedPublicationRevokesAnInFlightBuildWithoutPublishingOldVoxelsToTheCache() throws Exception {

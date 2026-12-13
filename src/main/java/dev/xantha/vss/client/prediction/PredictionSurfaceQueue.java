@@ -14,7 +14,14 @@ import java.util.function.Function;
 class PredictionSurfaceQueue<K> extends AbstractCollection<K> {
     record Priority(int band, double distance) { }
     private record Entry<K>(K key, Priority priority, long sequence) { }
-    private final Function<K, Priority> rank;
+    private Function<K, Priority> rank;
+
+    // Built by the planner, then transferred once through the planning mailbox.
+    static <K> PredictionSurfaceQueue<K> preparing() { return new PredictionSurfaceQueue<>(null); }
+    PredictionSurfaceQueue<K> replaceWith(PredictionSurfaceQueue<K> prepared) {
+        prepared.rank = Objects.requireNonNull(rank);
+        return prepared;
+    }
     private final HashMap<K, Entry<K>> members = new HashMap<>();
     private final TreeSet<Entry<K>> ordered = new TreeSet<>((a, b) -> {
         int result = Integer.compare(a.priority.band, b.priority.band);
@@ -28,8 +35,12 @@ class PredictionSurfaceQueue<K> extends AbstractCollection<K> {
     @Override public boolean add(K key) {
         Objects.requireNonNull(key);
         if (members.containsKey(key)) return false;
-        var entry = new Entry<>(key, rank.apply(key), sequence++);
-        members.put(key, entry);
+        return insert(key, rank.apply(key));
+    }
+
+    boolean insert(K key, Priority priority) {
+        var entry = new Entry<>(key, priority, sequence++);
+        if (members.putIfAbsent(key, entry) != null) return false;
         ordered.add(entry);
         return true;
     }

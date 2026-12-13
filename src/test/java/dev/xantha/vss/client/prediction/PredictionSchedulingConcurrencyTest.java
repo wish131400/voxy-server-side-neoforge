@@ -53,8 +53,8 @@ class PredictionSchedulingConcurrencyTest {
         var probe = new PausingDeque(shrink);
         java.util.Collection<PredictionTileKey> queue = shrink ? probe : new PredictionSurfaceQueue<>(
                 key -> new PredictionSurfaceQueue.Priority(0, key.tileX())) {
-            @Override public boolean add(PredictionTileKey key) {
-                probe.pauseClient(); return super.add(key);
+            @Override PredictionSurfaceQueue<PredictionTileKey> replaceWith(PredictionSurfaceQueue<PredictionTileKey> prepared) {
+                probe.pauseClient(); return super.replaceWith(prepared);
             }
         };
         var entered = new AtomicBoolean();
@@ -80,6 +80,12 @@ class PredictionSchedulingConcurrencyTest {
                 ((Map<PredictionTileKey, PredictionTile>) PredictionPlanningTestSupport.get(manager, "ready"))
                         .put(first, new PredictionTile(first, new int[0], new int[0], new ClientColumnSample[0],
                                 PredictionVoxelData.forVoxy(approximate), new PredictionDepthBound(64, 64), 0, 1, axis, step));
+                var pipeline=new PredictionPlanningPipeline(Runnable::run,(dimension,now)->null);
+                PredictionPlanningTestSupport.set(manager,"planning",pipeline);
+                var empty=java.util.Set.<PredictionTileKey>of();
+                assertTrue(pipeline.details.request(new PredictionVoxyWorkPreparation.Input(manager.layout(),null,null,
+                        8,80,8,1,-64,384,512,0,0,java.util.Set.of(first),empty,java.util.Set.of(first),empty,
+                        manager.renderSnapshot(),Map.of(),1024)));
             }
             // A completion worker already owns this monitor in production. Its
             // lane scan discards stale hints; it must not interleave with a tick's
@@ -109,8 +115,10 @@ class PredictionSchedulingConcurrencyTest {
                 tick.get(10, TimeUnit.SECONDS);
                 worker.get(10, TimeUnit.SECONDS);
                 assertFalse(interleaved, "worker admission must wait until the client scheduling transaction finishes");
-                assertEquals(queue.size(), new HashSet<>(queue).size(), "hints must remain unique");
-                assertFalse(queue.contains(null), "a lane cannot contain a null task");
+                var live=(java.util.Collection<PredictionTileKey>)PredictionPlanningTestSupport.get(manager,lane);
+                if (!shrink) assertNotSame(queue,live);
+                assertEquals(live.size(), new HashSet<>(live).size(), "hints must remain unique");
+                assertFalse(live.contains(null), "a lane cannot contain a null task");
                 assertEquals(0, manager.failedTileCount());
             } finally {
                 probe.resume.countDown();

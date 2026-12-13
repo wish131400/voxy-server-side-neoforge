@@ -46,6 +46,31 @@ class PredictionTeleportSchedulingTest {
         }
     }
 
+    @Test void flightRangeMatchesFullScanAcrossTurnsAndDemandChanges() throws Exception {
+        try (var manager = manager(null, new AtomicInteger())) {
+            var layout = new VssLodLayout(1024, 6, 64, true, true);
+            set(manager, "layout", layout);
+            var requests = new java.util.HashSet<PredictionVoxySource.Detail>();
+            for (int i = -48; i <= 48; i += 2) requests.add(new PredictionVoxySource.Detail(i, 0, 0));
+            var demand = Set.copyOf(requests);
+            for (int x : new int[]{0, 480, 512, 0, -512, -513, -750, 1280, 1792, 1281}) {
+                if (x == 480) {
+                    requests.add(new PredictionVoxySource.Detail(-15, 0, 0));
+                    requests.remove(new PredictionVoxySource.Detail(16, 0, 0));
+                    demand = Set.copyOf(requests);
+                }
+                set(manager, "cameraBlockX", (double) x);
+                applyDemand(manager, demand, false);
+                var expected = new java.util.HashSet<PredictionTileKey>();
+                for (var req : demand) {
+                    var k = key(req.x(), 0);
+                    if (PredictionWorkOrder.distanceSquared(k, layout, x, 0) <= 1024 * 1024) expected.add(k);
+                }
+                assertEquals(expected, keys(manager, "voxyDetailTargets"));
+            }
+        }
+    }
+
     @Test void rechecksRangeWhenUnchangedDemandCrossesTheBoundary() throws Exception {
         try (var manager = manager(null, new AtomicInteger())) {
             var layout = new VssLodLayout(1024, 6, 64, true, true);
@@ -61,8 +86,14 @@ class PredictionTeleportSchedulingTest {
             assertEquals(Set.of(key(0, 5)), keys(manager, "voxyDetailTargets"));
 
             set(manager, "cameraBlockX", 0.0);
-            applyDemand(manager, demand, true);
+            applyDemand(manager, demand, false);
             assertEquals(Set.of(key(0, 5), key(16, 0)), keys(manager, "voxyDetailTargets"));
+
+            // No periodic refill, membership change or previously clipped tile.
+            set(manager, "cameraBlockX", -1.0);
+            applyDemand(manager, demand, false);
+            assertEquals(Set.of(key(0, 5)), keys(manager, "voxyDetailTargets"));
+            assertFalse(keys(manager, "desiredKeys").contains(key(16, 0)));
 
             queue.request(new PredictionVoxySource.Detail(1, 0, 0), false);
             set(manager, "cameraBlockX", -1.0);
@@ -82,6 +113,33 @@ class PredictionTeleportSchedulingTest {
         invoke(manager, "refreshVoxyDetails", refill);
     }
 
+    @Test void teleportDuringPreparationCannotMoveTheSourceWindowBack() throws Exception {
+        try (var manager = manager(null, new AtomicInteger())) {
+            var source = (PredictionVoxySource) get(manager, "voxySource");
+            var input = new PredictionVoxySource.DetailInput(8192, 0, manager.layout(), null,
+                    Level.OVERWORLD, null, -64, 320);
+            source.window(0, 0, 1024);
+            var before = get(source, "horizon");
+            var result = new FutureTask<>(() -> source.refreshDemand(input));
+            var worker = new Thread(result);
+            synchronized (get(source, "windowUpdates")) {
+                worker.start();
+                long end = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+                while (worker.getState() != Thread.State.BLOCKED && !result.isDone() && System.nanoTime() < end)
+                    Thread.sleep(1);
+                assertEquals(Thread.State.BLOCKED, worker.getState());
+                invoke(manager, "abandonOldViewWork");
+            }
+            assertNull(result.get(5, TimeUnit.SECONDS));
+            assertSame(before, get(source, "horizon"));
+            assertNull(get(source, "observedView"));
+            var current = new PredictionVoxySource.DetailInput(16384, 0, manager.layout(), null,
+                    Level.OVERWORLD, null, -64, 320, (long) get(manager, "navigationGeneration"));
+            assertNotNull(source.refreshDemand(current));
+            assertSame(current, get(source, "observedView"));
+        }
+    }
+
     @Test void completedOldDemandCannotRepinTilesAfterRelocation() throws Exception {
         try(var manager=manager(null,new AtomicInteger())) {
             var old=key(-100000,0);var current=key(2,0);
@@ -96,6 +154,10 @@ class PredictionTeleportSchedulingTest {
             // The source still owns the same native membership when we return.
             set(manager,"cameraBlockX", (double) old.tileX() * manager.layout().tileBlocks(old.lod()));
             invoke(manager,"abandonOldViewWork");
+            // Even a tile overlapping the new camera cannot be re-pinned by the old request.
+            applyDemand(manager, demand, true);
+            assertFalse(keys(manager,"voxyDetailTargets").contains(old));
+            // A fresh request with the same membership is now eligible.
             set(get(manager,"voxyDemand"),"pending",CompletableFuture.completedFuture(new PredictionVoxySource.DemandUpdate(demand,Map.of())));
             invoke(manager,"refreshVoxyDetails",true);
             assertTrue(keys(manager,"voxyDetailTargets").contains(old));

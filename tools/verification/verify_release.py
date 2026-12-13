@@ -199,7 +199,8 @@ def verify(jar, platform, build_id, source):
             ("PredictionVegetation","generate","PredictionBiomePruning","job"),
             ("PredictionVegetation","generate","PredictionBiomePruning$Job","excludes"),
             ("PredictionBiomePruning$Job","excludes","RustTerrainSampler","possibleBiomes"),
-            ("RustTerrainSampler","possibleBiomes","RustWorldgenBackend","possibleBiomes"),
+            ("RustTerrainSampler","possibleBiomes","PredictionSamplingTimers","possibleBiomes"),
+            ("PredictionSamplingTimers","possibleBiomes","RustWorldgenBackend","possibleBiomes"),
             ("RustVegetationStage","place","RustWorldgenBackend","applyPlacedFeature"),
             ("RustWorldgenBackend","applyPlacedFeature","RustWorldgenBackend","placedFeatureStatus"),
             ("RustWorldgenBackend","applyPlacedFeature","RustWorldgenBackend","placedFeature")]:
@@ -332,7 +333,25 @@ def verify(jar, platform, build_id, source):
         check_class("compat/VoxySectionSignature", "face", "EMPTY_FACE")
         check_class("compat/VoxyPredictionBridge$Delivered", "realFaces")
         check_class("compat/VoxyPredictionBridge$Context", "realFaces", "face")
-        check_class("client/prediction/PredictionVoxySource", "protectedBytes", "trimProtected", "retainedBytes")
+        check_class("client/prediction/PredictionVoxySource", "protectedBytes", "trimProtected", "mappedBytes",
+                    "retainSection", "releaseMapped", "buildingSections", "finishSectionBuild")
+        check_class("client/prediction/PredictionVoxySource$MappedSection", "retention", "bytes", "VoxySectionData")
+        check_class("client/prediction/PredictionTileManager", "PredictionDispatch", "acceptCompletion", "serviceCompletions")
+        check_class("client/prediction/PredictionDispatch", "drain", "maxHandoffNanos", "coalesced")
+        check_class("compat/VoxyPredictionBridge$Context", "VoxyPublicationFeedback", "batchLimit")
+        check_class("compat/VoxyPublicationFeedback", "retry", "remeshCommitP95Nanos", "pressureYields", "merge", "republished", "staleCoalesced", "replacementPending")
+        check_class("compat/VoxyPendingSections", "oldestTurns")
+        check_class("client/prediction/PredictionTileManager", "agedParentAdmissions", "reservedRendererTurn")
+        check_class("client/prediction/PredictionTileManager", "PredictionSnowCover", "displayTerrain", "reuseSurfaceGrid")
+        check_class("client/prediction/PredictionColumnDecoder", "matches", "triples")
+        check_class("client/prediction/PredictionVoxelCache", "PredictionColumnDecoder")
+        check_class("client/prediction/PredictionSnowCover", "preview", "snowAt", "supportsSnow")
+        check_class("client/prediction/PredictionTileManager", "serviceAgedRendererWork", "coveredByChildren", "gridNanos")
+        check_class("client/prediction/PredictionSurfaceStage", "biomeFillNanos", "biomeSampleHits", "reuseGrid", "recentRebuilds", "sharedVolumes", "reusedGridColumns", "biomePageRestores", "hotChunks", "neighborBiomeHits")
+        check_class("client/prediction/PredictionSurfaceCache", "promote", "hotBytes", "rebuilds")
+        check_class("client/prediction/PredictionBiomePages", "neighbors", "publish", "restores")
+        check_class("client/prediction/PredictionBiomeBatch", "compact", "expand")
+        check_class("client/prediction/PredictionSamplingTimers", "nativeRawNanos", "javaBiomeNanos")
         check_class("client/prediction/PredictionVegetation", "restoreForRendering")
         check_class("client/prediction/PredictionVegetation$CachedTile", "complete", "tile")
         check_class("client/prediction/PredictionTileManager", "surfaceCacheAttempts", "restoreForRendering")
@@ -479,7 +498,9 @@ def verify(jar, platform, build_id, source):
         check_class("client/prediction/PredictionCapturedTerrain$Summary", "columns")
         check_class("client/prediction/PredictionDecorationLevel", "LocalPlacementFailure")
         check_class("client/prediction/PredictionVegetation", "localFailures", "LocalPlacementFailure")
-        check_class("client/prediction/PredictionTileManager", "detailPipelineSnapshot", "oldestIncomplete", "visibleRemaining")
+        check_class("client/prediction/PredictionTileManager", "detailPipelineSnapshot", "sampleDetails", "detailAgeMs")
+        check_class("client/prediction/PredictionTileManager$DetailScan", "oldestIncomplete", "visibleRemaining")
+        check_class("client/prediction/PredictionVoxelData", "surfacePending")
         require("dev/xantha/vss/client/prediction/PredictionVoxyFeatures$Node.class" not in names, "Object feature tree packaged")
         check_class("client/prediction/PredictionVoxyDetailQueue", "maintainResidency", "dormant")
         check_class("client/prediction/PredictionVoxySource", "selectOwners", "featureIndex")

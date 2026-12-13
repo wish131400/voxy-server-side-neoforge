@@ -66,10 +66,12 @@ public final class PredictionPerformanceMonitor {
         if (!gameplayBefore || !mode.equals(previousMode)) {
             resetInterval(); previousMode = mode; lastSample = now; gameplayBefore = true; return;
         }
+        var manager = ClientPredictionState.acceptanceManager(client.level.dimension());
+        if (manager != null) manager.sampleDetails(detailInterval);
         frames.record(gap);
         if (now - lastSample < SECOND) return;
         double seconds = (now - lastSample) / 1e9;
-        var counters = ClientPredictionState.demandSnapshot(client.level.dimension());
+        Map<String,Object> counters = manager == null ? Map.of() : manager.demandSnapshot(true);
         var stages = PredictionRenderTimings.snapshot(); var system = service.system();
         var row = new java.util.LinkedHashMap<String, Object>(frames.snapshot());
         row.put("captureStartedNanos", captureStartedNanos); row.put("sampleMonotonicNanos", now); row.put("time", Instant.now().toString()); row.put("epoch", epoch);
@@ -161,7 +163,8 @@ public final class PredictionPerformanceMonitor {
         });
     }
     private static Path directory() { return Minecraft.getInstance().gameDirectory.toPath().resolve("debug/vss-performance"); }
-    private static void resetInterval() { frames.clear(); previousLoading = previousStages = previousSystem = Map.of(); lastSample = 0; }
+    private static long detailInterval;
+    private static void resetInterval() { detailInterval++; frames.clear(); previousLoading = previousStages = previousSystem = Map.of(); lastSample = 0; }
     /** World/profile reset retains history; rates never cross an epoch. */
     static void reset() {
         resetInterval(); epoch++; levelIdentity = null; lastFrame = 0; gameplayBefore = false; previousMode = "";

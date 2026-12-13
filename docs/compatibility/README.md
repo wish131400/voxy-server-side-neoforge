@@ -15,6 +15,10 @@
 
 预测和真实体素共同由 Voxy 构网、细化与绘制。Voxy 分支的具体接口仍需匹配；名称相同或版本号接近不能代替实际验证。历史逐项适配清单见 [0.3.5 核对记录](../history/releases/release-0.3.5-mod-compatibility-20261006.md)，其中旧渲染器与旧配置说明按当时版本解读。
 
+## UltraTerraForged
+
+新增 UTF `1.0.3` 的明确预测适配，覆盖本项目对应的游戏与加载器版本。预设和噪声同步后初始化上下文，保留 UTF 原生 Java 滤波，读取其单参数地形字段及绝对水位，并独立释放世界缓存。逐版本发布包、离线验证范围及实机边界见 [UltraTerraForged 兼容说明](ultraterraforged.md)。
+
 ## Xaero 世界地图
 
 客户端安装 [Xaero's World Map](https://modrinth.com/mod/xaeros-world-map) 后，VSS 会把服务端发送的真实远景列写入世界地图，不要求安装 Voxy。原版已经加载的近处区块仍由 Xaero 自己绘制。

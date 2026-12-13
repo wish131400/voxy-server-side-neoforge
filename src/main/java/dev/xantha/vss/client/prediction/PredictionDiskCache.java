@@ -540,7 +540,7 @@ final class PredictionDiskCache implements AutoCloseable {
                     intervals[r + 2] = palette[index(input.readInt(), palette.length)];
                     intervals[r + 3] = input.readUnsignedByte();
                 }
-                volume = new PredictionColumnVolume(intervals);
+                volume = PredictionColumnVolume.takeDecoded(intervals);
             }
             samples[i] = new ClientColumnSample(y, fluidY, biome, top, structure, tree, density, height, fluid, flags,
                     ground, under, deep, bottom, lowerTop, lowerBottom, floor, volume);

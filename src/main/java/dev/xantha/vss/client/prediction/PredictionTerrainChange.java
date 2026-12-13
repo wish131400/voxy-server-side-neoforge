@@ -36,9 +36,12 @@ final class PredictionTerrainChange {
         }
         // Coarse fluid voxels also encode the absolute surface remainder.
         // Splitting a liquid run can change that marker without changing occupancy.
-        for (var runs : List.of(a, b)) for (Run run : runs)
-            if (run.top() > run.bottom() && run.state().getBlock() instanceof LiquidBlock)
+        for (var runs : List.of(a, b)) for (Run run : runs) {
+            // A changing cap also relights the water and the floor below it.
+            if (PredictionVoxySource.water(run)) include(run.bottom()-1, run.top());
+            else if (run.top() > run.bottom() && run.state().getBlock() instanceof LiquidBlock)
                 include(run.top()-1, run.top());
+        }
     }
 
     private static BlockState at(List<Run> runs, int y) {

@@ -15,7 +15,9 @@ final class PredictionSurfaceRefinement {
     }
 
     static boolean pending(PredictionTileManager.PredictionTile tile) {
-        return pending(tile.data().surfaceRefinement == null ? tile.samples() : tile.data().surfaceRefinement);
+        var data = tile.data();
+        if (data.surfacePending != null) return data.surfacePending;
+        return pending(data.surfaceRefinement == null ? tile.samples() : data.surfaceRefinement);
     }
 
     static ClientColumnSample basic(ClientColumnSample sample) {
@@ -92,7 +94,7 @@ final class PredictionSurfaceRefinement {
     static boolean required(ClientColumnSample sample) {
         return sample==null || !sample.captured() && !(sample.reusableFor(false) && sample.volume()!=null);
     }
-    private static int end(int base,int start,int step,int grid) {
+    static int end(int base,int start,int step,int grid) {
         int world=base+(start-VssLodLayout.SAMPLE_MARGIN)*step;
         return Math.min(grid,start+(16-Math.floorMod(world,16)-1)/step+1);
     }

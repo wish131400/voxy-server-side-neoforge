@@ -8,6 +8,149 @@ import net.minecraft.world.level.block.Blocks;
 import org.junit.jupiter.api.*;
 
 class PredictionFarDecorationTest {
+    @Test void cruisePrioritizesBothBanksAndDiagonalCrossingsWithinPlan() {
+        var flight = new PredictionFlightCoverage();
+        var layout = VssLodLayout.of(16384, 2, true, false);
+        long now = 1_000_000_000L;
+        flight.move(0, 0, now);
+        flight.move(84, 0, now + 50_000_000L);
+        var strip = flight.corridor(Level.OVERWORLD, layout, 0, 0, 0);
+        int level = PredictionMediumCoverage.level(layout, 0);
+        for (int tx = 0; tx <= 3; tx++) for (int tz : new int[]{-1, 0})
+            assertTrue(strip.contains(new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, tx, tz, level)));
+        assertEquals(13, flight.publicationLead(layout).x());
+        flight.move(-60, 60, now + 100_000_000L);
+        var diagonal = flight.corridor(Level.OVERWORLD, layout, -1, 1, 0);
+        assertTrue(diagonal.contains(new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, -2, 0, level)));
+        assertTrue(diagonal.contains(new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, -1, 1, level)));
+        var plan = PredictionLodPlanner.withCoarseCoverage(PredictionPlanPreparation.nativeCoverage(
+                Level.OVERWORLD, -1, 1, layout, 0), layout);
+        assertTrue(plan.containsAll(diagonal));
+        flight.move(0, 0, now + 150_000_000L);
+        assertEquals(0, flight.publicationLead(layout).x());
+        assertEquals(0, flight.publicationLead(layout).z());
+    }
+
+    @Test void flightTracksTravelNotYawAndResetsOnTeleport() {
+        var flight=new PredictionFlightCoverage();
+        var layout=VssLodLayout.of(32768,2,true,false);
+        long start=1_000_000_000L;
+        assertFalse(flight.move(0,0,start));
+        assertFalse(flight.move(82,0,start+50_000_000));
+        assertFalse(flight.move(164,0,start+150_000_000));
+        assertTrue(flight.planTolerance(layout)>128);
+        var ahead=flight.corridor(Level.OVERWORLD,layout,0,0,0);
+        assertTrue(ahead.stream().anyMatch(k->k.lod()==4 && k.tileX()>=1));
+        assertTrue(ahead.stream().allMatch(k->k.tileX()>=0 && (k.tileZ()==0 || k.tileZ()==-1)));
+        assertTrue(ahead.stream().anyMatch(k->k.tileZ()==-1), "Travel along a boundary covers both sides");
+        assertTrue(PredictionLodPlanner.withCoarseCoverage(PredictionPlanPreparation.nativeCoverage(
+                Level.OVERWORLD,0,0,layout,0),layout).containsAll(ahead));
+        assertFalse(flight.move(-80,0,start+200_000_000));
+        assertTrue(flight.corridor(Level.OVERWORLD,layout,0,0,0).stream().anyMatch(k->k.tileX()<0));
+        assertTrue(flight.move(-3000,0,start+250_000_000));
+        assertTrue(flight.corridor(Level.OVERWORLD,layout,0,0,0).isEmpty());
+        assertEquals(128,flight.planTolerance(layout));
+    }
+
+    @Test void coarsePreviewUsesResidentColumnsWithoutNoise() {
+        dev.xantha.vss.testutil.ColumnFilterFixtures.biomes(); // Detached test has no loader registry lifecycle.
+        var key=new PredictionTileManager.PredictionTileKey(Level.OVERWORLD,8,0,3);
+        var soil=new PredictionVoxySource.Run(0,64,Blocks.GRASS_BLOCK.defaultBlockState());
+        var dry=new PredictionVoxySource.Column(List.of(soil),"minecraft:plains");
+        var wet=new PredictionVoxySource.Column(List.of(soil,new PredictionVoxySource.Run(64,68,Blocks.WATER.defaultBlockState())),dry.biome());
+        var columns=new PredictionVoxySource.Column[64];
+        Arrays.fill(columns,dry); columns[1]=wet; columns[2]=new PredictionVoxySource.Column(List.of(),dry.biome());
+        var bare=new PredictionVoxySource.Tile(key,4096,0,512,8,64,columns,List.of(),1024,false,0);
+        assertTrue(PredictionFarPolicy.preview(bare,0,0,1024,false));
+        var sampler=org.mockito.Mockito.mock(ClientTerrainSampler.class);
+        org.mockito.Mockito.when(sampler.profile()).thenReturn(new dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile(
+                Level.OVERWORLD.location(),42,-64,384,"noise","minecraft:overworld",1));
+        org.mockito.Mockito.when(sampler.decorationContext()).thenReturn(sampler);
+        org.mockito.Mockito.when(sampler.cacheBiomes()).thenReturn(List.of(dry.biome()));
+        var catalog=new PredictionFarDecoration(sampler,true,8);
+        var model=new PredictionFarDecoration.Template(List.of(new PredictionFarDecoration.Span(0,0,0,6,Blocks.OAK_LOG.defaultBlockState())),6,true,Set.of());
+        catalog.biomeRules.put(0,List.of(new PredictionFarDecoration.Rule(123,4,List.of(new PredictionFarDecoration.Choice(null,4,List.of(model))),true)));
+        var session=catalog.session();
+        try(var scope=session.enter(()->true,c->false,bare)) {
+            session.usePreviewGround();
+            var result=session.generate(4096,0,512,16,true);
+            assertFalse(result.anchors().isEmpty(),()->"anchors="+session.anchors+", selected="+session.selected+", biomes="+session.groundByBiome+", ground="+new PredictionPreviewGround(bare,List.of(dry.biome())).sample(4100,1));
+            assertFalse(result.boxes().isEmpty(),()->"accepted="+session.accepted+", emitted="+session.emitted);
+            assertFalse(result.anchors().stream().anyMatch(a->a.z()>=0 && a.z()<64 && a.x()>=4160 && a.x()<4288));
+            assertTrue(result.anchors().stream().allMatch(a->a.y()==64));
+            org.mockito.Mockito.verify(sampler,org.mockito.Mockito.never()).sampleDisplay(org.mockito.Mockito.anyInt(),org.mockito.Mockito.anyInt());
+        }
+    }
+
+    @Test void middleBandPreviewsOnlyBareTilesAndKeepsNearbyAccuracy() {
+        var old=tile(false,true);
+        var columns=new PredictionVoxySource.Column[16];Arrays.fill(columns,old.columns()[0]);
+        var bare=new PredictionVoxySource.Tile(old.key(),5120,0,64,4,16,columns,List.of(),512,false,0);
+        assertTrue(PredictionFarPolicy.preview(bare,4480,0,1024,false));
+        assertFalse(PredictionFarPolicy.preview(bare,4480,0,0,false));
+        assertFalse(PredictionFarPolicy.preview(bare,4480,0,1024,true));
+        assertFalse(PredictionFarPolicy.preview(bare,4736,0,1024,false));
+        assertFalse(PredictionFarPolicy.preview(bare,5568,0,1024,false));
+        var partial=new PredictionVoxySource.Tile(old.key(),5120,0,64,4,16,columns,old.features(),512,false,0);
+        assertFalse(PredictionFarPolicy.preview(partial,4480,0,1024,false));
+        var retained=bare.retainFeatures(old);
+        assertTrue(retained.needsDecorationRefinement());
+        assertFalse(PredictionFarPolicy.preview(retained,4480,0,1024,false));
+        assertTrue(PredictionFarPolicy.preview(retained,0,0,1024,false));
+        assertEquals(832*832,PredictionFarPolicy.surfaceDistance(640*640,retained,1024));
+        assertEquals(384*384,PredictionFarPolicy.surfaceDistance(384*384,retained,1024));
+    }
+
+    @Test @SuppressWarnings("unchecked") void middlePreviewYieldsToExactAndRejectsLateResults() throws Exception {
+        var config=dev.xantha.vss.config.VSSClientConfig.CONFIG;
+        boolean enabled=config.predictionFarDecorations;
+        int radius=config.predictionExactDistanceBlocks;
+        config.predictionFarDecorations=true;config.predictionExactDistanceBlocks=1024;
+        var sampler=org.mockito.Mockito.mock(RustTerrainSampler.class);
+        org.mockito.Mockito.when(sampler.supportsFarDecorations()).thenReturn(true);
+        org.mockito.Mockito.when(sampler.profile()).thenReturn(new dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile(
+                Level.OVERWORLD.location(),42,-64,384,"noise","minecraft:overworld",1));
+        org.mockito.Mockito.when(sampler.decorationContext()).thenReturn(sampler);
+        org.mockito.Mockito.when(sampler.cacheBiomes()).thenReturn(List.of());
+        try(var manager=new PredictionTileManager(Level.OVERWORLD,sampler,new PredictionMemoryBudget(
+                512L*PredictionMemoryBudget.MIB,0,()->Long.MAX_VALUE,System::nanoTime,1),null)) {
+            field("layout").set(manager,VssLodLayout.of(8192,2,true,false));
+            field("unifiedVoxy").setBoolean(manager,true);
+            field("cameraBlockX").setDouble(manager,4480);
+            var sample=tile(false,true);var key=sample.key();
+            var columns=new PredictionVoxySource.Column[16];Arrays.fill(columns,sample.columns()[0]);
+            var bare=new PredictionVoxySource.Tile(key,5120,0,64,4,16,columns,List.of(),512,false,0);
+            java.util.function.Function<PredictionVoxySource.Tile,PredictionTileManager.PredictionTile> wrap=v ->
+                    new PredictionTileManager.PredictionTile(key,new int[0],new int[0],new ClientColumnSample[0],
+                            PredictionVoxelData.forVoxy(v),new PredictionDepthBound(0,72),0,1,4,16);
+            ((Map<Object,Object>)field("ready").get(manager)).put(key,wrap.apply(bare));
+            ((Set<Object>)field("desiredKeys").get(manager)).add(key);
+            ((Set<Object>)field("surfaceDesired").get(manager)).add(key);
+            var memory=(PredictionMemoryBudget)field("memoryBudget").get(manager);
+            var publish=PredictionTileManager.class.getDeclaredMethod("publishTileLocked",
+                    PredictionTileManager.PredictionTile.class,PredictionMemoryBudget.Reservation.class,
+                    long.class,long.class,boolean.class,boolean.class,boolean.class,PredictionRelief.class);
+            publish.setAccessible(true);
+            long revision=((java.util.concurrent.atomic.AtomicLong)field("meshRevision").get(manager)).get();
+            var preview=wrap.apply(new PredictionVoxySource.Tile(key,5120,0,64,4,16,columns,sample.features(),512,false,0,null,true));
+            var exact=wrap.apply(new PredictionVoxySource.Tile(key,5120,0,64,4,16,columns,List.of(),512,true,0));
+            assertEquals(true,call(manager,"farTemplatePreview",key));
+            field("cameraBlockX").setDouble(manager,4900);
+            try(var claim=memory.tryReserveBuild()) {
+                assertEquals(false,publish.invoke(manager,preview,claim,revision,0L,true,false,false,PredictionRelief.of(preview)));
+            }
+            field("cameraBlockX").setDouble(manager,4480);
+            assertEquals(true,publish.invoke(manager,preview,memory.tryReserveBuild(),revision,0L,true,false,false,PredictionRelief.of(preview)));
+            assertEquals(false,call(manager,"farTemplatePreview",key));
+            assertEquals(true,call(manager,"surfaceBuildReady",key));
+            assertEquals(true,publish.invoke(manager,exact,memory.tryReserveBuild(),revision,0L,true,true,false,PredictionRelief.of(exact)));
+            assertEquals(false,call(manager,"surfaceBuildReady",key));
+            try(var claim=memory.tryReserveBuild()) {
+                assertEquals(false,publish.invoke(manager,preview,claim,revision,0L,true,false,false,PredictionRelief.of(preview)));
+            }
+        } finally {config.predictionFarDecorations=enabled;config.predictionExactDistanceBlocks=radius;}
+    }
+
     @BeforeAll static void bootstrap() { dev.xantha.vss.testutil.TerrainPredictionFixtures.bootstrap(); }
 
     @Test void entireFootprintMustBeBeyondThePromotionBand() {

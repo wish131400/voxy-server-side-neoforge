@@ -6,6 +6,22 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class PredictionPerformanceAnalysisTest {
+    @Test void separatesNativeGridAndJavaWaitAcrossSamplerReset() {
+        var before = Map.of("gridNanos", 0L, "nativeNanos", 0L, "terrainSampling", Map.of("nativeRawNanos", 0L,
+                "surfaceChunks", Map.of("waitNanos", 0L, "biomeFillNanos", 0L, "waits", 0L)));
+        var after = Map.of("gridNanos", 800_000_000L, "nativeNanos", 160_000_000L,
+                "terrainSampling", Map.of("nativeRawNanos", 140_000_000L,
+                "surfaceChunks", Map.of("waitNanos", 400_000_000L, "biomeFillNanos", 60_000_000L, "waits", 6L)));
+        var rates = PredictionPerformanceAnalysis.rates(after, before, 2);
+        assertEquals(400.0, rates.get("gridWallMsPerSecond"));
+        assertEquals(80.0, rates.get("nativeWallMsPerSecond"));
+        assertEquals(70.0, rates.get("nativeRawWallMsPerSecond"));
+        assertEquals(200.0, rates.get("surfaceChunkWaitWallMsPerSecond"));
+        assertEquals(30.0, rates.get("surfaceChunkBiomeFillWallMsPerSecond"));
+        assertEquals(3.0, rates.get("surfaceChunkWaitsPerSecond"));
+        assertEquals(0.0, PredictionPerformanceAnalysis.rates(before, after, 1).get("surfaceChunkWaitWallMsPerSecond"));
+    }
+
     @Test void voxyRatesUseCounterDeltasAndOmitRatiosWithoutDenominators() {
         var before = Map.of("voxyOverlay", Map.of("meshTasksQueuedTotal", 200, "versionInvalidations", 100,
                 "snapshotCacheHits", 40, "snapshotCacheMisses", 60, "sectionAcquisitions", 101,

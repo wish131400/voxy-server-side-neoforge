@@ -12,6 +12,15 @@ import java.util.WeakHashMap;
 /** Links only the two registered pending controls; Sodium owns apply, reset and persistence. */
 public final class VSSPredictionThreadOptions {
     private static final Map<Object, Pair> PAIRS = new WeakHashMap<>();
+    private static final Map<Object, WeakReference<Object>> RESERVES = new WeakHashMap<>();
+    static void linkReserve(Object mode, Object reserve) { RESERVES.put(reserve, new WeakReference<>(mode)); }
+    public static boolean reserveEnabled(Object option) {
+        var ref = RESERVES.get(option);
+        var mode = ref == null ? null : ref.get();
+        if (mode == null) return true;
+        int value = ((Number) ACCESS.get(mode.getClass()).get(mode)).intValue();
+        return value == 1 || value == 2;
+    }
     private static final String TIER = "vss:performance_tier";
     private static final String THREADS = "vss:prediction_worker_threads";
     private static final ClassValue<Access> ACCESS = new ClassValue<>() {

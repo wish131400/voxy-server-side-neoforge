@@ -603,8 +603,8 @@ class PredictionVegetationTest {
             assertTrue(counts.stream().anyMatch(tile -> tile.data().voxyTile.surfaceComplete()),
                     "At least one decorated region must be published as complete");
             assertTrue(counts.stream().flatMap(tile -> tile.data().voxyTile.features().stream()).allMatch(box ->
-                    box.maxX() - box.minX() == 1 && box.maxY() - box.minY() == 1 && box.maxZ() - box.minZ() == 1),
-                    "Complete vegetation retains one-block voxels independently of the terrain sample spacing");
+                    box.maxX() - box.minX() == 1 && box.maxY() > box.minY() && box.maxZ() - box.minZ() == 1),
+                    "Complete vegetation retains one-block horizontal footprints independently of terrain spacing");
         } finally {
             config.predictionDistanceBlocks = distance;  config.rememberTerrain = remember;
         }
@@ -642,9 +642,11 @@ class PredictionVegetationTest {
         var sampler = sampler(48271, Blocks.GRASS_BLOCK, List.of(tree()));
         var budget = new PredictionMemoryBudget(256L * PredictionMemoryBudget.MIB, 0, () -> Long.MAX_VALUE, System::nanoTime);
         try (var manager = new PredictionTileManager(net.minecraft.world.level.Level.OVERWORLD, sampler, budget)) {
-            var field = PredictionTileManager.class.getDeclaredField("vegetation");
-            field.setAccessible(true);
-            var plants = (PredictionVegetation) field.get(manager);
+            var settings = PredictionTileManager.class.getDeclaredField("surfaceSettings");
+            settings.setAccessible(true);
+            var initialize = PredictionTileManager.class.getDeclaredMethod("vegetationForBuild", int.class);
+            initialize.setAccessible(true);
+            var plants = (PredictionVegetation) initialize.invoke(manager, settings.getInt(manager));
             var expected = new HashMap<Integer, PredictionVegetation.Tile>();
             for (int spacing : new int[]{1, 2, 4, 8}) {
                 expected.put(spacing, plants.tile(-16, -16, 32, spacing, true, (x,z) -> false));

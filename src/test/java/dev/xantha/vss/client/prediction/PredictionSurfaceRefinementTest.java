@@ -9,6 +9,26 @@ import net.minecraft.world.level.Level;
 import org.junit.jupiter.api.*;
 
 class PredictionSurfaceRefinementTest {
+    @Test void distantCoarseTemplatesSurviveRankingWithoutExactPlacementDemand() {
+        var layout=VssLodLayout.of(8192,6,true,false);
+        for(int lod:new int[]{3,4}) {
+            var key=new PredictionTileKey(Level.OVERWORLD,4,0,lod);
+            int step=1<<lod;
+            var samples=new ClientColumnSample[]{PredictionSurfaceRefinement.basic(PredictionVoxelFixtures.sample(64))};
+            var mesh=PredictionVoxelFixtures.flat(key,64,step,64);
+            var tile=new PredictionTile(key,new int[0],new int[0],samples,mesh,new PredictionDepthBound(64,64),0,1,64,step);
+            var residents=new RenderSnapshot(Level.OVERWORLD,layout,Map.of(key,tile),Map.of());
+            assertFalse(PredictionWorkOrder.surfaceTile(key,layout));
+            for(int radius:new int[]{0,1024,4096}) {
+                var input=new PredictionVoxyWorkPreparation.Input(layout,null,null,0,80,0,1000,-64,320,768,0,0,
+                        Set.of(key),Set.of(),Set.of(),Set.of(),residents,Map.of(),radius);
+                var work=PredictionVoxyWorkPreparation.build(input);
+                assertEquals(radius==1024,work.surfaces().contains(key));
+                assertTrue(work.terrain().contains(key));
+            }
+        }
+    }
+
     @Test void farTemplateCanBeRankedBeforeFullSurfaceWithoutReleasingExactFallback() {
         var key=new PredictionTileKey(Level.OVERWORLD,100,0,0);var layout=VssLodLayout.of(8192,6,true,false);
         var samples=new ClientColumnSample[]{PredictionSurfaceRefinement.basic(PredictionVoxelFixtures.sample(64))};

@@ -139,7 +139,7 @@ public final class VSSVoxyOptionsIntegration {
 
         try {
             boolean added = false;
-            for (Object page : new Object[]{oldSyncPage(), oldPredictionPage()}) {
+            for (Object page : new Object[]{oldSyncPage(), oldCpuPage(), oldPredictionPage()}) {
                 if (page == null) {
                     continue;
                 }
@@ -244,17 +244,23 @@ public final class VSSVoxyOptionsIntegration {
                             "HIGH", predictionThreads(), 1, maximumPredictionThreads(), 1,
                             value -> VSSClientConfig.CONFIG.predictionWorkerThreads = value,
                             VSSVoxyOptionsIntegration::predictionThreads, VSSVoxyOptionsIntegration::formatPredictionThreads,
-                             VSSVoxyOptionsIntegration::saveClientConfig),
+                            VSSVoxyOptionsIntegration::saveClientConfig)));
+            Object cpuPage = null;
+            if (Boolean.TRUE.equals(dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics().get("supported"))) {
+                cpuPage = invokeByName(configBuilder, "createOptionPage");
+                invokeByName(cpuPage, "setName", Component.translatable("vss.voxy_options.advanced_cpu"));
+                invokeByName(cpuPage, "addOptionGroup", sodium08Group(configBuilder, "vss.voxy_options.advanced_cpu",
                      sodium08IntOption(configBuilder, "prediction_core_mode", "vss.voxy_options.prediction_core_mode",
-                             "vss.voxy_options.prediction_core_mode.tooltip", "HIGH", 0, 0, 3, 1,
+                             "vss.voxy_options.prediction_core_mode.tooltip", "HIGH", 0, 0, maxCoreMode(), 1,
                              value -> VSSClientConfig.CONFIG.predictionCoreMode = coreMode(value).configName(),
-                             () -> dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.fromName(VSSClientConfig.CONFIG.predictionCoreMode).ordinal(),
+                             () -> configuredCoreMode(VSSClientConfig.CONFIG),
                              VSSVoxyOptionsIntegration::formatCoreMode, VSSVoxyOptionsIntegration::saveClientConfig),
                      sodium08IntOption(configBuilder, "prediction_reserved_cores", "vss.voxy_options.prediction_reserved_cores",
                              "vss.voxy_options.prediction_reserved_cores.tooltip", "HIGH", 2, 0, maximumPredictionThreads(), 1,
                              value -> VSSClientConfig.CONFIG.predictionReservedCores = value,
                              () -> VSSClientConfig.CONFIG.predictionReservedCores,
                              VSSVoxyOptionsIntegration::formatReservedCores, VSSVoxyOptionsIntegration::saveClientConfig)));
+            }
 
             if (canEditLocalServerConfig()) {
                 invokeByName(predictionPage, "addOptionGroup", sodium08Group(
@@ -577,6 +583,7 @@ public final class VSSVoxyOptionsIntegration {
 
             invokeByName(modOptions, "addPage", page);
             invokeByName(modOptions, "addPage", predictionPage);
+            if (cpuPage != null) invokeByName(modOptions, "addPage", cpuPage);
             VSSLogger.info("Registered VSS options page with Sodium 0.8 config API");
         } catch (Throwable t) {
             VSSLogger.warn("Failed to add VSS options to Sodium 0.8 config API", t);
@@ -611,9 +618,7 @@ public final class VSSVoxyOptionsIntegration {
 
     private static Component formatTierIndex(int index) {
         var profile = dev.xantha.vss.client.prediction.PredictionPerformanceProfile.values()[Math.max(0, Math.min(3, index))];
-        Component label = Component.translatable("vss.voxy_options.tier_" + profile.configName());
-        return profile == dev.xantha.vss.client.prediction.PredictionPerformanceProfile.CUSTOM ? label
-                : Component.translatable("vss.voxy_options.tier_threads", label, profile.poolSize(maximumPredictionThreads()));
+        return Component.translatable("vss.voxy_options.tier_" + profile.configName());
     }
 
     private static int maximumPredictionThreads() {
@@ -628,20 +633,45 @@ public final class VSSVoxyOptionsIntegration {
          return dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.values()[Math.max(0, Math.min(3, index))];
      }
 
-     private static Component formatCoreMode(int value) {
-         var mode = coreMode(value);
-         var info = dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics();
-         Component label = Component.translatable("vss.voxy_options.core_mode_" + mode.configName());
-        if (mode == dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.SYSTEM
-                && !Boolean.TRUE.equals(info.get("supported"))) return label;
-         if (mode != dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.SYSTEM
-                 && (!Boolean.TRUE.equals(info.get("supported"))
-                     || mode == dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.EFFICIENCY
-                         && !Boolean.TRUE.equals(info.get("hybrid"))))
-             return Component.translatable("vss.voxy_options.core_mode_unavailable", label);
-         return Component.translatable("vss.voxy_options.core_mode_topology", label,
-                 info.get("performanceCores"), info.get("efficiencyCores"));
-     }
+    private static int maxCoreMode() {
+        return Boolean.TRUE.equals(dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics().get("hybrid")) ? 3 : 2;
+    }
+
+    private static int configuredCoreMode(VSSClientConfig config) {
+        int mode = dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.fromName(config.predictionCoreMode).ordinal();
+        return mode <= maxCoreMode() ? mode : 0;
+    }
+
+    private static boolean usesReserve(int mode) {
+        return mode == 1 || mode == 2;
+    }
+
+    private static Component coreTooltip() {
+        var info = dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics();
+        return Component.translatable("vss.voxy_options.core_mode_topology",
+                Component.translatable("vss.voxy_options.prediction_core_mode.tooltip"),
+                info.get("performanceCores"), info.get("efficiencyCores"));
+    }
+
+    private static Component formatCoreMode(int value) {
+        return Component.translatable("vss.voxy_options.core_mode_" + coreMode(value).configName());
+    }
+
+    private static Object oldCpuPage() throws ReflectiveOperationException {
+        if (!Boolean.TRUE.equals(dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics().get("supported"))) return null;
+        Object clientStorage = oldStorage(VSSClientConfig.CONFIG, VSSVoxyOptionsIntegration::saveClientConfig);
+        Object mode = oldIntOption(clientStorage, "vss.voxy_options.prediction_core_mode", "vss.voxy_options.prediction_core_mode.tooltip",
+                "HIGH", 0, maxCoreMode(), 1, VSSVoxyOptionsIntegration::formatCoreMode,
+                (VSSClientConfig config, Integer value) -> config.predictionCoreMode = coreMode(value).configName(),
+                VSSVoxyOptionsIntegration::configuredCoreMode);
+        Object reserve = oldIntOption(clientStorage, "vss.voxy_options.prediction_reserved_cores", "vss.voxy_options.prediction_reserved_cores.tooltip",
+                "HIGH", 0, maximumPredictionThreads(), 1, VSSVoxyOptionsIntegration::formatReservedCores,
+                (VSSClientConfig config, Integer value) -> config.predictionReservedCores = value,
+                config -> config.predictionReservedCores);
+        VSSPredictionThreadOptions.linkReserve(mode, reserve);
+        return Class.forName(OLD_OPTION_PAGE).getConstructor(Component.class, ImmutableList.class)
+                .newInstance(Component.translatable("vss.voxy_options.advanced_cpu"), ImmutableList.of(oldGroup(mode, reserve)));
+    }
 
      private static Component formatReservedCores(int value) {
          return Component.translatable("vss.voxy_options.reserved_cores", value);
@@ -696,10 +726,18 @@ public final class VSSVoxyOptionsIntegration {
             Runnable save) throws ReflectiveOperationException {
         Object builder = invokeByName(configBuilder, "createIntegerOption", id(path));
         invokeByName(builder, "setName", Component.translatable(nameKey));
-        invokeByName(builder, "setTooltip", Component.translatable(tooltipKey));
+        invokeByName(builder, "setTooltip", path.equals("prediction_core_mode") ? coreTooltip() : Component.translatable(tooltipKey));
         invokeByName(builder, "setImpact", enumConstant(SODIUM08_OPTION_IMPACT, impact));
         invokeByName(builder, "setDefaultValue", defaultValue);
         invokeByName(builder, "setRange", min, max, step);
+        if (path.equals("prediction_reserved_cores")) {
+            var mode = id("prediction_core_mode");
+            Function<Object,Boolean> enabled = state -> {
+                try { return usesReserve((int)invokeByName(state, "readIntOption", mode)); }
+                catch (ReflectiveOperationException unavailable) { return usesReserve(configuredCoreMode(VSSClientConfig.CONFIG)); }
+            };
+            invokeByName(builder, "setEnabledProvider", enabled, new ResourceLocation[]{mode});
+        }
         invokeByName(builder, "setValueFormatter", sodium08Formatter(formatter));
         invokeByName(builder, "setStorageHandler", sodium08StorageHandler(save));
         invokeByName(builder, "setBinding", setter, getter);
@@ -990,15 +1028,7 @@ public final class VSSVoxyOptionsIntegration {
                             "vss.voxy_options.prediction_loading.tooltip", "HIGH",
                             (VSSClientConfig config, Boolean value) -> config.enablePredictionLoading = value,
                             config -> config.enablePredictionLoading),
-                    tierOption, threadOption,
-                     oldIntOption(clientStorage, "vss.voxy_options.prediction_core_mode", "vss.voxy_options.prediction_core_mode.tooltip",
-                             "HIGH", 0, 3, 1, VSSVoxyOptionsIntegration::formatCoreMode,
-                             (VSSClientConfig config, Integer value) -> config.predictionCoreMode = coreMode(value).configName(),
-                             config -> dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.fromName(config.predictionCoreMode).ordinal()),
-                     oldIntOption(clientStorage, "vss.voxy_options.prediction_reserved_cores", "vss.voxy_options.prediction_reserved_cores.tooltip",
-                             "HIGH", 0, maximumPredictionThreads(), 1, VSSVoxyOptionsIntegration::formatReservedCores,
-                             (VSSClientConfig config, Integer value) -> config.predictionReservedCores = value,
-                             config -> config.predictionReservedCores)));
+                    tierOption, threadOption));
 
             if (canEditLocalServerConfig()) {
                 Object serverStorage = oldStorage(VSSServerConfig.CONFIG, VSSVoxyOptionsIntegration::saveServerConfig);
@@ -1146,7 +1176,8 @@ public final class VSSVoxyOptionsIntegration {
             Function<S, T> getter) throws ReflectiveOperationException {
         Object builder = invokeStatic(Class.forName(OLD_OPTION_IMPL), "createBuilder", valueClass, storage);
         invokeByName(builder, "setName", Component.translatable(nameKey));
-        invokeByName(builder, "setTooltip", Component.translatable(tooltipKey));
+        invokeByName(builder, "setTooltip", nameKey.equals("vss.voxy_options.prediction_core_mode")
+                ? coreTooltip() : Component.translatable(tooltipKey));
         invokeByName(builder, "setControl", controlFactory);
         invokeByName(builder, "setBinding", setter, getter);
         invokeByName(builder, "setImpact", enumConstant(OLD_OPTION_IMPACT, impact));

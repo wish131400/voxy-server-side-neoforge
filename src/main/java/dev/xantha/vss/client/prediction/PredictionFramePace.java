@@ -28,7 +28,11 @@ public final class PredictionFramePace {
         recordFrame(System.nanoTime());
     }
 
+    private static volatile long frameId;
+    static long frameId() { return frameId; }
+
     static void recordFrame(long now) {
+        frameId++;
         long last = lastFrameNanos;
         lastFrameNanos = now;
         if (last == 0L) {
