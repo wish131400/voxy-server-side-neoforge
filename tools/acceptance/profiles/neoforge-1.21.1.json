@@ -9,7 +9,7 @@
     "arguments": [
       "compileJava"
     ],
-    "artifact": "vss-0.3.7-neoforge-1.21.1.jar"
+    "artifact": "vss-0.3.8-neoforge-1.21.1.jar"
   },
   "control": {
     "provider": "MineClient-Bridge",

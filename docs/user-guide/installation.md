@@ -20,6 +20,6 @@ Minecraft **1.21.1** / **NeoForge 21.1.x** / **Java 21**。
 - Sodium 兼容渲染环境
 - 可选但推荐(带宽压缩模组)：[ZstdNet](https://www.curseforge.com/minecraft/mc-mods/zstdnet)
 
-服务端不需要安装 Voxy。安装 VSS 的客户端与服务端应使用对应平台、同一次构建的 VSS；本仓库协议为 **53**。本仓库产物为 `vss-0.3.7-neoforge-1.21.1.jar`，不能与其他 Minecraft 版本或加载器互换。
+服务端不需要安装 Voxy。安装 VSS 的客户端与服务端应使用对应平台、同一次构建的 VSS；本仓库协议为 **53**。本仓库产物为 `vss-0.3.8-neoforge-1.21.1.jar`，不能与其他 Minecraft 版本或加载器互换。
 
-首次使用后配置位于 `config/`，详细设置见 [配置](configuration.md)。升级现有存档见 [0.3.7 升级说明](upgrade.md)；依赖组合见 [兼容范围](../compatibility/README.md)。
+首次使用后配置位于 `config/`，详细设置见 [配置](configuration.md)。升级现有存档见 [0.3.8 升级说明](upgrade.md)；依赖组合见 [兼容范围](../compatibility/README.md)。

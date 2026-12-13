@@ -10,7 +10,7 @@
 | --- | --- |
 | Minecraft / Java | 1.21.1 / Java 21 |
 | 加载器 | NeoForge 21.1.x |
-| VSS | 0.3.7；两端使用同次构建；协议 53 |
+| VSS | 0.3.8；两端使用同次构建；协议 53 |
 | Voxy 检查基线 | Voxy `0.2.15-beta`（NeoForge 1.21.1） |
 
 预测和真实体素共同由 Voxy 构网、细化与绘制。Voxy 分支的具体接口仍需匹配；名称相同或版本号接近不能代替实际验证。历史逐项适配清单见 [0.3.5 核对记录](../history/releases/release-0.3.5-mod-compatibility-20261006.md)，其中旧渲染器与旧配置说明按当时版本解读。
@@ -27,7 +27,7 @@
 
 该功能默认开启，可在 VSS 的 Embeddium/Sodium 设置页控制，需要临时关闭地图写入时执行 `/vssclient xaero disable`，恢复时执行 `/vssclient xaero enable`。执行 `/vssclient xaero reload` 会清除当前服务器所有维度的客户端列存在性记录并自动重新请求已有 LOD 缓存。
 
-Xaero 支持下限仍为 1.40.0。本次分别检查了 NeoForge 1.21.1 和 Forge 1.20.1 对应的 1.40.16、1.45.0、1.46.0 发布 JAR，写入、保存及来源识别接口均通过检查；其他版本和整合包组合仍需验证。反射接口不兼容时，Xaero 桥接会自动停用，不影响 VSS/Voxy 的 LOD 功能。当前状态见 [0.3.7 说明](../user-guide/upgrade.md#xaero-世界地图)。
+Xaero 支持下限仍为 1.40.0。本次分别检查了 NeoForge 1.21.1 和 Forge 1.20.1 对应的 1.40.16、1.45.0、1.46.0 发布 JAR，写入、保存及来源识别接口均通过检查；其他版本和整合包组合仍需验证。反射接口不兼容时，Xaero 桥接会自动停用，不影响 VSS/Voxy 的 LOD 功能。当前状态见 [0.3.8 说明](../user-guide/upgrade.md#xaero-世界地图)。
 
 ## 地形模组版本与史诗地形
 

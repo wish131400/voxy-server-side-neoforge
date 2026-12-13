@@ -2,7 +2,7 @@
 
 Voxy Server Side（VSS）让服务端读取、生成、缓存并发送真实远景列，减少客户端重复生成与下载。客户端还可使用 Rust / Java 预测远处地形、完整植被和地表结构；真实数据与预测体素共同交给 Voxy 构网、细化和渲染，真实数据优先。
 
-[文档目录](docs/README.md) · [0.3.7 更新日志](CHANGELOG.md) · [升级说明](docs/user-guide/upgrade.md) · [下载](https://www.curseforge.com/minecraft/mc-mods/voxy-server-side-forge-neoforge)
+[文档目录](docs/README.md) · [0.3.8 更新日志](CHANGELOG.md) · [升级说明](docs/user-guide/upgrade.md) · [下载](https://www.curseforge.com/minecraft/mc-mods/voxy-server-side-forge-neoforge)
 
 ## 版本
 
@@ -10,9 +10,9 @@ Voxy Server Side（VSS）让服务端读取、生成、缓存并发送真实远�
 | --- | --- |
 | Minecraft / Java | 1.21.1 / Java 21 |
 | 加载器 | NeoForge 21.1.x |
-| VSS | 0.3.7；协议 53 |
+| VSS | 0.3.8；协议 53 |
 | Voxy 检查基线 | Voxy `0.2.15-beta`（NeoForge 1.21.1） |
-| 标准安装包 | `vss-0.3.7-neoforge-1.21.1.jar` |
+| 标准安装包 | `vss-0.3.8-neoforge-1.21.1.jar` |
 
 客户端可选择不安装 VSS，仍可加入安装 VSS 的服务器并正常游玩；使用 VSS 功能时，两端使用对应平台、同一次构建的 VSS。标准产物位于 `lib/`；不同加载器的 JAR 不能互换。具体 Voxy 与地形模组版本见 [兼容范围](docs/compatibility/README.md)。
 

@@ -12,7 +12,7 @@
       "-PmcTarget=26.1.2",
       "compileJava"
     ],
-    "artifact": "vss-0.3.7-fabric-26.1.2.jar"
+    "artifact": "vss-0.3.8-fabric-26.1.2.jar"
   },
   "control": {
     "provider": "MineClient-Bridge",
