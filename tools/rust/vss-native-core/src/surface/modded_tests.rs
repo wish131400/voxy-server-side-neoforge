@@ -40,7 +40,7 @@ fn released_bwg_rules_match_java_codec_and_bytecode_oracle() {
         let surface=Surface::new(&mut terrain,&doc,&mut palette).unwrap();
         for sample in row["samples"].as_array().unwrap() {
             let p=[sample[0].as_i64().unwrap()as i32,sample[1].as_i64().unwrap()as i32,sample[2].as_i64().unwrap()as i32];
-            let context=Context {p,biome:"minecraft:plains",cold:false,steep:false,depth:3,
+            let context=Context {p,biome:"minecraft:plains",cold:false,steep:super::Steepness::Known(false),depth:3,
                 secondary:0.,above:1,below:10,water:i32::MIN,min_surface:-64};
             let actual=surface.rule(&surface.rule,&terrain.graph,&context);
             let expected=sample[3].as_str().map(|name|palette.named(name).unwrap());
@@ -88,7 +88,7 @@ fn weighted_rules_keep_cold_secondary_and_biome_predicates_on_full_path() {
     let mut palette=Palette::from_json(&doc["block_definitions"]).unwrap();
     let surface=Surface::new(&mut terrain,&doc,&mut palette).unwrap();
     for cold in [true,false] {
-        let context=Context {p:[-17,90,31],biome:"minecraft:plains",cold,steep:false,depth:3,
+        let context=Context {p:[-17,90,31],biome:"minecraft:plains",cold,steep:super::Steepness::Known(false),depth:3,
             secondary:0.,above:1,below:10,water:i32::MIN,min_surface:-64};
         assert_eq!(surface.rule(&surface.rule,&terrain.graph,&context),Some(palette.named(if cold{"minecraft:snow_block"}else{"minecraft:granite"}).unwrap()));
     }
@@ -102,7 +102,7 @@ fn ac_biome_rejects_unknown_context_and_preserves_dimension_and_y_guards() {
     assert!(parse_condition(&rule,&mut terrain.graph,&doc,-64,384,0).is_err());
     doc["vss_java_surface_dimension"]=json!("minecraft:the_nether");
     let condition=parse_condition(&rule,&mut terrain.graph,&doc,-64,384,0).unwrap();
-    let mut context=Context {p:[-1,20,-5],biome:"minecraft:plains",cold:false,steep:false,
+    let mut context=Context {p:[-1,20,-5],biome:"minecraft:plains",cold:false,steep:super::Steepness::Known(false),
         depth:3,secondary:0.,above:1,below:10,water:i32::MIN,min_surface:-64};
     assert!(!condition.matches(&terrain.graph,&context));
     context.p[1]=51;

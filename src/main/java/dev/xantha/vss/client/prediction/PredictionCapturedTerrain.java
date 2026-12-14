@@ -167,6 +167,33 @@ final class PredictionCapturedTerrain {
         return changed;
     }
 
+    // One grid worker walks contiguous runs of the same immutable capture. Cache misses too.
+    // Publish invalidation after each leaf write, including writes during an in-flight read.
+    private volatile long leafRevision;
+    final class GridReader {
+        private long revision = -1;
+        private int chunkX, chunkZ;
+        private Node leaf;
+
+        private Node read(int x, int z) {
+            if (!available) return null;
+            long stamp = leafRevision;
+            if (revision != stamp || chunkX != x >> 4 || chunkZ != z >> 4) {
+                Node current = get(key(x >> 4, z >> 4, 0));
+                chunkX = x >> 4;
+                chunkZ = z >> 4;
+                leaf = current;
+                revision = stamp;
+            }
+            return leaf;
+        }
+
+        ClientColumnSample exact(int x, int z) {
+            Node node = read(x, z);
+            return node == null ? null : node.columns[(z & 15) * 16 + (x & 15)];
+        }
+    }
+
     ClientColumnSample exact(int x, int z) {
         if (!available) return null;
         Node node = get(key(Math.floorDiv(x, 16), Math.floorDiv(z, 16), 0));
@@ -175,14 +202,18 @@ final class PredictionCapturedTerrain {
 
     /** Area ownership follows the mesher's north-west column, including negative coordinates. */
     ClientColumnSample sample(int x, int z, int step, ClientColumnSample fallback) {
+        return sample(x, z, step, fallback, null);
+    }
+
+    ClientColumnSample sample(int x, int z, int step, ClientColumnSample fallback, GridReader reader) {
         if (!available) return fallback;
         if ((fallback.flags() & ClientColumnSample.FLAG_CAPTURE_MIP) != 0) return fallback;
-        if (step <= 1) { var exact = exact(x, z); return exact == null ? fallback : exact; }
+        if (step <= 1) { var exact = reader == null ? exact(x, z) : reader.exact(x, z); return exact == null ? fallback : exact; }
         if ((step & (step - 1)) != 0 || step > (16 << LEVELS)) return fallback;
         long area = (long) step * step;
         Summary summary;
         if (step < 16) {
-            Node leaf = get(key(Math.floorDiv(x, 16), Math.floorDiv(z, 16), 0));
+            Node leaf = reader == null ? get(key(x >> 4, z >> 4, 0)) : reader.read(x, z);
             if (leaf == null) return fallback;
             int sx = Math.floorMod(Math.floorDiv(x, step) * step, 16);
             int sz = Math.floorMod(Math.floorDiv(z, step) * step, 16);
@@ -250,6 +281,7 @@ final class PredictionCapturedTerrain {
             regions.put(regionKey(key), true);
             trimRegions();
             retain(key, node);
+            if (key.detail() == 0) leafRevision++;
             var flight=decoding.get(key);
             if(flight!=null)flight.complete(node);
         }
@@ -286,7 +318,7 @@ final class PredictionCapturedTerrain {
         return "captures={bytes=" + bytes + ",entries=" + cache.size() + ",updates=" + updates
                 + ",reads=" + reads + ",evictions=" + evictions + ",coalescedReads="+coalescedReads+",decoding="+decoding.size()+"}";
     }
-    synchronized void clear() { generation++;cache.clear(); regions.clear();decoding.clear(); bytes = 0; }
+    synchronized void clear() { generation++; cache.clear(); leafRevision++; regions.clear();decoding.clear(); bytes = 0; }
 
     private static void writeSamples(DataOutputStream out, ClientColumnSample[] samples,
                                      PredictionCacheMappings mappings, PredictionBlockMappings blockMappings) throws IOException {

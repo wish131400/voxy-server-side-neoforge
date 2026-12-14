@@ -45,17 +45,22 @@ final class PredictionFarDecorations {
     PredictionVoxySource.Tile build(PredictionVoxySource.Tile base,
             dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities,boolean trees,
             LongPredicate captured,BooleanSupplier current) {
-        return build(base,cities,trees,captured,current,true);
+        return build(base,cities,trees,captured,current,true,null);
     }
     /** Publish template coverage without executing the remaining exact placement graph. */
     PredictionVoxySource.Tile preview(PredictionVoxySource.Tile base,
             dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities,boolean trees,
             LongPredicate captured,BooleanSupplier current) {
-        return build(base,cities,trees,captured,current,false);
+        return preview(base,null,cities,trees,captured,current);
+    }
+    PredictionVoxySource.Tile preview(PredictionVoxySource.Tile base, ClientColumnSample[] ground,
+            dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities,boolean trees,
+            LongPredicate captured,BooleanSupplier current) {
+        return build(base,cities,trees,captured,current,false,ground);
     }
     private PredictionVoxySource.Tile build(PredictionVoxySource.Tile base,
             dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities,boolean trees,
-            LongPredicate captured,BooleanSupplier current,boolean complete) {
+            LongPredicate captured,BooleanSupplier current,boolean complete,ClientColumnSample[] ground) {
         long start=System.nanoTime();
         var session=models(current).session();
         try(var scope=session.enter(current,captured,base)) {
@@ -63,21 +68,24 @@ final class PredictionFarDecorations {
                     // A coarse preview used resident columns, not the final anchor sampler.
                     || complete && !base.surfaceComplete() && base.decorationStep() >= 4
                     || PredictionDecorationRange.partial(base);
-            if (!complete && base.step()>=4) session.usePreviewGround();
-            var scattered=regenerate ? session.generate(base.baseX(),base.baseZ(),base.span(),Math.min(16,base.step()),true) : null;
+            // A busy neighbouring chunk can defer the entire build. Resolve it before projecting crowns.
             var fallback=complete && !base.surfaceComplete() ? vegetation().tileForRendering(base.baseX(),base.baseZ(),base.span(),1,trees,captured,current)
                     : PredictionVegetation.Tile.EMPTY;
+            if (trees && regenerate && !complete && base.step()>=4) session.usePreviewGround();
+            else if (trees && regenerate && !complete && ground != null && terrain instanceof RustTerrainSampler rust)
+                session.useAnchorGrid(rust, ground);
+            var scattered=trees && regenerate ? session.generateForDisplay(base.baseX(),base.baseZ(),base.span(),Math.min(16,base.step())) : null;
             var retained=base.withVegetation(fallback,cities,complete);
             if(scattered!=null) {
-                woodyAnchors.add(scattered.anchors().stream().filter(a->a.model().woody()).count());
+                woodyAnchors.add(session.woodyCount);
                 scatteredBoxes.add(scattered.boxes().size());
             }
             var boxes=new PredictionVoxyBoxes.Builder();
             // City box offsets retain their documented prefix; actual fallback edits win over scattered templates.
             boxes.addRange(retained.features(),0,retained.cityFeatures());
             if(scattered!=null) {
-                if(trees)for(var b:scattered.boxes())boxes.add(b.minX(),b.minY(),b.minZ(),b.maxX(),b.maxY(),b.maxZ(),b.state());
-            } else boxes.addRange(base.features(),base.cityFeatures(),base.cityFeatures()+base.templateFeatures());
+                boxes.addAll(scattered.boxes());
+            } else if(!regenerate) boxes.addRange(base.features(),base.cityFeatures(),base.cityFeatures()+base.templateFeatures());
             int templateFeatures=boxes.size()-retained.cityFeatures();
             // A geometric upgrade replaces templates; completed fallback placement stays immutable.
             if(base.approximateDecorations() && (base.surfaceComplete() || !complete))

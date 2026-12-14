@@ -12,6 +12,16 @@ final class PredictionFlightCoverage {
     private double dx,dz;
     private long last;
     private double speed;
+    private volatile Approach approach;
+
+    // Publish one coherent direction to workers. Never carry a turn or teleport into a new job.
+    private record Approach(double x, double z, long time) {}
+    boolean approaching(double cameraX, double cameraZ, int x, int z, int span, int radius, long now) {
+        var lead = approach;
+        return lead != null && now-lead.time <= 250_000_000L && span <= 128 && radius > 0
+                && PredictionFarPolicy.outside(cameraX,cameraZ,x,z,span,radius)
+                && !PredictionFarPolicy.outside(cameraX+lead.x,cameraZ+lead.z,x,z,span,radius);
+    }
 
     boolean move(double x, double z, long now) {
         double distance = Math.hypot(x,z);
@@ -25,10 +35,13 @@ final class PredictionFlightCoverage {
         speed=jump ? 0 : Math.min(rate,2400);
         dx=distance>0 ? x/distance : 0;
         dz=distance>0 ? z/distance : 0;
+        // Look ahead at most half a second, bounded to three 128-block tiles.
+        double lead = Math.min(384, speed * .5);
+        approach = cruise ? new Approach(dx*lead,dz*lead,now) : null;
         return jump;
     }
 
-    void reset() { last=0; speed=0; dx=dz=0; }
+    void reset() { approach=null; last=0; speed=0; dx=dz=0; }
     boolean flying() { return speed>=96; }
     int planTolerance(VssLodLayout layout) {
         return flying() ? Math.max(128,Math.min(Math.min(512,layout.maxDistanceBlocks()/4),(int)(speed*.25))) : 128;

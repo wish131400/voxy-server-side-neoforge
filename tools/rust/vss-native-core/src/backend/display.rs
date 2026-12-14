@@ -127,18 +127,20 @@ impl World {
             points.push((xx, zz));
         }
         if missing == u64::MAX { return self.display_points(&points); }
+        let mut observed = None;
         let count = missing.count_ones();
         let probes = if step >= 4 { 36 } else { 32 };
         if count > probes && !self.terrain.graph.requires_complete_column_order() {
-            if let Some(grid) = self.adaptive_display_grid(&points)? {
+            if let Some(grid) = self.adaptive_display_grid(&points, &mut observed)? {
                 self.display_queries[0].fetch_add(count as u64, Ordering::Relaxed);
                 self.display_queries[2].fetch_add(1, Ordering::Relaxed);
                 return Ok(grid);
             }
         }
-        let indices: Vec<_> = (0..64).filter(|&i| missing & (1u64 << i) != 0).collect();
-        let requests: Vec<_> = indices.iter().map(|&i| points[i]).collect();
         let mut result = vec![SurfaceColumn { values: [0; 10] }; 64];
+        let known = Self::restore_probes(observed, &mut result);
+        let indices: Vec<_> = (0..64).filter(|&i| missing & !known & (1u64 << i) != 0).collect();
+        let requests: Vec<_> = indices.iter().map(|&i| points[i]).collect();
         for (i, value) in indices.into_iter().zip(self.display_points(&requests)?) {
             result[i] = value;
         }
@@ -181,30 +183,36 @@ impl World {
             }
         }
         let adaptive_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[2]);
-        let adaptive = self.adaptive_display_grid(points)?;
+        let generation = self.color_generation.load(Ordering::Acquire);
+        let mut observed = None;
+        let adaptive = self.adaptive_display_grid(points, &mut observed)?;
         adaptive_scope.finish();
         if let Some(grid) = adaptive {
             self.display_queries[2].fetch_add(1, Ordering::Relaxed);
             return Ok(grid);
         }
-        let generation = self.color_generation.load(Ordering::Acquire);
         let mut result = vec![SurfaceColumn { values: [0; 10] }; points.len()];
+        let known = Self::restore_probes(observed, &mut result);
         let group_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[3]);
         let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let mut cached = known;
         {
             let cache = self
                 .display_columns
                 .lock()
                 .map_err(|_| "display cache lock")?;
             for (i, &(x, z)) in points.iter().enumerate() {
+                if known & (1u64 << i) != 0 { continue; }
                 if let Some(value) = cache.get(&(x, z)).copied() {
-                    self.display_queries[1].fetch_add(1, Ordering::Relaxed);
+                    cached |= 1u64 << i;
                     result[i] = value;
                 } else {
                     groups.entry((x >> 4, z >> 4)).or_default().push(i);
                 }
             }
         }
+        let hits = (cached ^ known).count_ones();
+        if hits != 0 { self.display_queries[1].fetch_add(hits as u64, Ordering::Relaxed); }
         group_scope.finish();
         // This workspace is used only by biome routing/record colors in Raw mode.
         // Density traversal keeps its separate Job workspace. Reuse one lazy
@@ -220,7 +228,7 @@ impl World {
             let hint_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[4]);
             let eligible = !self.terrain.graph.requires_complete_column_order()
                 && !self.adjustments.contains_key(&(cx, cz));
-            if biome_scratch.is_none() { biome_scratch = Some(self.terrain.graph.raw_scratch()?); }
+            if biome_scratch.is_none() { biome_scratch = Some(self.take_raw_work()?); }
             let scratch = biome_scratch.as_mut().unwrap();
             // This hint only selects the exact route; it can never authorize
             // an approximation. Avoid per-column speculative work in regions
@@ -246,13 +254,21 @@ impl World {
                     None => self.terrain.job(cx * 16, cz * 16, false)?,
                 }
             } else if eligible {
-                let mut pool = self.display_work.lock().map_err(|_| "display work lock")?;
-                match pool
-                    .iter()
-                    .position(|(k, _)| *k == (cx, cz))
-                    .and_then(|i| pool.remove(i))
-                {
-                    Some((_, work)) => Job::resume(&self.terrain, work),
+                // Only move entries under the lock. A cold graph setup can be expensive.
+                let parked = {
+                    let mut pool = self.display_work.lock().map_err(|_| "display work lock")?;
+                    if let Some(i) = pool.iter().position(|(key, _)| *key == (cx, cz)) {
+                        pool.remove(i)
+                    } else if pool.len() >= 8 {
+                        pool.pop_front()
+                    } else { None }
+                };
+                match parked {
+                    Some((key, work)) => {
+                        let mut job = Job::resume(&self.terrain, work);
+                        if key != (cx, cz) { job.reset_display_chunk(cx * 16, cz * 16)?; }
+                        job
+                    }
                     None => self.terrain.job(cx * 16, cz * 16, false)?,
                 }
             } else {
@@ -309,21 +325,22 @@ impl World {
                 let work = job.park();
                 if work.retained_bytes() <= 2 * 1024 * 1024 {
                     let mut pool = self.display_work.lock().map_err(|_| "display work lock")?;
-                    while pool.len() >= 8 {
-                        pool.pop_front();
-                    }
+                    let retired = if pool.len() >= 8 { pool.pop_front() } else { None };
                     pool.push_back(((cx, cz), work));
+                    drop(pool);
+                    drop(retired);
                 }
             }
         }
+        if let Some(work) = biome_scratch { self.return_raw_work(work)?; }
         let _store_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[8]);
         let mut cache = self
             .display_columns
             .lock()
             .map_err(|_| "display cache lock")?;
         if generation == self.color_generation.load(Ordering::Acquire) {
-            for (&p, &value) in points.iter().zip(&result) {
-                cache.insert(p, value);
+            for (i, (&p, &value)) in points.iter().zip(&result).enumerate() {
+                if cached & (1u64 << i) == 0 { cache.insert(p, value); }
             }
         }
         Ok(result)
@@ -385,7 +402,6 @@ impl World {
         // Summarize the three visible material depths instead of filling a
         // column and locating four independent neighbour tops. Steep rules
         // retain a local density slope test, with the same original graph.
-        let steep = job.display_steep(x, y, z);
         let materials = self.surface.display_materials(
             t,
             x,
@@ -395,7 +411,7 @@ impl World {
             name,
             biome,
             &self.colors,
-            steep,
+            || job.display_steep(x, y, z),
         );
         if materials
             .iter()
@@ -428,6 +444,10 @@ impl World {
         boundary_scope.finish();
         let biome_scope=crate::prof::Scope::new(&crate::prof::DISPLAY[10]);
         let (fluid_y, fluid) = t.preview_fluid(floor);
+        // A dry basin below sea level needs its real floor and local water level.
+        if fluid == 1 && !job.preview_has_water(x, fluid_y - 1, z) {
+            return Ok(None);
+        }
         if floor != t.min_y && !self.display_liquids_supported()
             && !job.display_fluid_band_matches(x, z, floor, fluid_y, fluid) {
             return Ok(None);
@@ -455,7 +475,7 @@ impl World {
         } else {
             self.surface.display_materials(t, x, z, floor,
                 if fluid == 0 { i32::MIN } else { fluid_y }, name, biome,
-                &self.colors, job.display_steep(x, floor - 1, z))
+                &self.colors, || job.display_steep(x, floor - 1, z))
         };
         if floor != t.min_y && materials.iter().any(|&id| self.palette.is_air(id) || self.palette.fluid(id)) {
             return Ok(None);
@@ -474,7 +494,18 @@ impl World {
          self.display_queries[4].load(Ordering::Relaxed)]
     }
 
-    fn adaptive_display_grid(&self, points: &[(i32, i32)]) -> Result<Option<Vec<SurfaceColumn>>> {
+    // Rejected interpolation still leaves exact display observations for this request.
+    fn restore_probes(observed: Option<(u64,Vec<SurfaceColumn>)>, result: &mut [SurfaceColumn]) -> u64 {
+        let Some((mask, rows)) = observed else { return 0; };
+        let mut bits = mask;
+        for row in rows {
+            result[bits.trailing_zeros() as usize] = row;
+            bits &= bits - 1;
+        }
+        mask
+    }
+
+    fn adaptive_display_grid(&self, points: &[(i32, i32)], observed: &mut Option<(u64,Vec<SurfaceColumn>)>) -> Result<Option<Vec<SurfaceColumn>>> {
         if points.len() != 64
             || points
                 .iter()
@@ -517,6 +548,9 @@ impl World {
         // probes consistently under the visual policy; the Java caller still
         // retains its exact cells, and these results never enter exact caches.
         let values = self.display_points_impl(&probes)?;
+        let mask = indices.iter().fold(0u64, |bits, &i| bits | (1u64 << i));
+        *observed = Some((mask, values));
+        let values = &observed.as_ref().unwrap().1;
         let first = values[0].values;
         if first[3] & (1 << 29) != 0
             || first[3] & (1 << 26) == 0
@@ -538,7 +572,7 @@ impl World {
             return Ok(None);
         }
         let mut result = vec![SurfaceColumn { values: first }; 64];
-        for (&i, &v) in indices.iter().zip(&values) {
+        for (&i, &v) in indices.iter().zip(values) {
             result[i] = v;
         }
         let heights = [
@@ -572,7 +606,7 @@ impl World {
             [result[0].values[9], result[7].values[9], result[56].values[9], result[63].values[9]],
         ];
         for i in 0..64 {
-            if !indices.contains(&i) {
+            if mask & (1u64 << i) == 0 {
                 let y = height(i).round() as i32;
                 result[i].values[0] = y;
                 result[i].values[1] = if first[2] == 0 { y } else { first[1] };
@@ -589,7 +623,7 @@ impl World {
             let t = &self.terrain;
             let mut scratch = t.graph.raw_scratch()?;
             for i in 0..64 {
-                if indices.contains(&i) { continue; }
+                if mask & (1u64 << i) != 0 { continue; }
                 let (x,z) = points[i];
                 for y in [result[i].values[0], result[i].values[1] - 1] {
                     let mut q = zoom_quart(self.zoom_seed,[x,y,z]);

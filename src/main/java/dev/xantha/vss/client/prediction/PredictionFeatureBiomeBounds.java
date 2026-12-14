@@ -60,7 +60,9 @@ final class PredictionFeatureBiomeBounds {
                         if (Modifier.isStatic(field.getModifiers())) continue;
                         if (net.minecraft.util.valueproviders.IntProvider.class.isAssignableFrom(field.getType())) {
                             field.setAccessible(true);
-                            if (!intProvider(field.get(modifier),pristine)) return Plan.UNKNOWN;
+                            Object provider = field.get(modifier);
+                            if (!intProvider(provider,pristine) && !(modifier instanceof CountPlacement
+                                    && PredictionWeightedCount.known(provider,pristine))) return Plan.UNKNOWN;
                         } else if (net.minecraft.world.level.levelgen.heightproviders.HeightProvider.class.isAssignableFrom(field.getType())) {
                             field.setAccessible(true); Object height=field.get(modifier);
                             if ((height.getClass()!=UniformHeight.class && height.getClass()!=ConstantHeight.class)

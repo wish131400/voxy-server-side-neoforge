@@ -69,7 +69,12 @@ class PredictionFarDecorationTest {
         org.mockito.Mockito.when(sampler.cacheBiomes()).thenReturn(List.of(dry.biome()));
         var catalog=new PredictionFarDecoration(sampler,true,8);
         var model=new PredictionFarDecoration.Template(List.of(new PredictionFarDecoration.Span(0,0,0,6,Blocks.OAK_LOG.defaultBlockState())),6,true,Set.of());
-        catalog.biomeRules.put(0,List.of(new PredictionFarDecoration.Rule(123,4,List.of(new PredictionFarDecoration.Choice(null,4,List.of(model))),true)));
+        var tiny=new PredictionFarDecoration.Template(List.of(new PredictionFarDecoration.Span(0,0,0,1,
+                Blocks.DANDELION.defaultBlockState())),1,false,Set.of());
+        var treeChoice=new PredictionFarDecoration.Choice(null,4,List.of(model));
+        var smallChoice=new PredictionFarDecoration.Choice(null,4,List.of(tiny));
+        catalog.biomeRules.put(0,List.of(new PredictionFarDecoration.Rule(123,8,List.of(treeChoice,smallChoice),true),
+                new PredictionFarDecoration.Rule(456,4,List.of(smallChoice),false)));
         var session=catalog.session();
         try(var scope=session.enter(()->true,c->false,bare)) {
             session.usePreviewGround();
@@ -78,6 +83,11 @@ class PredictionFarDecorationTest {
             assertFalse(result.boxes().isEmpty(),()->"accepted="+session.accepted+", emitted="+session.emitted);
             assertFalse(result.anchors().stream().anyMatch(a->a.z()>=0 && a.z()<64 && a.x()>=4160 && a.x()<4288));
             assertTrue(result.anchors().stream().allMatch(a->a.y()==64));
+            assertTrue(session.tinyOmitted>0);
+            // Compare full page selection against the streaming production preview, including mixed rules.
+            var streamed=session.generateForDisplay(4096,0,512,16);
+            assertEquals(result.boxes(),streamed.boxes());
+            assertEquals(result.anchors().size(),session.woodyCount);
             org.mockito.Mockito.verify(sampler,org.mockito.Mockito.never()).sampleDisplay(org.mockito.Mockito.anyInt(),org.mockito.Mockito.anyInt());
         }
     }

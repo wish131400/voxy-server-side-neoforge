@@ -14,6 +14,23 @@ import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 import org.junit.jupiter.api.*;
 
 class PredictionFarReuseTest {
+    @Test void exactLeadOnlyForSmallIncomingTilesDuringSteadyFlight() {
+        var flight = new PredictionFlightCoverage();
+        long now = 1_000_000_000L;
+        flight.move(0,0,now-100_000_000L);
+        flight.move(40,0,now-50_000_000L);
+        flight.move(40,0,now);
+        assertTrue(flight.approaching(0,0,1536,-64,128,1024,now));
+        assertFalse(flight.approaching(0,0,-1664,-64,128,1024,now));
+        assertFalse(flight.approaching(0,0,1536,-64,256,1024,now));
+        assertFalse(flight.approaching(0,0,1536,-64,128,1024,now+300_000_000L));
+        flight.move(0,40,now+50_000_000L);
+        assertFalse(flight.approaching(0,0,1536,-64,128,1024,now+50_000_000L));
+        flight.move(0,40,now+100_000_000L);
+        assertTrue(flight.approaching(0,0,-64,1536,128,1024,now+100_000_000L));
+        flight.move(0,0,now+150_000_000L);
+        assertFalse(flight.approaching(0,0,-64,1536,128,1024,now+150_000_000L));
+    }
     @BeforeAll static void bootstrap(){TerrainPredictionFixtures.bootstrap();}
     @Test void javaPlanWrapsSurfaceOnceAndKeepsOriginalGeneratorStages() {
         var profile=new DimensionProfile(Level.OVERWORLD.location(),42,-64,384,"noise","overworld",1);

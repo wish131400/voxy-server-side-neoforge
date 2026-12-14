@@ -664,6 +664,7 @@ public final class VoxyPredictionBridge {
             }
             if (mc.player != null) {
                 var look = mc.player.getLookAngle();
+                ctx.vanillaRadius = mc.options.getEffectiveRenderDistance() * 16;
                 ctx.view = new Maintenance(mc.player.getX(), mc.player.getZ(),
                         Math.max(distance, (int) Math.ceil(desired * 512)) + 1024);
                 if (ctx.dirty instanceof VoxyPendingSections indexed) {
@@ -779,6 +780,11 @@ public final class VoxyPredictionBridge {
                     ctx.withdrawals.addAll(positions);
                 }
                 ctx.dirty.addAll(ctx.requested.keySet());
+                if (ctx.dirty instanceof VoxyPendingSections queue) {
+                    var camera = ctx.view;
+                    if (enabled && camera != null) queue.restoreRing(camera.x(), camera.z(), ctx.vanillaRadius);
+                    else queue.cancelRestore();
+                }
                 ctx.flushUpdates();
             }
         }
@@ -1164,6 +1170,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
         final java.util.concurrent.ConcurrentLinkedQueue<Long> withdrawals = new java.util.concurrent.ConcurrentLinkedQueue<>();
         float distance = Float.NaN;
         volatile Object renderSystem;
+        volatile int vanillaRadius = 192;
         volatile Maintenance view;
         volatile long nextMaintenance;
         volatile int nativeMeshBacklog = -1;

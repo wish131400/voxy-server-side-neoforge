@@ -70,6 +70,20 @@ final class PredictionFarPlacementCount {
     };
     private static final Optional<MethodHandle> RARITY = rarity();
 
+    // Only a pristine first filter can reject before the placement transaction.
+    private static final boolean PRECHECK_RARITY = RARITY.isPresent() && PredictionPlacementExecutor.available()
+            && PredictionPlacementExecutor.unmodified(RarityFilter.class);
+
+    static boolean firstRarityRejects(PlacedFeature feature, net.minecraft.world.level.levelgen.WorldgenRandom random,
+                                       long seed, int index, int step, BlockPos origin) {
+        if (!PRECHECK_RARITY || feature.placement().isEmpty()) return false;
+        var first = feature.placement().get(0);
+        if (first.getClass() != RarityFilter.class) return false;
+        // Each feature reseeds independently. The normal path replays this draw on acceptance.
+        random.setFeatureSeed(seed, index, step);
+        return sample(first, random, origin) == 0;
+    }
+
     private static Optional<MethodHandle> rarity() {
         var fields = Arrays.stream(RarityFilter.class.getDeclaredFields()).filter(field ->
                 !Modifier.isStatic(field.getModifiers()) && field.getType() == int.class).toList();

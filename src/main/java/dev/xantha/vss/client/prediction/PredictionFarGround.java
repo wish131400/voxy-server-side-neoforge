@@ -30,6 +30,26 @@ final class PredictionFarGround {
         long key = (long)x << 32 | z & 0xffffffffL;
         return points.get(key, () -> sampler.sampleDisplay(x, z), check);
     }
+    ClientColumnSample[] edge(int gx, int gz, long mask, Runnable check) {
+        long key = (long)Math.floorDiv(gx,8) << 32 | Math.floorDiv(gz,8) & 0xffffffffL;
+        var cached = pages.peek(key);
+        if (cached != null) return cached;
+        int[] positions = new int[Long.bitCount(mask)*2];
+        int n = 0;
+        for (long bits=mask;bits!=0;bits&=bits-1) {
+            int i=Long.numberOfTrailingZeros(bits), cx=gx+i%8, cz=gz+i/8;
+            long root=root(cx,cz);
+            positions[n++]=x(cx,root);
+            positions[n++]=z(cz,root);
+        }
+        check.run();
+        var result=new ClientColumnSample[64];
+        ((RustTerrainSampler)sampler).sampleDisplayPoints(positions,n/2,result);
+        // Expand backwards so the compact native output can be reused in place.
+        for (long bits=mask;bits!=0;bits^=Long.highestOneBit(bits))
+            result[63-Long.numberOfLeadingZeros(bits)]=result[(n-=2)/2];
+        return result;
+    }
     private ClientColumnSample[] build(int gx, int gz, Runnable check) {
         int[] positions = new int[128];
         for (int i = 0; i < 64; i++) {

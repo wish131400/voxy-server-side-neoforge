@@ -63,8 +63,32 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                     terrainBytes, previous.surfaceComplete, cityFeatures,null,previous.approximateDecorations,previous.decorationStep,previous.templateFeatures);
         }
 
+        // The terrain dependency halo is much wider than a single edited chunk.
+        // Keep unaffected exact blocks as partial evidence until placement finishes.
+        Tile afterLocalEdit(Tile old, java.util.function.LongPredicate edited) {
+            if (surfaceComplete || old == null || old.approximateDecorations || !old.hasVegetation()
+                    || !key.equals(old.key) || baseX != old.baseX || baseZ != old.baseZ || span != old.span) return this;
+            var previous = old.boxes();
+            var keep = new PredictionVoxyBoxes.Builder();
+            long last = Long.MIN_VALUE;
+            boolean excluded = false;
+            for (int i=old.cityFeatures; i<previous.size(); i++) {
+                int cx=(baseX+previous.coordinate(i,0))>>4, cz=(baseZ+previous.coordinate(i,2))>>4;
+                long chunk=((long)cx<<32) | (cz & 0xffffffffL);
+                if (chunk!=last) { last=chunk; excluded=edited.test(chunk); }
+                if (excluded) continue;
+                // Exact placement normally emits one column. Never carry a box across an edit boundary.
+                if (((baseX+previous.coordinate(i,3)-1)>>4)!=cx || ((baseZ+previous.coordinate(i,5)-1)>>4)!=cz) continue;
+                keep.addRange(previous,i,i+1);
+            }
+            if (keep.size()==0) return this;
+            var retained = boxes().retainVegetation(cityFeatures, keep.build(), 0);
+            return new Tile(key,baseX,baseZ,span,axis,step,columns,retained,terrainBytes,false,cityFeatures);
+        }
+
         boolean needsDecorationRefinement() { return approximateDecorations && decorationStep > step; }
         // Retained crowns keep their original grid even when the ground has refined.
+        int templatePriority() { return approximateDecorations ? Math.max(step, decorationStep) : step; }
         boolean templateFits(int voxelStep) {
             return !approximateDecorations || Math.min(16, decorationStep) <= 2 * voxelStep;
         }
@@ -124,6 +148,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         List<Tile> snapshot;
         synchronized (this) { if (closed) return null; snapshot=intersect(bx,bz,16); }
         if (snapshot.isEmpty()) return null;
+        var templateTiles=snapshot.stream().filter(t -> t.approximateDecorations() || t.surfaceComplete())
+                .sorted(TEMPLATE_ORDER).toList();
         var featureTiles=snapshot.stream().filter(Tile::surfaceComplete).toList();
         // Cull boxes once per chunk; do not walk an entire distant forest for each map pixel.
         record Feature(Box box, boolean city,boolean template) { }
@@ -144,7 +170,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             for (Tile t:snapshot) if (covers(t,wx,wz)) { owner=t; break; }
             if (owner==null) return null; // never turn unknown portions of a chunk into saved air
             for (Tile t:featureTiles) if (covers(t,wx,wz)) { plants=t; break; }
-            for(Tile t:snapshot) if((t.approximateDecorations() || t.surfaceComplete()) && covers(t,wx,wz)) {templates=t;break;}
+            for(Tile t:templateTiles) if(covers(t,wx,wz)) {templates=t;break;}
             int cx=Math.floorDiv(wx-owner.baseX(),owner.step()), cz=Math.floorDiv(wz-owner.baseZ(),owner.step());
             Column column=owner.columns()[cz*owner.axis()+cx];
             var base=terrainPixels.computeIfAbsent(column,c -> new XaeroPredictionBridge.Pixel(c.runs().stream()
@@ -177,12 +203,14 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                     synchronized (this) { return !closed && snapshot.equals(intersect(bx,bz,16)); }
                 });
     }
+    // Stable ties preserve terrain order. A ground-only upgrade cannot promote stale templates.
+    private static final Comparator<Tile> TEMPLATE_ORDER = Comparator.comparingInt(Tile::templatePriority);
     private static boolean covers(Tile t,int x,int z) {
         return x>=t.baseX() && z>=t.baseZ() && x<(long)t.baseX()+t.span() && z<(long)t.baseZ()+t.span();
     }
     private static boolean vegetationVisible(Tile tile,Tile completed,int x,int z) {
         return completed==tile || !tile.surfaceComplete() && covers(tile,x,z)
-                && (completed==null || tile.approximateDecorations()
+                && (completed==null || (tile.approximateDecorations() || completed.approximateDecorations())
                     && (tile.step()<completed.step() || tile.step()==completed.step() && tile.key().lod()<completed.key().lod()));
     }
     record Detail(int x, int z, int lod) {
@@ -727,6 +755,11 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         var names = sampler.cacheBiomes();
         var resolvedBiomes = new HashMap<Holder<Biome>, String>();
         var palette = new PredictionVoxyColumns();
+        // Cache before constructing runs. A hash only selects a candidate, and legacy
+        // samples without a biome index still resolve their tint at each coordinate.
+        var recentSamples = new ClientColumnSample[128];
+        var recentColumns = new Column[128];
+        var runs = new ArrayList<Run>(4);
         ClientColumnSample[] display = new ClientColumnSample[(axis+1)*(axis+1)];
         for (int z=0;z<=axis;z++) for(int x=0;x<=axis;x++) display[z*(axis+1)+x]=samples[(z+1)*grid+x+1];
         display = PredictionCityGeometry.ground(display,cities,bx,bz,step,axis+1,null).samples();
@@ -740,14 +773,20 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             if(reuse && sample.equals(previousSamples[z*(axis+1)+x])) {
                 columns[cell]=palette.retain(previous.columns()[cell]);continue;
             }
-            var runs = new ArrayList<Run>();
-            terrain(runs, sample, step, sampler.profile().minY());
             if (city != null && !sample.captured()) {
                 for (var face : city.faces(cell)) cityBox(features,face);
                 for (var face : city.overlays(cell)) cityBox(features,face);
             }
             String biome = biome(sample, names, sampler, bx + x * step, bz + z * step, resolvedBiomes);
-            columns[cell] = palette.column(runs, biome);
+            int slot = (sample.surfaceY() + 31 * sample.topBlockIndex() + 17 * sample.biomeIndex()) & 127;
+            if (sample.equals(recentSamples[slot]) && biome.equals(recentColumns[slot].biome())) {
+                columns[cell] = recentColumns[slot];
+                continue;
+            }
+            runs.clear();
+            terrain(runs, sample, step, sampler.profile().minY());
+            recentSamples[slot] = sample;
+            columns[cell] = recentColumns[slot] = palette.column(runs, biome);
         }
         int cityFeatures = features.size();
         vegetation(features, plants, cities, bx, bz);
@@ -1201,6 +1240,20 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         return fluid == net.minecraft.world.level.material.Fluids.WATER
                 || fluid == net.minecraft.world.level.material.Fluids.FLOWING_WATER;
     }
+    // Voxy selects the highest occupied sample among equally opaque water cells.
+    // run.top() and the voxel ceiling are exclusive, even on a clipped neighbor face.
+    private static int waterDepth(Run run, int cap, int ceiling) {
+        return cap - Math.min(run.top(), ceiling) + 1;
+    }
+
+    // Let the solid bed win mixed cells, except when that would erase the last water layer.
+    private static int waterBottom(List<Run> runs, int index, int step, int bottom) {
+        if (step == 1 || index == 0) return bottom;
+        Run run = runs.get(index), bed = runs.get(index - 1);
+        if (bed.top() != run.bottom() || !bed.state().canOcclude() || water(bed)) return bottom;
+        return Math.min(Math.floorDiv(waterCap(runs, index) - 1, step), -Math.floorDiv(-run.bottom(), step));
+    }
+
     private static long underwaterSky(long value, int depth) {
         int sky = Math.min((int)(value >>> 56) & 15, Math.max(0, 15 - depth));
         return (value & ~SKY_MASK) | ((long) sky << 56);
@@ -1239,6 +1292,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                     var run=runs.get(i);
                     int bottom = Math.floorDiv(run.bottom() + bottomBias, step);
                     int top = -Math.floorDiv(sampleOffset - run.top(), step);
+                    if (sampleOffset == 0 && step > 1 && water(run)) bottom = waterBottom(runs, i, step, bottom);
                     if (coverage.covers(bottom,top)) continue;
                     long value=dev.xantha.vss.compat.VoxyFluidSurface.body(materials.map(run.state(),column.biome()),run.state(),step);
                     long surface=dev.xantha.vss.compat.VoxyFluidSurface.top(value,run.state(),run.top(),step);
@@ -1246,9 +1300,9 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                     if (water(run) && (value & SKY_MASK)!=0) {
                         // Only the first 14 blocks need distinct light levels. Keep
                         // the rest of a deep water column as one cached interval.
-                        while (top>bottom && cap-Math.max(run.bottom(),(top-1)*step)<15) {
+                        while (top>bottom && waterDepth(run, cap, top * step) < 15) {
                             int y=--top;
-                            coverage.put(builder,y,y+1,underwaterSky(surface,cap-Math.max(run.bottom(),y*step)));
+                            coverage.put(builder,y,y+1,underwaterSky(surface,waterDepth(run, cap, (y + 1) * step)));
                             surface=value;
                         }
                         value &= ~SKY_MASK;
@@ -1630,6 +1684,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         selectOwners(snapshot,bx,bz,step,width,x0,x1,z0,z1,owners);
         selectOwners(featureTiles,bx,bz,step,width,x0,x1,z0,z1,featureOwners);
         // Template coverage knows template absence even while unrelated fallback is unfinished.
+        if(scratch.templateTiles.size()>1) scratch.templateTiles.sort(TEMPLATE_ORDER);
         selectOwners(scratch.templateTiles,bx,bz,step,width,x0,x1,z0,z1,templateOwners);
         for (int z = z0; z < z1; z++) for (int x = x0; x < x1; x++) {
             Tile tile=owners[(z-z0)*(x1-x0)+x-x0];
@@ -1651,7 +1706,19 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                         index=(firstZ-minZ)/ratio*((maxX-minX)/ratio+1)+(firstX-minX)/ratio;
                     }
                     var runs=reducedColumn(tile,step,minX,minZ,maxX,maxZ,mapper,cachedMapper,aligned,scratch.columnPages);
-                    runs.write(index,result,x,z,Math.floorDiv(by,step),width,face);
+                    int baseY=Math.floorDiv(by,step);
+                    runs.write(index,result,x,z,baseY,width,face);
+                    // Consume consecutive output cells from this page. Stop at an owner
+                    // change (a finer tile) or a partial final cell, which needs its own footprint.
+                    if(aligned) {
+                        int next=Math.min(x1,x+1+(maxX-lastX)/ratio);
+                        int start=x;
+                        while(x+1<next && owners[(z-z0)*(x1-x0)+x+1-x0]==tile) {
+                            x++;
+                            runs.write(++index,result,x,z,baseY,width,face);
+                        }
+                        if(x!=start)columnHits.add(x-start);
+                    }
                 } else {
                 int sampleOffset = terrainSampleOffset(tile, step);
                 int bottomBias = sampleOffset == 0 ? 0 : step - 1 - sampleOffset;
@@ -1660,7 +1727,9 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 int materialOffset=scratch.mapColumn(column);
                 for (int r = 0; r < column.runs().size(); r++) {
                     Run run = column.runs().get(r);
-                    int bottom = Math.max(y0, Math.floorDiv(run.bottom() - by + bottomBias, step));
+                    int first = Math.floorDiv(run.bottom() + bottomBias, step);
+                    if (sampleOffset == 0 && step > 1 && water(run)) first = waterBottom(column.runs(), r, step, first);
+                    int bottom = Math.max(y0, first - Math.floorDiv(by, step));
                     int top = Math.min(y1, -Math.floorDiv(by + sampleOffset - run.top(), step));
                     if (bottom >= top) continue;
                     long value = dev.xantha.vss.compat.VoxyFluidSurface.body(scratch.mappedRuns[materialOffset+r],run.state(),step);
@@ -1673,7 +1742,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                     for (int y = bottom; y < top; y++) {
                         int index = outputIndex(width,face,x,y,z);
                         long cell = y==surfaceY ? surface : value;
-                        result[index] = wet ? underwaterSky(cell,cap-Math.max(run.bottom(),by+y*step)) : cell;
+                        result[index] = wet ? underwaterSky(cell,waterDepth(run, cap, by + (y + 1) * step)) : cell;
                         if (lighting != null) lighting.opacity[index] = opacity;
                     }
                 }

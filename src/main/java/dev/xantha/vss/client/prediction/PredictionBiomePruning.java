@@ -14,9 +14,9 @@ import net.minecraft.world.level.levelgen.placement.PlacedFeature;
 final class PredictionBiomePruning {
     private final ClientTerrainSampler terrain;
     private final ClientTerrainSampler context;
-    private final Map<PlacedFeature, Candidate> candidates = new IdentityHashMap<>();
+    private volatile Map<PlacedFeature, Candidate> candidates = new IdentityHashMap<>();
     private final LongAdder checks = new LongAdder(), skipped = new LongAdder(), queries = new LongAdder();
-    private record Candidate(PredictionFeatureBiomeBounds.Plan plan, BitSet allowed) { }
+    private record Candidate(Rectangle relative, BitSet allowed) { }
     private static final Candidate UNKNOWN = new Candidate(null,null);
 
     PredictionBiomePruning(ClientTerrainSampler terrain, ClientTerrainSampler context) {
@@ -27,23 +27,24 @@ final class PredictionBiomePruning {
 
     final class Job {
         private final Map<Rectangle, BitSet> proofs = new HashMap<>();
+        private BlockPos anchor;
         boolean excludes(PlacedFeature feature, PredictionDecorationLevel level, BlockPos origin) {
             if (!(terrain instanceof RustTerrainSampler rust)) return false;
-            Candidate candidate;
-            synchronized (candidates) { candidate=candidates.computeIfAbsent(feature,PredictionBiomePruning.this::compile); }
+            // One proof set belongs to one chunk. Only quart-aligned anchors translate exactly.
+            if (((origin.getX() | origin.getZ()) & 3) != 0 || origin.getY() != terrain.profile().minY()) return false;
+            if (anchor == null) anchor = origin.immutable();
+            else if (!anchor.equals(origin)) return false;
+            Candidate candidate = candidates.get(feature);
+            if (candidate == null) candidate = install(feature, level);
             if (candidate==UNKNOWN) return false;
             checks.increment();
-            var bounds=candidate.plan.bounds(origin,new WorldGenerationContext(context.generatorContext(),level),
-                    terrain.profile().minY(),Math.addExact(terrain.profile().minY(),terrain.profile().height()-1));
-            if (bounds==null) return false;
-            var q=PredictionFeatureBiomeBounds.quartEnvelope(bounds);
-            if (q.minY() < -500_000 || q.maxY() > 500_000) return false;
-            var key=new Rectangle(q.minX(),q.minZ(),q.maxX(),q.maxZ());
+            var key=candidate.relative;
             BitSet possible;
             if (proofs.containsKey(key)) possible=proofs.get(key);
             else {
                 queries.increment();
-                possible=rust.possibleBiomes(key.minX,key.minZ,key.maxX,key.maxZ);
+                int x = origin.getX() >> 2, z = origin.getZ() >> 2;
+                possible=rust.possibleBiomes(x + key.minX, z + key.minZ, x + key.maxX, z + key.maxZ);
                 proofs.put(key,possible);
             }
             if (possible==null || possible.intersects(candidate.allowed)) return false;
@@ -51,16 +52,34 @@ final class PredictionBiomePruning {
         }
     }
 
-    private Candidate compile(PlacedFeature feature) {
+    // Publish immutable identity snapshots. Only the first encounter takes a lock.
+    private synchronized Candidate install(PlacedFeature feature, PredictionDecorationLevel level) {
+        Candidate existing = candidates.get(feature);
+        if (existing != null) return existing;
+        Candidate compiled = compile(feature, level);
+        var next = new IdentityHashMap<>(candidates);
+        next.put(feature, compiled);
+        candidates = next;
+        return compiled;
+    }
+
+    private Candidate compile(PlacedFeature feature, PredictionDecorationLevel level) {
         var plan=PredictionFeatureBiomeBounds.compile(feature);
         if (!plan.known() || context.generatorContext()==null) return UNKNOWN;
+        // The generator and build heights are fixed for this sampler. Retain no level reference.
+        var origin = new BlockPos(0, terrain.profile().minY(), 0);
+        var bounds = plan.bounds(origin, new WorldGenerationContext(context.generatorContext(), level),
+                terrain.profile().minY(),Math.addExact(terrain.profile().minY(),terrain.profile().height()-1));
+        if (bounds == null) return UNKNOWN;
+        var q = PredictionFeatureBiomeBounds.quartEnvelope(bounds);
+        if (q.minY() < -500_000 || q.maxY() > 500_000) return UNKNOWN;
         var allowed=new BitSet();
         for (int i=0;i<context.cacheBiomes().size();i++) {
             var biome=context.cacheBiomeHolder(i);
             if (biome==null) return UNKNOWN;
             if (context.generatorContext().getBiomeGenerationSettings(biome).hasFeature(feature)) allowed.set(i);
         }
-        return new Candidate(plan,allowed);
+        return new Candidate(new Rectangle(q.minX(), q.minZ(), q.maxX(), q.maxZ()), allowed);
     }
 
     Map<String,Object> snapshot() {

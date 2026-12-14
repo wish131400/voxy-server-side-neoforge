@@ -76,6 +76,11 @@ final class PredictionSharedCache<K,V> {
             }
         }
     }
+    synchronized V peek(K key) {
+        V value = ready.get(key);
+        if (value != null) hits++;
+        return value;
+    }
     synchronized int size() { return ready.size(); }
     synchronized java.util.Map<String,Long> statistics() {
         return java.util.Map.of("entries",(long)ready.size(),"bytes",retainedBytes,"hits",hits,"loads",loads,"evictions",evictions);

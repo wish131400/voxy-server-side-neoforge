@@ -6,6 +6,31 @@ import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 
 class VoxyPendingSectionsTest {
+    @Test void restoreAdvancesBothTheVanillaBoundaryAndDistantRoots() {
+        int[] original = replay(false), restored = replay(true);
+        System.out.println("Ring and root completion polls: " + Arrays.toString(original) + " -> " + Arrays.toString(restored));
+        assertTrue(restored[0] < original[0]);
+        assertTrue(restored[1] <= original[1]);
+    }
+    private int[] replay(boolean restore) {
+        var queue = new VoxyPendingSections();
+        queue.view(-256,-256,1,0,32768);
+        var near = new HashSet<Long>(); var far = new HashSet<Long>();
+        for(int i=0;i<256;i++) queue.add(VoxyPredictionBridge.position(0,-8,i%16,-8-i/16));
+        for(int i=1;i<=24;i++) far.add(VoxyPredictionBridge.position(4,i,0,-1));
+        for(int z=-12;z<-4;z++) near.add(VoxyPredictionBridge.position(0,-2,2,z));
+        queue.addAll(far); queue.addAll(near);
+        if(restore) queue.restoreRing(-256,-256,192);
+        int n=0, lastNear=0, lastFar=0;
+        while (!queue.isEmpty()) {
+            long pos=queue.poll(p->{},0L); n++;
+            if(near.remove(pos)) lastNear=n;
+            if(far.remove(pos)) lastFar=n;
+        }
+        assertTrue(near.isEmpty() && far.isEmpty());
+        return new int[]{lastNear,lastFar};
+    }
+
     @Test void emptyFlightRootsProgressWhileLookingBackAndYieldAfterStopping() {
         var queue = new VoxyPendingSections();
         queue.view(256, 256, -1, 0, 16384, new VoxyPredictionBridge.FlightLead(13, 0));

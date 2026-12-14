@@ -3,13 +3,52 @@
 use super::*;
 use crate::surface::ExteriorColumn;
 
+// Keep both the incoming and outgoing R-tree tie state. Only plain Multi
+// sources use this memo. Region routers have additional mutable state.
+#[derive(Default)]
+pub(super) struct SurfaceBiomes<'a> {
+    slots: [Option<([i32; 3], Option<usize>, &'a str, Option<usize>)>; 16],
+}
+
+impl<'a> SurfaceBiomes<'a> {
+    fn sample(&mut self, world: &'a World, q: [i32; 3], scratch: &mut crate::density::Scratch,
+              last: &mut Option<usize>) -> &'a str {
+        if !matches!(world.source, BiomeSource::Multi(..)) {
+            return world.source.sample(&world.terrain.graph, q, scratch, last);
+        }
+        let slot = ((q[0] ^ q[1].wrapping_mul(5) ^ q[2].wrapping_mul(3)) & 15) as usize;
+        let previous = *last;
+        if let Some((key, input, name, output)) = self.slots[slot] {
+            if key == q && input == previous {
+                *last = output;
+                return name;
+            }
+        }
+        let name = world.source.sample(&world.terrain.graph, q, scratch, last);
+        self.slots[slot] = Some((q, previous, name, *last));
+        name
+    }
+}
+
 impl World {
+    #[cfg(test)]
     pub(super) fn exterior_record(
         &self,
         x: i32,
         z: i32,
         job: &mut Job<'_>,
         scratch: &mut crate::density::Scratch,
+    ) -> Result<Option<SurfaceColumn>> {
+        self.exterior_with_biomes(x, z, job, scratch, &mut SurfaceBiomes::default())
+    }
+
+    pub(super) fn exterior_with_biomes<'a>(
+        &'a self,
+        x: i32,
+        z: i32,
+        job: &mut Job<'_>,
+        scratch: &mut crate::density::Scratch,
+        biomes: &mut SurfaceBiomes<'a>,
     ) -> Result<Option<SurfaceColumn>> {
         let t = &self.terrain;
         if t.graph.requires_complete_column_order() || job.beard.is_some() {
@@ -26,13 +65,23 @@ impl World {
         // origin is the enclosing chunk, which is exactly the caller's grouping.
         let scratch = scratch;
         let mut last = None;
-        let mut cache = HashMap::new();
+        // Repeated reads in this column must not advance the R-tree state.
+        let mut local = [None; 8];
+        let mut used = 0;
+        let mut overflow = HashMap::new();
         let mut biome = |p| {
             let mut q = zoom_quart(self.zoom_seed, p);
             q[1] = q[1].clamp(t.min_y >> 2, (t.min_y + t.height - 1) >> 2);
-            let name = *cache
-                .entry(q)
-                .or_insert_with(|| self.source.sample(&t.graph, q, &mut *scratch, &mut last));
+            let name = if let Some((_, name)) = local[..used].iter().flatten().find(|(key, _)| *key == q) {
+                *name
+            } else if used < local.len() {
+                let name = biomes.sample(self, q, scratch, &mut last);
+                local[used] = Some((q, name));
+                used += 1;
+                name
+            } else {
+                *overflow.entry(q).or_insert_with(|| biomes.sample(self, q, scratch, &mut last))
+            };
             Ok((name, self.biomes.get(name).ok_or("missing exterior biome")?))
         };
         let geometry = |name: &str| {
@@ -158,15 +207,10 @@ impl World {
             fluid_y = floor;
         }
         let materials = [1, 2, 7].map(|d| column.get(floor - d, self.palette.air));
-        Ok(Some(self.record_surface(
-            x,
-            z,
-            floor,
-            fluid_y,
-            fluid,
-            materials,
-            &mut *scratch,
-            &mut last,
-        )?))
+        // Re-evaluate with the current tie state, even for the centre quart.
+        let mut q = zoom_quart(self.zoom_seed, [x, if fluid != 0 { fluid_y - 1 } else { floor }, z]);
+        q[1] = q[1].clamp(t.min_y >> 2, (t.min_y + t.height - 1) >> 2);
+        let name = biomes.sample(self, q, scratch, &mut last);
+        Ok(Some(self.record_surface_biome(x, z, floor, fluid_y, fluid, materials, name)?))
     }
 }

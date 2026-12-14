@@ -9,6 +9,46 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class PredictionVoxySourceTest {
+    @Test void localEditKeepsNeighborUntilExactReplacement() {
+        var ground=tile(-1,-1,0,32,1,4);
+        var cut=new PredictionVoxySource.Box(8,4,8,9,12,9,Blocks.DIRT.defaultBlockState());
+        var tree=new PredictionVoxySource.Box(24,4,8,25,12,9,Blocks.STONE.defaultBlockState());
+        var old=new PredictionVoxySource.Tile(ground.key(),-32,-32,32,32,1,ground.columns(),List.of(cut,tree),320,true,0);
+        try(var source=new PredictionVoxySource()) {
+            source.put(old);
+            for(int i=0;i<3;i++) {
+                old=ground.afterLocalEdit(old,key->key==((-2L<<32)|0xfffffffeL));
+                assertFalse(old.surfaceComplete());
+                assertEquals(List.of(tree),old.features());
+                source.put(old);
+                var data=source.section(VoxyPredictionBridge.position(0,-1,0,-1),MAPPER);
+                assertEquals(1L<<27,data[8<<10|8<<5|24]);
+                assertEquals(0,data[8<<10|8<<5|8] & (0xfffffL<<27));
+            }
+            var empty=new PredictionVoxySource.Tile(ground.key(),-32,-32,32,32,1,ground.columns(),List.of(),256,true,0);
+            assertSame(empty,empty.afterLocalEdit(old,key->false));
+        }
+    }
+
+    @Test void finerTreesSurviveGroundOnlyRefinementAcrossVoxelLevels() {
+        try (var source = new PredictionVoxySource()) {
+            var parent=tile(0,0,1,32,2,4);
+            var tree=new PredictionVoxySource.Box(8,4,8,12,16,12,Blocks.STONE.defaultBlockState());
+            source.put(new PredictionVoxySource.Tile(parent.key(),0,0,64,32,2,parent.columns(),List.of(tree),320,false,0,null,true));
+            var old=tile(0,0,0,8,4,4);
+            var empty=new PredictionVoxySource.Tile(old.key(),0,0,32,8,4,old.columns(),List.of(),256,false,0,null,true);
+            var fine=tile(0,0,0,32,1,4);
+            source.put(fine.retainFeatures(empty));
+            for(int level:new int[]{0,1,0,1}) {
+                int i=8>>level;
+                assertEquals(1L<<27,source.section(VoxyPredictionBridge.position(level,0,0,0),MAPPER)[i<<10|i<<5|i]);
+            }
+            assertTrue(source.mapChunk(0,0).pixels()[8*16+8].runs().stream().anyMatch(r->r.top()==16));
+            source.put(new PredictionVoxySource.Tile(fine.key(),0,0,32,32,1,fine.columns(),List.of(),256,true,0));
+            assertEquals(0,source.section(VoxyPredictionBridge.position(0,0,0,0),MAPPER)[8<<10|8<<5|8] & (0xfffffL<<27));
+        }
+    }
+
     @Test void decodedColumnsRequireMatchingIntervalsEvenWhenHashesCollide() throws java.io.IOException {
         var bytes = new java.io.ByteArrayOutputStream();
         var out = new java.io.DataOutputStream(bytes);
@@ -53,6 +93,41 @@ class PredictionVoxySourceTest {
         assertSame(preview, PredictionSnowCover.preview(preview, samples, sampler));
         var complete = raw.withVegetation(PredictionVegetation.Tile.EMPTY, null, true);
         assertSame(complete, PredictionSnowCover.preview(complete, samples, sampler));
+    }
+
+    @Test void collidingColumnCandidatesPreserveSnowWaterAndHeight() {
+        var profile=new dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile(
+                Level.OVERWORLD.location(),42,-64,384,"noise","overworld",1);
+        var sampler=org.mockito.Mockito.mock(ClientTerrainSampler.class);
+        org.mockito.Mockito.when(sampler.profile()).thenReturn(profile);
+        org.mockito.Mockito.when(sampler.cacheBiomes()).thenReturn(List.of("minecraft:plains"));
+        var key=new PredictionTileManager.PredictionTileKey(Level.OVERWORLD,-1,2,0);
+        var samples=new ClientColumnSample[36];
+        Arrays.fill(samples,snowFixture(0,0));
+        samples[8]=snowFixture(0,ClientColumnSample.FLAG_SNOW);
+        samples[9]=snowFixture(1,0);
+        samples[10]=PredictionVoxelFixtures.sample(192);
+        var tile=PredictionVoxySource.build(key,samples,6,4,sampler,PredictionVegetation.Tile.EMPTY,null);
+        for(int i=0;i<16;i++) {
+            var expected=new ArrayList<PredictionVoxySource.Run>();
+            PredictionVoxySource.terrain(expected,samples[7+i/4*6+i%4],4,-64);
+            assertEquals(expected,tile.columns()[i].runs());
+        }
+        assertSame(tile.columns()[0],tile.columns()[15]);
+    }
+
+    @Test void coarsePageReadsStopAtFineOwnersAndResumeAtCorrectOffset() {
+        try(var source=new PredictionVoxySource()) {
+            source.put(tile(0,0,1,64,2,8));
+            source.put(tile(1,0,0,12,1,4));
+            var data=source.section(VoxyPredictionBridge.position(2,0,0,0),MAPPER);
+            for(int z=0;z<32;z++)for(int x=0;x<32;x++) {
+                boolean fine=z<3 && x>=3 && x<6;
+                int index=z*32+x;
+                assertEquals((fine ? 3L : 1L)<<27,data[index] & (0xfffffL<<27));
+                assertEquals(fine ? 0 : 1L<<27,data[index+1024] & (0xfffffL<<27));
+            }
+        }
     }
 
     private static ClientColumnSample snowFixture(int fluid, int flags) {
@@ -180,6 +255,32 @@ class PredictionVoxySourceTest {
         }
     }
 
+    @Test void coarseBedKeepsTheUpperWaterSampleAndOneShallowLayer() {
+        for (int spacing : new int[]{1, 16}) for (int floor : new int[]{48, 50, 62}) {
+            try (var source = new PredictionVoxySource()) {
+                var key = new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, 0, 0, 3);
+                int axis = 64 / spacing;
+                var columns = new PredictionVoxySource.Column[axis * axis];
+                Arrays.fill(columns, new PredictionVoxySource.Column(List.of(
+                        new PredictionVoxySource.Run(-64, floor, Blocks.STONE.defaultBlockState()),
+                        new PredictionVoxySource.Run(floor, 63, Blocks.WATER.defaultBlockState())), "minecraft:ocean"));
+                source.put(new PredictionVoxySource.Tile(key, 0, 0, 64, axis, spacing, columns, List.of(), 1024));
+                for (int lod = 1; lod <= 4; lod++) {
+                    int step = 1 << lod;
+                    int bed = (floor == 48 || lod == 4) ? 48 : floor == 62 ? 64 - step : 48 + step;
+                    int y = bed / step;
+                    long pos = VoxyPredictionBridge.position(lod, 0, 0, 0);
+                    long[] face = source.face(pos, SKY, 0);
+                    long[] data = source.section(pos, SKY);
+                    assertEquals(1, (data[(y-1)<<10] >>> 27) & 0xfffff);
+                    assertEquals(2, (data[y<<10] >>> 27) & 0xfffff);
+                    assertEquals(Math.min(14, bed + step - 49), data[y<<10] >>> 56);
+                    assertEquals(data[y<<10], face[y<<5]);
+                }
+            }
+        }
+    }
+
     @Test void underwaterLightMatchesReducedAndDirectColumns() {
         try(var fine=new PredictionVoxySource();var coarse=new PredictionVoxySource()) {
             fine.put(ocean(1,63));coarse.put(ocean(16,63));
@@ -190,7 +291,7 @@ class PredictionVoxySourceTest {
                 long[] data=fine.section(pos,SKY);
                 assertArrayEquals(coarse.section(pos,SKY),data);
                 assertEquals(data[y<<10],face[y<<5]);
-                assertEquals(15-(63-(y<<lod)),data[y<<10]>>>56);
+                assertEquals(14,data[y<<10]>>>56);
                 assertEquals(17,data[y<<10]&31);
                 assertEquals(0,data[(32>>lod)<<10]>>>56);
             }

@@ -82,11 +82,21 @@ impl Condition {
         }
     }
 }
+#[derive(Clone, Copy)]
+enum Steepness<'a> {
+    Known(bool),
+    Lazy(&'a dyn Fn() -> bool),
+}
+impl Steepness<'_> {
+    fn get(self) -> bool {
+        match self { Self::Known(value) => value, Self::Lazy(query) => query() }
+    }
+}
 struct Context<'a> {
     p: Pos,
     biome: &'a str,
     cold: bool,
-    steep: bool,
+    steep: Steepness<'a>,
     depth: i32,
     secondary: f64,
     above: i32,
@@ -523,7 +533,7 @@ impl Surface {
                         p,
                         biome: biome_name,
                         cold: colors.temperature(biome_data, p) < 0.15,
-                        steep,
+                        steep: Steepness::Known(steep),
                         depth,
                         secondary,
                         above,
@@ -559,12 +569,16 @@ impl Surface {
     /// Neighbour steepness, pillars and iceberg geometry await exact refinement.
     pub fn preview_materials(&self, t: &Terrain, x: i32, z: i32, floor: i32,
         water: i32, name: &str, biome: &Biome, colors: &ClimateColors) -> [StateId; 3] {
-        self.summary_materials(t,x,z,floor,water,name,biome,colors,false)
+        self.summary_materials(t,x,z,floor,water,name,biome,colors,Steepness::Known(false))
     }
-    pub(crate) fn display_materials(&self,t:&Terrain,x:i32,z:i32,floor:i32,water:i32,name:&str,biome:&Biome,colors:&ClimateColors,steep:bool)->[StateId;3] {
-        self.summary_materials(t,x,z,floor,water,name,biome,colors,steep)
+    pub(crate) fn display_materials(&self,t:&Terrain,x:i32,z:i32,floor:i32,water:i32,name:&str,biome:&Biome,colors:&ClimateColors,steep:impl FnOnce()->bool)->[StateId;3] {
+        if !t.graph.can_defer_display_slope() {
+            return self.summary_materials(t,x,z,floor,water,name,biome,colors,Steepness::Known(steep()));
+        }
+        let value = std::cell::LazyCell::new(steep);
+        self.summary_materials(t,x,z,floor,water,name,biome,colors,Steepness::Lazy(&|| *value))
     }
-    fn summary_materials(&self,t:&Terrain,x:i32,z:i32,floor:i32,water:i32,name:&str,biome:&Biome,colors:&ClimateColors,steep:bool)->[StateId;3] {
+    fn summary_materials(&self,t:&Terrain,x:i32,z:i32,floor:i32,water:i32,name:&str,biome:&Biome,colors:&ClimateColors,steep:Steepness<'_>)->[StateId;3] {
         let depth = self.depth(&t.graph, x, z);
         let secondary = t.graph.noise(self.secondary, x as f64, 0., z as f64);
         [1, 2, 7].map(|offset| {
@@ -720,7 +734,7 @@ impl Condition {
                     || c.p[1] + if *stone { c.above } else { 0 } >= c.water + offset + c.depth * mul
             }
             Self::Cold => c.cold,
-            Self::Steep => c.steep,
+            Self::Steep => c.steep.get(),
             Self::Hole => c.depth <= 0,
             Self::Above => c.p[1] >= c.min_surface,
             Self::Not(test) => !test.matches(g, c),

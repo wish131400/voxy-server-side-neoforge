@@ -188,7 +188,7 @@ public class VSSServerConfig extends JsonConfig {
         help.put("generationSnapshotsPerTickLimit", "每 tick 自动快照数量上限；默认 0 不额外限制。已加载区块与自动新生成区块共享预算并公平交接；/vss chunky 豁免。");
         help.put("generationSnapshotBudgetMillis", "每 tick 自动快照软时间预算，单位毫秒；默认 0 关闭，不能中断单个快照。为可交接生成结果保留部分余量；/vss chunky 豁免。");
         help.put("generationPauseAboveMspt", "平均 tick 耗时达到此毫秒数时暂停自动新增生成任务；默认 0 关闭。已生成结果继续交接；/vss chunky 豁免。");
-        help.put("chunkyQueueLimit", "/vss chunky 尚未完成的区块列队列上限；默认 0 不限制，正数限制扫描、生成、打包、保存或导入中的列数。队列满后暂缓领取新位置，完成或最终失败后自动补位；不是线程数或每秒速度，不影响普通自动生成。可用 /vss chunky limit <数量> 或 /vss 预生成 限速 <数量> 在线修改并保存，0 或不限恢复无限队列，无需重启。");
+        help.put("chunkyQueueLimit", "/vss chunky 尚未完成的区块列队列上限；默认 0 全速，按内存和下游积压自动补位，正数额外限制扫描、生成、打包、保存或导入中的列数。队列满后暂缓领取新位置，完成或最终失败后自动补位；不是线程数或每秒速度，不影响普通自动生成。可用 /vss chunky limit <数量> 或 /vss 预生成 限速 <数量> 在线修改并保存，0 或不限恢复自动补位，无需重启。");
         help.put("generationPackingThreads", "LOD 打包线程数；0 表示自动且最多 4；范围 0-16。");
         help.put("generationPackingQueueMaxMiB", "等待打包的生成快照内存上限；默认 64 MiB；范围 8-512。");
         help.put("generationCompletionBudgetMillis", "每 tick 主线程处理生成完成回调的时间预算；默认 4ms；范围 1-20。");

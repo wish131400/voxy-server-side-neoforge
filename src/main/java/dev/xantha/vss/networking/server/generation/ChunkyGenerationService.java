@@ -189,8 +189,12 @@ public final class ChunkyGenerationService {
         if (!hasActiveJob()) { completions.clear(); return; }
         Job current = job;
         if (current.capacityPending) return;
+        current.refreshCapacity();
         Completion completion;
-        while ((completion = completions.poll()) != null) acceptCompletion(current, completion);
+        // A hot cache can refill a released slot immediately. Yield to the game after
+        // one pass through the outstanding work even if readers never go idle.
+        int outstanding = current.queue.inFlightCount();
+        while (outstanding-- > 0 && (completion = completions.poll()) != null) acceptCompletion(current, completion);
         // Deliver confirmed columns while the rest of the area is still running.
         // Strict clients deliberately never drain the unsolicited preload queue.
         current.availability.flush();
@@ -201,15 +205,15 @@ public final class ChunkyGenerationService {
         boolean running = !current.paused && VSSServerConfig.CONFIG.enabled
                 && VSSServerConfig.CONFIG.enableChunkGeneration
                 && (store.enabled() || IntegratedPregenBridge.supports(current.level.getServer()));
-        current.scanning = running;
-        if (running && current.queue.hasCapacity()) startCacheScanners(current);
+        current.scanning = running && !current.backedUp();
+        if (current.scanning && current.queue.hasCapacity()) startCacheScanners(current);
 
         // Visit all ready work once. In-flight reads/tickets/writes never require a per-frame scan.
         int ready = current.ready.size();
         for (int i = 0; i < ready; i++) {
             ChunkyWorkQueue.Work work = current.ready.removeFirst();
             if (work.stage == ChunkyWorkQueue.Stage.GENERATION) {
-                if (!running || !submitGeneration(current, work)) current.ready.addLast(work);
+                if (!running || current.backedUp() || !submitGeneration(current, work)) current.ready.addLast(work);
             } else if (work.stage == ChunkyWorkQueue.Stage.PERSIST) {
                 if (!persist(current, work)) current.ready.addLast(work);
             }
@@ -333,6 +337,7 @@ public final class ChunkyGenerationService {
                 current.ready.addLast(work);
             }
         } else if (work.stage == ChunkyWorkQueue.Stage.IMPORTING) {
+            current.capacity.completed();
             if (completion.saved && work.columnData.columnStamp() >= dirty(current, work)) {
                 current.queue.finish(work, true);
             } else if (work.columnData.columnStamp() < dirty(current, work)) {
@@ -356,7 +361,12 @@ public final class ChunkyGenerationService {
     }
 
     private boolean tryLocalImport(Job current, ChunkyWorkQueue.Work work) {
-        if (work.localAttempted) return false;
+        if (work.localAttempted || !current.local) return false;
+        if (current.backedUp()) {
+            work.stage = ChunkyWorkQueue.Stage.PERSIST;
+            current.ready.addLast(work);
+            return true;
+        }
         work.localAttempted = true;
         work.stage = ChunkyWorkQueue.Stage.IMPORTING;
         long epoch = lifecycle.currentEpoch();
@@ -364,7 +374,8 @@ public final class ChunkyGenerationService {
                 () -> !current.stopped && !lifecycle.isStale(epoch),
                 imported -> completions.add(new Completion(current.id, work.requestId, null, imported)),
                 () -> completions.add(new Completion(current.id, work.requestId, null, false, true)));
-        if (!accepted) {
+        if (accepted) current.capacity.submitted();
+        else {
             work.stage = ChunkyWorkQueue.Stage.PERSIST;
             // A full local import queue is transient. Keep this work ready for
             // another tick rather than spilling distant columns to an unseen cache.
@@ -413,8 +424,16 @@ public final class ChunkyGenerationService {
     private void finish(Job current) {
         stop(current);
         current.finished = true;
-        notifyOwner(current, Component.translatable("vss.command.chunky.completed", current.queue.completed(),
-                current.queue.reused(), current.queue.failed(), seconds(current)).withStyle(ChatFormatting.GREEN));
+        notifyOwner(current, withQueues(current, Component.translatable("vss.command.chunky.completed", current.queue.completed(),
+                current.queue.reused(), current.queue.failed(), seconds(current)).withStyle(ChatFormatting.GREEN)));
+    }
+
+    private static Component withQueues(Job current, Component message) {
+        if (!current.local) return message;
+        int ingest = ChunkyVoxyQueues.ingest();
+        int saves = ChunkyVoxyQueues.saves();
+        return message.copy().append(Component.translatable("vss.command.chunky.voxy",
+                ingest < 0 ? "?" : Integer.toString(ingest), saves < 0 ? "?" : Integer.toString(saves)));
     }
 
     private static Component status(Job current) {
@@ -422,12 +441,12 @@ public final class ChunkyGenerationService {
                 || !VSSServerConfig.CONFIG.enabled || !VSSServerConfig.CONFIG.enableChunkGeneration
                 || !VSSServerConfig.CONFIG.enablePersistentColumnCache && !IntegratedPregenBridge.supports(current.level.getServer())
                 ? "paused" : "running";
-        return Component.translatable("vss.command.chunky.status", current.level.dimension().location().toString(),
+        return withQueues(current, Component.translatable("vss.command.chunky.status", current.level.dimension().location().toString(),
                 Component.translatable("vss.command.chunky.state." + state),
                 String.format(Locale.ROOT, "%.1f", current.queue.processed() * 100.0 / current.area.columnCount()),
                 current.queue.completed(), current.area.columnCount(), current.queue.reused(), current.queue.failed(),
                 current.stopped ? 0 : current.queue.inFlightCount(),
-                Math.max(0, VSSServerConfig.CONFIG.chunkyQueueLimit), seconds(current));
+                Math.max(0, VSSServerConfig.CONFIG.chunkyQueueLimit), seconds(current)));
     }
 
     private static String seconds(Job current) {
@@ -461,6 +480,20 @@ public final class ChunkyGenerationService {
         final ServerLevel level;
         final ChunkyArea area;
         final ChunkyWorkQueue queue;
+        final ChunkyCapacity capacity = new ChunkyCapacity();
+        boolean local;
+
+        boolean backedUp() { return local && capacity.full(); }
+
+        void refreshCapacity() {
+            local = IntegratedPregenBridge.supports(level.getServer());
+            Runtime vm = Runtime.getRuntime();
+            long headroom = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+            capacity.refresh(vm.maxMemory(), headroom, level.getSectionsCount(),
+                    local ? Math.max(ChunkyVoxyQueues.ingest(), ChunkyVoxyQueues.tracked()) : 0,
+                    local ? ChunkyVoxyQueues.saves() : 0);
+        }
+
         final ChunkyColumnAvailability availability;
         final ArrayDeque<ChunkyWorkQueue.Work> ready = new ArrayDeque<>();
         final AtomicInteger scanners = new AtomicInteger();
@@ -478,7 +511,7 @@ public final class ChunkyGenerationService {
             this.source = source;
             this.level = level;
             this.area = area;
-            this.queue = new ChunkyWorkQueue(area, () -> VSSServerConfig.CONFIG.chunkyQueueLimit);
+            this.queue = new ChunkyWorkQueue(area, () -> capacity.limit(VSSServerConfig.CONFIG.chunkyQueueLimit));
             this.availability = new ChunkyColumnAvailability(batch -> available.accept(this, batch));
         }
     }

@@ -175,7 +175,7 @@ def verify(jar, platform, build_id, source):
                 "Template count still executes live-world placement wrappers")
         references = class_references(scatter)
         require(any(ref[0] == prefix + "PredictionFarDecoration" and ref[1] == "densityPlacements"
-                    for (method, _), entries in references.items() if method == "selectPage" for ref in entries),
+                    for (method, _), entries in references.items() if method == "select" for ref in entries),
                 "Far decoration still caps biome density at one candidate per cell")
         # Validate the integrated entry points and shared work, not unused pool symbols.
         for cls, method, owner, called in [
@@ -186,7 +186,13 @@ def verify(jar, platform, build_id, source):
             ("PredictionSurfaceTerrainSampler", "<init>", "PredictionChunkTerrain", "<init>"),
             ("PredictionSurfaceTerrainSampler", "refineSurfaceChunk", "PredictionSurfaceStage", "refineChunk"),
             ("RustTerrainSampler", "refineSurfaceChunk", "PredictionSurfaceStage", "refineChunk"),
-            ("PredictionFarDecoration", "generate", "PredictionSharedCache", "get"),
+            ("PredictionFarDecoration", "selectPage", "PredictionFarDecoration", "select"),
+            ("PredictionFarDecoration", "generate", "PredictionFarDecoration", "select"),
+            ("PredictionFarDecoration", "generateForDisplay", "PredictionFarDecoration", "generate"),
+            ("PredictionFarDecoration", "generate", "PredictionFarDecoration", "sharedSelection"),
+            ("PredictionFarDecoration", "sharedSelection", "PredictionSharedCache", "get"),
+            ("PredictionFarDecoration", "selectPage", "PredictionFarGround", "edge"),
+            ("PredictionFarGround", "edge", "RustTerrainSampler", "sampleDisplayPoints"),
             ("PredictionFarDecoration", "rotated", "PredictionSharedCache", "get"),
             ("PredictionFarDecoration", "parsePlacedNew", "PredictionFarPlacementCount", "distantDensity"),
             ("PredictionVoxySource", "build", "PredictionVoxyColumns", "retain")]:

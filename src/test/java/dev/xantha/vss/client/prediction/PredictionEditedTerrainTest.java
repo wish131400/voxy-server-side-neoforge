@@ -26,6 +26,27 @@ class PredictionEditedTerrainTest {
     @BeforeAll static void bootstrap() { ClientTerrainSamplerTest.bootstrapMinecraft(); }
     @AfterEach void drain() throws Exception { PredictionCacheTestFiles.awaitBackgroundClose(); }
 
+    @Test void gridReadsFollowNewCapturesAndReplacementsAcrossNegativeChunkEdges() {
+        var store = new PredictionCapturedTerrain(null);
+        var grid = store.new GridReader();
+        store.put(0, -1, craterSamples());
+        assertNull(grid.exact(-8, -8));
+        store.put(-1, -1, craterSamples());
+        assertEquals(56, grid.exact(-8, -8).surfaceY());
+        for (int step : new int[]{1, 2, 4, 8, 16, 32}) {
+            for (int x = -17; x <= 16; x++) {
+                assertEquals(store.sample(x, -8, step, sample(64)), store.sample(x, -8, step, sample(64), grid));
+            }
+        }
+        assertEquals(56, grid.exact(-8, -8).surfaceY());
+        var filled = new ClientColumnSample[256];
+        Arrays.fill(filled, sample(70));
+        store.put(-1, -1, filled);
+        assertEquals(70, grid.exact(-8, -8).surfaceY());
+        store.clear();
+        assertNull(grid.exact(-8, -8));
+    }
+
     @Test void coarseAreaIncludesACraterBetweenEveryOriginalGridPoint() {
         var store = new PredictionCapturedTerrain(null);
         assertTrue(store.put(1, 1, craterSamples()));

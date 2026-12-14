@@ -22,6 +22,21 @@ public final class VssLodSampleCache {
     /** Evict down to this fraction of the capacity so the lock is taken rarely. */
     private static final float EVICT_TARGET_FRACTION = 0.875F;
 
+    // Only vegetation caches allocate these pages. A sampler switch never shares answers.
+    private record Preview(RustTerrainSampler sampler, PredictionDecorationPages pages) { }
+    private volatile Preview preview;
+
+    PredictionDecorationPages decorationPages(RustTerrainSampler sampler) {
+        Preview p = preview;
+        if (p == null || p.sampler != sampler) {
+            synchronized (this) {
+                p = preview;
+                if (p == null || p.sampler != sampler) preview = p = new Preview(sampler, new PredictionDecorationPages());
+            }
+        }
+        return p.pages;
+    }
+
     private final int capacity;
     private final int evictTarget;
     private final Map<Long, ClientColumnSample> entries = new ConcurrentHashMap<>();
@@ -128,6 +143,7 @@ public final class VssLodSampleCache {
     }
 
     public void clear() {
+        preview = null;
         entries.clear();
     }
 

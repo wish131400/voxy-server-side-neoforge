@@ -236,6 +236,8 @@ public final class VoxyIngestTracker {
         }
     }
 
+    public static int pendingTasks() { synchronized (LOCK) { return ACTIVE_TICKETS.size(); } }
+
     public static boolean pendingColumn(int x, int z) { return COLUMNS.containsKey(column(x, z)); }
 
     static boolean pendingColumn(Object engine, int x, int z) {

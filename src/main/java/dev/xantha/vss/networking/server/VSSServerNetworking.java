@@ -305,6 +305,13 @@ public final class VSSServerNetworking {
         }
     }
 
+    // Respawn replaces the player and can bypass PlayerChangedDimensionEvent.
+    // Use the replacement's level, including custom respawn dimensions.
+    @SubscribeEvent
+    public static void onPlayerRespawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player) SESSION_MANAGER.dimensionChanged(player);
+    }
+
     @SubscribeEvent
     public static void onPlayerChangedDimension(PlayerEvent.PlayerChangedDimensionEvent event) {
         if (event.getEntity() instanceof ServerPlayer player) SESSION_MANAGER.dimensionChanged(player);

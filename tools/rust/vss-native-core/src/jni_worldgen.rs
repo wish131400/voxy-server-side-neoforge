@@ -266,7 +266,7 @@ pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend
     let result = guarded(|| {
         if let Ok(w) = world(id) {
             Ok(
-                json!({"kind":"world","abi":6,"min_y":w.terrain.min_y,"height":w.terrain.height,"states":World::state_table(&w.palette),"biome_names":w.biome_names(),"phases":["density","base_columns","surface_rules","biome_colors","configured_feature_subset","approximate_preview"],"complete_worldgen":false,"terrablender_routing":w.uses_terrablender_routing(),"signed_sqrt":w.terrain.graph.uses_signed_sqrt()}),
+                json!({"kind":"world","abi":6,"min_y":w.terrain.min_y,"height":w.terrain.height,"states":World::state_table(&w.palette),"biome_names":w.biome_names(),"phases":["density","base_columns","surface_rules","biome_colors","configured_feature_subset","approximate_preview"],"complete_worldgen":false,"regional_display":!w.terrain.graph.requires_complete_column_order(),"terrablender_routing":w.uses_terrablender_routing(),"signed_sqrt":w.terrain.graph.uses_signed_sqrt()}),
             )
         } else {
             let v = volume(id)?;
@@ -1145,6 +1145,7 @@ pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend
         // Compact and full descriptions share the bounds of every native column row.
         description["min_y"] = json!(w.terrain.min_y);
         description["height"] = json!(w.terrain.height);
+        description["regional_display"] = json!(!w.terrain.graph.requires_complete_column_order());
         description["terrablender_routing"] = json!(w.uses_terrablender_routing());
         description["signed_sqrt"] = json!(w.terrain.graph.uses_signed_sqrt());
         description["biome_names"] = json!(w.biome_names());

@@ -258,7 +258,20 @@ public class ClientTerrainSampler implements AutoCloseable {
                     && WwooSurfaceFeatures.gravelPreview(generator.getBiomeGenerationSettings(holder))) {
                 return net.minecraft.core.registries.BuiltInRegistries.BLOCK.getId(Blocks.GRAVEL);
             }
-            return PredictionMaterialPalette.representativeBlock(path, false, lavaOcean, false);
+            // Runtime hooks can replace vanilla biome materials. A generic grass
+            // guess must not overwrite a material already resolved by native rules.
+            if (!lavaOcean && (holder.unwrapKey().map(key -> switch (key.location().toString()) {
+                        case "terrestria:dunes", "terrestria:canyon" -> true;
+                        default -> false;
+                    }).orElse(false)
+                    || holder.tags().anyMatch(tag -> switch (tag.location().toString()) {
+                        case "c:is_desert", "forge:is_desert" -> true;
+                        default -> false;
+                    }))) return PredictionMaterialPalette.representativeBlock("desert", false, false, false);
+            if (path.equals("stony_peaks") || path.equals("stony_shore") || path.equals("windswept_hills"))
+                return PredictionMaterialPalette.stoneIndex();
+            int block = PredictionMaterialPalette.representativeBlock(path, false, lavaOcean, false);
+            return block == PredictionMaterialPalette.grassBlockIndex() ? ClientColumnSample.NO_BLOCK : block;
         });
     }
 

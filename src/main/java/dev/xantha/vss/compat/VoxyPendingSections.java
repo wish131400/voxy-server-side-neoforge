@@ -23,6 +23,46 @@ final class VoxyPendingSections extends AbstractSet<Long> {
     private volatile View view = new View(0, 0, 0, 0, 4, VoxyPredictionBridge.FlightLead.NONE);
     private View orderedView;
     private int turns;
+    private record Ring(double x, double z, int radius) { }
+    private Ring restore;
+    private final TreeMap<Integer, ArrayDeque<Long>> ringBands = new TreeMap<>();
+    synchronized void cancelRestore() { restore = null; ringBands.clear(); }
+    synchronized void restoreRing(double x, double z, int radius) {
+        cancelRestore();
+        if (!positions.isEmpty()) restore = new Ring(x, z, radius);
+    }
+    // Only the notification worker indexes the bounded handoff area, once per enable.
+    private void indexRing(Ring ring) {
+        int reach = ring.radius + 128;
+        for (int x=(int)Math.floor((ring.x-reach)/512); x<=(int)Math.floor((ring.x+reach)/512); x++)
+            for (int z=(int)Math.floor((ring.z-reach)/512); z<=(int)Math.floor((ring.z+reach)/512); z++) {
+                var bucket = regions.get(key(x,z));
+                if (bucket == null) continue;
+                for (long pos : bucket) {
+                    int lod = VoxyPredictionBridge.level(pos);
+                    if (lod > 4) continue;
+                    int span = 32 << lod;
+                    double dx = Math.abs((VoxyPredictionBridge.x(pos)+0.5)*span-ring.x);
+                    double dz = Math.abs((VoxyPredictionBridge.z(pos)+0.5)*span-ring.z);
+                    double distance = Math.max(dx,dz);
+                    double gap = Math.max(0, Math.abs(distance-ring.radius)-span/2);
+                    if (gap > 128 || distance+span/2 < ring.radius-32) continue;
+                    int rank = (int)(gap/32)*5 + 4-lod;
+                    ringBands.computeIfAbsent(rank, ignored -> new ArrayDeque<>()).add(pos);
+                }
+            }
+        if (ringBands.isEmpty()) cancelRestore();
+    }
+    private Long nextRing() {
+        while (!ringBands.isEmpty()) {
+            var band = ringBands.firstEntry().getValue();
+            Long pos = band.removeFirst();
+            if (band.isEmpty()) ringBands.pollFirstEntry();
+            if (ringBands.isEmpty()) restore = null;
+            if (positions.containsKey(pos.longValue())) return pos;
+        }
+        return null;
+    }
     private long coverageTurns, oldestTurns;
     record View(int x, int z, int lookX, int lookZ, int coverageRange, VoxyPredictionBridge.FlightLead lead) { }
     /** Publication is cheap on the render thread; only the consumer rebuilds region priorities. */
@@ -98,17 +138,27 @@ final class VoxyPendingSections extends AbstractSet<Long> {
             for (long region : coarse.keySet())
                 if (!coveredRegions.containsKey(region) && coverageRegion(region)) coverageOrder.add(region);
         }
+        if (restore != null) {
+            if (Math.abs(orderedView.x()*64.0-restore.x)>192 || Math.abs(orderedView.z()*64.0-restore.z)>192)
+                cancelRestore();
+            else if (ringBands.isEmpty()) indexRing(restore);
+        }
         int turn = ++turns & 7;
         if ((turn == 4 || turn == 7) && now - positions.get(positions.firstLongKey()) >= 500_000_000L) {
             long pos = positions.firstLongKey();
             oldestTurns++;
             claim(pos, claimed); return pos;
         }
-        if ((turn == 2 || turn == 6 || turn == 3 && !orderedView.lead().equals(VoxyPredictionBridge.FlightLead.NONE))
+        if ((turn == 2 || turn == 6 || restore != null && turn == 5 || turn == 3 && !orderedView.lead().equals(VoxyPredictionBridge.FlightLead.NONE))
                 && !coverageOrder.isEmpty()) {
             coverageTurns++;
             long pos = coarse.get(coverageOrder.peek()).iterator().next();
             claim(pos, claimed); return pos;
+        }
+        // Borrow unused coverage turns. Old work and live mesh requests keep their turns.
+        if (restore != null && turn != 0 && (turn != 3 || urgent.isEmpty())) {
+            Long pos = nextRing();
+            if (pos != null) { claim(pos, claimed); return pos; }
         }
         if (turn != 0 && !urgent.isEmpty()) {
             long pos = urgent.get(urgentOrder.peek()).iterator().next();
@@ -160,6 +210,7 @@ final class VoxyPendingSections extends AbstractSet<Long> {
     @Override public synchronized boolean remove(Object value) {
         if (!(value instanceof Long position) || !positions.containsKey(position.longValue())) return false;
         positions.remove(position.longValue());
+        if (positions.isEmpty()) cancelRestore();
         long key = region(position); Set<Long> bucket = regions.get(key);
         Set<Long> promoted=urgent.get(key);
         if(promoted!=null && promoted.remove(position) && promoted.isEmpty()) {
@@ -177,6 +228,7 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         return true;
     }
     @Override public synchronized void clear() {
+        cancelRestore();
         positions.clear(); regions.clear(); urgent.clear(); coarse.clear();
         order.clear(); urgentOrder.clear(); coverageOrder.clear(); orderedView = null; turns = 0;
     }

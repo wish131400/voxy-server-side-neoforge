@@ -32,7 +32,7 @@ class PredictionBackendSelectionTest {
         PredictionBackendSelection.bind(old, generator, new JsonObject());
         PredictionBackendSelection.bind(current, generator, registries);
         PredictionBackendSelection.bind(same, generator, registries.deepCopy());
-        assertEquals("session-block-mappings-r1:density-preview-height-r1:legacy", old.predictionCacheNamespace());
+        assertEquals("session-block-mappings-r1:aquifer-material-r1:density-preview-height-r1:legacy", old.predictionCacheNamespace());
         assertNotNull(current.predictionCacheNamespace());
         assertEquals(current.predictionCacheNamespace(), same.predictionCacheNamespace());
         registries.getAsJsonObject("registry_tags").getAsJsonObject("example:climate")

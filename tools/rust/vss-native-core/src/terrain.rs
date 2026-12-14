@@ -111,6 +111,8 @@ pub struct Job<'a> {
     nearby: aquifer_nearby::Nearby,
     locations: HashMap<[i32; 3], [i32; 3]>,
     fluids: HashMap<[i32; 3], Fluid>,
+    // Per-job lower limit of contiguous, whole-cell certified sky.
+    clear_sky: [Option<(i32, i32, i32)>; 16],
     proven_air_cells: HashMap<[i32; 3], bool>,
     surface_columns: HashMap<(i32, i32), Column>,
     surface_bottoms: HashMap<(i32, i32), (i32, i32)>,
@@ -278,6 +280,7 @@ impl Terrain {
             nearby: aquifer_nearby::Nearby::default(),
             locations: HashMap::default(),
             fluids: HashMap::default(),
+            clear_sky: [None; 16],
             proven_air_cells: HashMap::default(),
             surface_columns: HashMap::default(),
             surface_bottoms: HashMap::default(),
@@ -430,6 +433,7 @@ impl Job<'_> {
         self.nearby = aquifer_nearby::Nearby::default();
         self.locations.clear();
         self.fluids.clear();
+        self.clear_sky.fill(None);
         self.proven_air_cells.clear();
         self.surface_columns.clear();
         self.surface_bottoms.clear();
@@ -750,6 +754,26 @@ impl Job<'_> {
         let t = self.terrain;
         let mut found = None;
         let mut y = t.min_y + t.height - 1;
+        // Never use the height of another column as an upper bound. A dry
+        // proof for just one column cannot advance this shared ceiling.
+        if !t.graph.requires_complete_column_order() && self.beard.is_none() && self.scratch.beard == 0. {
+            let cx = x.div_euclid(t.cell_width);
+            let cz = z.div_euclid(t.cell_width);
+            let slot = ((cx & 3) | ((cz & 3) << 2)) as usize;
+            match self.clear_sky[slot] {
+                Some((a, b, ceiling)) if a == cx && b == cz => y = ceiling,
+                _ => {
+                    while y >= t.min_y && y.rem_euclid(t.cell_height) == t.cell_height - 1 {
+                        let bottom = y + 1 - t.cell_height;
+                        if bottom < t.min_y { break; }
+                        let base = [cx * t.cell_width, bottom, cz * t.cell_width];
+                        if !self.whole_cell_air(base) { break; }
+                        y = bottom - 1;
+                    }
+                    self.clear_sky[slot] = Some((cx, cz, y));
+                }
+            }
+        }
         while y >= t.min_y {
             if let Some(bottom) = self.proven_air_bottom([x, y, z]) {
                 y = bottom - 1;
@@ -907,11 +931,7 @@ impl Job<'_> {
         // A failed whole-cell proof is reusable too: it does not claim that
         // any individual column is occupied. Keep the original column/aquifer
         // fallback below, without repeating the same whole-cell solve.
-        let empty = if let Some(&empty) = self.proven_air_cells.get(&base) { empty } else {
-            let empty = self.prove_air_cell(base);
-            if self.proven_air_cells.len() < 16384 { self.proven_air_cells.insert(base,empty); }
-            empty
-        };
+        let empty = self.whole_cell_air(base);
         if empty { return Some(bottom); }
         if t.graph.column_range(t.final_density, [p[0], bottom, p[2]], p[1], &mut self.scratch).1 >= 0. {
             return None;
@@ -938,6 +958,13 @@ impl Job<'_> {
             }
         }
         Some(bottom)
+    }
+
+    fn whole_cell_air(&mut self, base: [i32; 3]) -> bool {
+        if let Some(&empty) = self.proven_air_cells.get(&base) { return empty; }
+        let empty = self.prove_air_cell(base);
+        if self.proven_air_cells.len() < 16384 { self.proven_air_cells.insert(base, empty); }
+        empty
     }
 
     fn prove_air_cell(&mut self, base: [i32; 3]) -> bool {
@@ -975,6 +1002,13 @@ impl Job<'_> {
         let q = [g[0]*16 + r.next_bounded(10), g[1]*12 + r.next_bounded(9), g[2]*16 + r.next_bounded(10)];
         if self.locations.len() < 16384 { self.locations.insert(g, q); }
         q
+    }
+
+    // Above the density floor the density is nonpositive. Zero is the
+    // conservative upper bound: if even this passes the pressure test, the
+    // column is wet. Ambiguous barriers go through the normal surface query.
+    pub(crate) fn preview_has_water(&mut self, x: i32, y: i32, z: i32) -> bool {
+        self.substance([x, y, z], 0.) == Substance::Water
     }
 
     fn base_substance(&mut self, p: [i32; 3]) -> Substance {
@@ -1261,6 +1295,7 @@ impl<'a> Job<'a> {
             display_tops: work.display_tops, levels: work.levels,
             nearby: aquifer_nearby::Nearby::default(),
             locations: work.locations, fluids: work.fluids, neighbour_tops: work.tops,
+            clear_sky: [None; 16],
             proven_air_cells: work.proven_air_cells,
             surface_columns: HashMap::default(), surface_bottoms: HashMap::default(),
             surface_tops: HashMap::default(), shared_tops: None }

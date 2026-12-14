@@ -923,8 +923,12 @@ impl World {
                 a.0.div_euclid(self.terrain.cell_width)==b.0.div_euclid(self.terrain.cell_width)
                     && a.1.div_euclid(self.terrain.cell_width)==b.1.div_euclid(self.terrain.cell_width)
             }));
-            let missing: Vec<_> = indices.iter().map(|&i| points[i]).collect();
-            self.prepare_exterior_columns(&mut job, &missing);
+            // Only ordered graphs prepare a full column set.
+            if !reusable {
+                let missing: Vec<_> = indices.iter().map(|&i| points[i]).collect();
+                self.prepare_exterior_columns(&mut job, &missing);
+            }
+            let mut biomes = exterior::SurfaceBiomes::default();
             // Exterior record routing uses Raw mode. Full-depth fallback creates
             // its own ordered workspace; neither uses this pool for interpolation.
             let mut scratch = self.take_raw_work()?;
@@ -934,7 +938,7 @@ impl World {
                     Some(v) => v,
                     None => {
                         crate::prof::hit(&crate::prof::SURFACE.columns);
-                        self.generate_surface_point(x, z, &mut job, &mut scratch)?
+                        self.generate_surface_cached(x, z, &mut job, &mut scratch, &mut biomes)?
                     }
                 };
             }
@@ -965,6 +969,9 @@ impl World {
             return Err("preview batch outside range".into());
         }
         let t = &self.terrain;
+        // Adjacent wet samples share aquifer locations and status calculations.
+        let mut water_job = None;
+        let mut water_chunk = None;
         let mut result = Vec::with_capacity(points.len());
         for &(x, z) in points {
             self.check_active()?;
@@ -973,6 +980,21 @@ impl World {
             let mut scratch = t.graph.scratch(x & !15, z & !15, t.cell_width, t.cell_height)?;
             let floor = t.preview_height(x, z, &mut scratch);
             let (fluid_y, fluid) = t.preview_fluid(floor);
+            if fluid == 1 {
+                let chunk = (x >> 4, z >> 4);
+                if water_chunk != Some(chunk) {
+                    water_job = Some(t.job(x, z, false)?);
+                    water_chunk = Some(chunk);
+                }
+                if !water_job.as_mut().unwrap().preview_has_water(x, fluid_y - 1, z) {
+                    // The coarse height can land in a cave below a dry basin.
+                    // Recompute only disputed columns, retaining preview provenance.
+                    let mut row = self.display_points(&[(x, z)])?[0];
+                    row.values[3] |= (1 << 27) | (1 << 28);
+                    result.push(row);
+                    continue;
+                }
+            }
             let p = [x, if fluid != 0 { fluid_y - 1 } else { floor }, z];
             let mut q = zoom_quart(self.zoom_seed, p);
             q[1] = q[1].clamp(t.min_y >> 2, (t.min_y + t.height - 1) >> 2);
@@ -1039,8 +1061,18 @@ impl World {
         job: &mut Job<'_>,
         scratch: &mut crate::density::Scratch,
     ) -> Result<SurfaceColumn> {
+        self.generate_surface_cached(x, z, job, scratch, &mut exterior::SurfaceBiomes::default())
+    }
+    fn generate_surface_cached<'a>(
+        &'a self,
+        x: i32,
+        z: i32,
+        job: &mut Job<'_>,
+        scratch: &mut crate::density::Scratch,
+        biomes: &mut exterior::SurfaceBiomes<'a>,
+    ) -> Result<SurfaceColumn> {
         let generation=self.color_generation.load(Ordering::Acquire);
-        if let Some(result)=self.exterior_record(x,z,job,scratch)? {
+        if let Some(result)=self.exterior_with_biomes(x, z, job, scratch, biomes)? {
             return self.store_surface_result(x,z,result,generation);
         }
         self.generate_surface_point_depth(x, z, job, true)

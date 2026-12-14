@@ -25,6 +25,12 @@ final class PredictionFarDecoration {
     private java.util.function.LongPredicate captured = ignored -> false;
     private boolean isCaptured(int x,int z) { return captured.test((long)Math.floorDiv(x,16)<<32 | Math.floorDiv(z,16)&0xffffffffL); }
     private PredictionPreviewGround previewGround;
+    private PredictionAnchorGrid anchorGrid;
+    void useAnchorGrid(RustTerrainSampler rust, ClientColumnSample[] samples) {
+        int stride = displayGround.axis() + 1;
+        if (samples.length == stride * stride)
+            anchorGrid = new PredictionAnchorGrid(rust, displayGround, samples, this::checkCurrent);
+    }
     private int previewChecks;
     void usePreviewGround() {
         previewGround = new PredictionPreviewGround(displayGround,sampler.cacheBiomes());
@@ -56,12 +62,15 @@ final class PredictionFarDecoration {
     final Map<Integer,List<Rule>> biomeRules;
     final Map<PlacedFeature,List<Choice>> parsed;
     final Map<PlacementModifier,Double> densities;
-    final PredictionSharedCache<Long,SelectionPage> selections;
+    // A cropped edge page must never satisfy a larger footprint, even at another LOD.
+    private record SelectionKey(long page, long mask) {}
+    final PredictionSharedCache<SelectionKey,SelectionPage> selections;
     final PredictionSharedCache<RotationKey,List<Span>> rotations;
     final PredictionFarProjection projections;
     final Map<ConfiguredFeature<?,?>,List<Template>> templates;
     final List<Map<String,Object>> audit;
     private static final int MAX_PENDING_TEMPLATES_PER_PASS = 32;
+    long woodyCount;
     long anchors, selected, accepted, anchorSamples, emitted, tinyOmitted, templateAttempts, templateFailures;
     final Map<String,Long> acceptedByBiome = new TreeMap<>();
     final Map<String,Long> groundByBiome = new TreeMap<>();
@@ -72,7 +81,12 @@ final class PredictionFarDecoration {
     }
     record Template(List<Span> spans,int height,boolean woody,Set<GroundCondition> soils) {}
     record Choice(ConfiguredFeature<?,?> feature,double weight,List<Template> models) {}
-    record Rule(long salt,double count,List<Choice> choices,boolean woody) {}
+    record Rule(long salt,double count,List<Choice> choices,boolean woody,boolean tinyOnly) {
+        Rule(long salt,double count,List<Choice> choices,boolean woody) {
+            this(salt,count,choices,woody,choices.stream().allMatch(c -> c.models.stream()
+                    .allMatch(model -> model.height <= 2 && !model.woody)));
+        }
+    }
     record Anchor(int x,int y,int z,long id,Template model) {}
     private record SelectionCell(int biome,int selected,List<Anchor> sites) {}
     private record SelectionPage(SelectionCell[] cells,long bytes) {}
@@ -403,44 +417,91 @@ final class PredictionFarDecoration {
     }
 
     void reset() {
-        anchors=selected=accepted=anchorSamples=emitted=tinyOmitted=0;
+        woodyCount=anchors=selected=accepted=anchorSamples=emitted=tinyOmitted=0;
         acceptedByBiome.clear();groundByBiome.clear();
     }
 
-    private SelectionPage selectPage(int gx,int gz) {
+    private SelectionPage sharedSelection(long key,int gx,int gz,long mask) {
+        // Keep the full page for dense requests and order-sensitive compatibility samplers.
+        boolean sparse = Long.bitCount(mask) <= 40 && sampler instanceof RustTerrainSampler rust
+                && rust.independentDisplayPoints();
+        if (sparse) {
+            var full = selections.peek(new SelectionKey(key,-1L));
+            if (full != null) return full;
+        }
+        long requested = sparse ? mask : -1L;
+        return selections.get(new SelectionKey(key,requested),()->selectPage(gx,gz,requested),this::checkCurrent);
+    }
+
+    private SelectionPage selectPage(int gx,int gz,long mask) {
         var cells=new SelectionCell[64];long bytes=64+64*40;
-        for(int i=0;i<64;i++) {
+        var buffer=new SelectionBuffer();
+        var edge = previewGround == null && anchorGrid == null && mask != -1L ? anchorGround.edge(gx,gz,mask,this::checkCurrent) : null;
+        if (anchorGrid != null) {
+            anchorGrid.clear();
+            for (long bits = mask; bits != 0; bits &= bits - 1) {
+                int i = Long.numberOfTrailingZeros(bits), x = gx + i%8, z = gz + i/8;
+                long root = anchorGround.root(x,z);
+                anchorGrid.request(anchorGround.x(x,root), anchorGround.z(z,root));
+            }
+            anchorGrid.flush();
+        }
+        for(long bits=mask;bits!=0;bits&=bits-1) {
+            int i=Long.numberOfTrailingZeros(bits);
             checkCurrent();int cx=gx+i%8,cz=gz+i/8;
             long root=anchorGround.root(cx,cz);
             int anchorX=anchorGround.x(cx,root),anchorZ=anchorGround.z(cz,root);
-            var ground=previewGround==null ? anchorGround.at(cx,cz,this::checkCurrent) : previewGround.sample(anchorX,anchorZ);
-            if (previewGround==null) anchorSamples++;
-            int biome=ground.biomeIndex(),chosen=0;
-            var sites=new ArrayList<Anchor>();
-            if(ground.hasSurface() && !ground.hasFluid())for(var rule:biomeRules.getOrDefault(biome,List.of())) {
-                long cellHash=mix(root^rule.salt);
-                int candidates=densityPlacements(rule.count*25.0/256.0,cellHash);
-                for(int candidate=0;candidate<candidates;candidate++) {
-                    checkCurrent();long hash=candidate==0?cellHash:mix(cellHash^candidate*0x632be59bd9b4e019L);
-                    int x=candidate==0?anchorX:cx*5+(int)Long.remainderUnsigned(mix(hash^11),5)-2;
-                    int z=candidate==0?anchorZ:cz*5+(int)Long.remainderUnsigned(mix(hash^17),5)-2;
-                    var support=candidate==0?ground:previewGround==null ? anchorGround.sample(x,z,this::checkCurrent) : previewGround.sample(x,z);
-                    if(candidate!=0 && previewGround==null)anchorSamples++;
-                    if(!support.hasSurface() || support.hasFluid()
-                            || !biomeRules.getOrDefault(support.biomeIndex(),List.of()).contains(rule))continue;
-                    chosen++;
-                    double value=unit(mix(hash^23))*rule.count;
-                    Choice choice=rule.choices.getLast();
-                    for(var c:rule.choices){value-=c.weight;if(value<0){choice=c;break;}}
-                    var model=choice.models.get((int)Long.remainderUnsigned(mix(hash^31),choice.models.size()));
-                    BlockState soil=BuiltInRegistries.BLOCK.byId(support.topBlockIndex()).defaultBlockState();
-                    if(!model.soils.isEmpty() && model.soils.stream().anyMatch(predicate->!predicate.matches(soil)))continue;
-                    sites.add(new Anchor(x,support.surfaceY(),z,hash,model));
-                }
-            }
-            cells[i]=new SelectionCell(biome,chosen,List.copyOf(sites));bytes+=sites.size()*64L;
+            int biome=select(cx,cz,root,anchorX,anchorZ,buffer,false,edge == null ? null : edge[i]);
+            cells[i]=new SelectionCell(biome,buffer.selected,List.copyOf(buffer.sites));
+            bytes+=buffer.sites.size()*64L;
         }
         return new SelectionPage(cells,bytes);
+    }
+
+    private static boolean supportsSoil(Template model,BlockState soil) {
+        for(var predicate:model.soils)if(!predicate.matches(soil))return false;
+        return true;
+    }
+
+    // Session-local scratch. Only tile-independent choices may enter the cross-LOD selection cache.
+    private static final class SelectionBuffer {
+        final ArrayList<Anchor> sites=new ArrayList<>();
+        int selected;
+    }
+
+    private int select(int cx,int cz,long root,int anchorX,int anchorZ,SelectionBuffer buffer,boolean omitTiny,ClientColumnSample supplied) {
+        buffer.sites.clear();
+        var ground = supplied != null ? supplied : anchorGrid != null ? anchorGrid.get(anchorX,anchorZ)
+                : previewGround==null ? anchorGround.at(cx,cz,this::checkCurrent) : previewGround.sample(anchorX,anchorZ);
+        if (previewGround==null) anchorSamples++;
+        int biome=ground.biomeIndex();
+        int chosen=0;
+        if(ground.hasSurface() && !ground.hasFluid())for(var rule:biomeRules.getOrDefault(biome,List.of())) {
+            // Each rule owns its random stream. A discarded rule cannot shift another tree.
+            if(omitTiny && rule.tinyOnly)continue;
+            long cellHash=mix(root^rule.salt);
+            int candidates=densityPlacements(rule.count*25.0/256.0,cellHash);
+            for(int candidate=0;candidate<candidates;candidate++) {
+                checkCurrent();long hash=candidate==0?cellHash:mix(cellHash^candidate*0x632be59bd9b4e019L);
+                int x=candidate==0?anchorX:cx*5+(int)Long.remainderUnsigned(mix(hash^11),5)-2;
+                int z=candidate==0?anchorZ:cz*5+(int)Long.remainderUnsigned(mix(hash^17),5)-2;
+                var support=candidate==0?ground:previewGround==null ? anchorGround.sample(x,z,this::checkCurrent) : previewGround.sample(x,z);
+                if(candidate!=0 && previewGround==null)anchorSamples++;
+                if(!support.hasSurface() || support.hasFluid()
+                        || support.biomeIndex()!=biome && !biomeRules.getOrDefault(support.biomeIndex(),List.of()).contains(rule))continue;
+                chosen++;
+                double value=unit(mix(hash^23))*rule.count;
+                Choice choice=rule.choices.getLast();
+                for(var c:rule.choices){value-=c.weight;if(value<0){choice=c;break;}}
+                var model=choice.models.get((int)Long.remainderUnsigned(mix(hash^31),choice.models.size()));
+                if(omitTiny && model.height<=2 && !model.woody)continue;
+                if(!model.soils.isEmpty() && !supportsSoil(model,
+                        BuiltInRegistries.BLOCK.byId(support.topBlockIndex()).defaultBlockState()))continue;
+                buffer.sites.add(new Anchor(x,support.surfaceY(),z,hash,model));
+            }
+        }
+        buffer.selected=chosen;
+        return biome;
     }
     private List<Span> rotated(Template model,int rotation) {
         if(rotation==0)return model.spans;
@@ -460,7 +521,16 @@ final class PredictionFarDecoration {
     }
 
     Result generate(int bx,int bz,int span,int step,boolean coarse,boolean reuseProjection) {
+        return generate(bx,bz,span,step,coarse,reuseProjection,true);
+    }
+
+    Result generateForDisplay(int bx,int bz,int span,int step) {
+        return generate(bx,bz,span,step,true,true,false);
+    }
+
+    private Result generate(int bx,int bz,int span,int step,boolean coarse,boolean reuseProjection,boolean auditSites) {
         reset();
+        var previewSites=previewGround!=null && !auditSites ? new SelectionBuffer() : null;
         var projection = coarse && reuseProjection && PredictionFarProjection.aligned(bx, bz, span, step)
                 ? projections.new Build(bx, bz, span, step, displayGround, captured, this::checkCurrent) : null;
         var boxes=new PredictionVoxyBoxes.Builder();
@@ -477,33 +547,49 @@ final class PredictionFarDecoration {
             long root=anchorGround.root(gx,gz);
             int anchorX=anchorGround.x(gx,root),anchorZ=anchorGround.z(gz,root);
             if(!PredictionDecorationRange.placementPoint(anchorX,anchorZ) || isCaptured(anchorX,anchorZ))continue;
-            int px=Math.floorDiv(gx,8),pz=Math.floorDiv(gz,8);
-            if (pz != stripZ) {
-                Arrays.fill(strip,null);
-                stripZ = pz;
+            List<Anchor> candidates;
+            int biomeIndex;
+            if(previewSites!=null) {
+                // Tile-local preview pages cannot be reused. Visit only live cells and reuse one buffer.
+                biomeIndex=select(gx,gz,root,anchorX,anchorZ,previewSites,step>=4,null);
+                candidates=previewSites.sites;
+            } else {
+                int px=Math.floorDiv(gx,8),pz=Math.floorDiv(gz,8);
+                if (pz != stripZ) {
+                    Arrays.fill(strip,null);
+                    stripZ = pz;
+                }
+                int index = px-firstPageX;
+                var page = strip[index];
+                if (page == null) {
+                    long mask = PredictionAnchorGrid.mask(px*8,pz*8,minX,minZ,maxX,maxZ);
+                    // Display heights can be interpolated. Keep tile-dependent choices local.
+                    long key = ((long) px << 32) | (pz & 0xffffffffL);
+                    page = previewGround!=null || anchorGrid!=null ? selectPage(px*8,pz*8,mask)
+                            : sharedSelection(key,px*8,pz*8,mask);
+                    strip[index] = page;
+                }
+                var selection=page.cells[Math.floorMod(gz,8)*8+Math.floorMod(gx,8)];
+                biomeIndex=selection.biome;
+                selected+=selection.selected;
+                candidates=selection.sites;
             }
-            int index = px-firstPageX;
-            var page = strip[index];
-            if (page == null) {
-                long selectionKey=(long)px<<32 | pz&0xffffffffL;
-                // Approximate selections depend on this grid and must never enter the world cache.
-                page = previewGround!=null ? selectPage(px*8,pz*8)
-                        : selections.get(selectionKey,()->selectPage(px*8,pz*8),this::checkCurrent);
-                strip[index] = page;
-            }
-            var selection=page.cells[Math.floorMod(gz,8)*8+Math.floorMod(gx,8)];
-            if (selection.biome<0) continue;
-            String biome=sampler.cacheBiomes().get(selection.biome);
-            groundByBiome.merge(biome,1L,Long::sum);selected+=selection.selected;
-            for(var site:selection.sites) {
+            if (biomeIndex<0) continue;
+            String biome=auditSites ? sampler.cacheBiomes().get(biomeIndex) : null;
+            if(auditSites)groundByBiome.merge(biome,1L,Long::sum);
+            for(int i=0;i<candidates.size();i++) {
+                var site=candidates.get(i);
                 int x=site.x,z=site.z;
                 if(!PredictionDecorationRange.placementPoint(x,z) || isCaptured(x,z))continue;
                 var model=site.model;
                 if(coarse && step>=4 && model.height<=2 && !model.woody){tinyOmitted++;continue;}
                 accepted++;
-                if(model.woody)acceptedByBiome.merge(biome,1L,Long::sum);
+                if(model.woody) {
+                    woodyCount++;
+                    if(auditSites)acceptedByBiome.merge(biome,1L,Long::sum);
+                }
                 int rotation=(int)mix(site.id^41)&3;
-                sites.add(site);
+                if(auditSites)sites.add(site);
                 if (projection != null) {
                     projection.add(site, rotation, () -> rotated(model, rotation));
                     continue;

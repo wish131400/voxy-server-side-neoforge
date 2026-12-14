@@ -65,7 +65,7 @@ final class PredictionDecorationLevel extends FeatureStampLevel {
     // State IDs are richer than ClientColumnSample's block IDs. Retain the
     // original immutable record for this bounded job instead of looking it up
     // in the shared sampler for every ground/heightmap/tree-space query.
-    private int[][] nativeColumns;
+    private int[][][] exactPages;
     private int[][] displayColumns;
     // Feature predicates often ask for the same block more than once (for
     // example DiskFeature checks a column through several nested predicates).
@@ -215,21 +215,21 @@ final class PredictionDecorationLevel extends FeatureStampLevel {
             int[] record = displayColumns[slot];
             if (record == null) {
                 int ox = Math.floorDiv(x,4)*4, oz = Math.floorDiv(z,4)*4;
-                int[][] rows = rust.decorationDisplayPage(ox,oz);
+                int[][] rows = sharedColumns != null && rust.nativeDecorationCompatible()
+                        ? sharedColumns.decorationPages(rust).get(ox, oz, rust.tintGeneration(), rust::decorationDisplayPage)
+                        : rust.decorationDisplayPage(ox, oz);
                 for (int i=0;i<16;i++) displayColumns[columnSlot(ox+i/4,oz+i%4)] = rows[i];
                 record = displayColumns[slot];
             }
             return record;
         }
-        if (nativeColumns == null) nativeColumns = new int[COLUMN_CACHE_SIZE][];
-        int[] record = nativeColumns[slot];
-        if (record == null) {
-            int ox = Math.floorDiv(x,4)*4, oz = Math.floorDiv(z,4)*4;
-            int[][] rows = rust.exactSurfacePage(ox,oz,4);
-            for (int i=0;i<16;i++) nativeColumns[columnSlot(ox+i/4,oz+i%4)] = rows[i];
-            record = nativeColumns[slot];
-        }
-        return record;
+        // Aligned 4x4 pages already contain the exact floor, fluid and material
+        // bands. Keep the page intact for height and subsequent disk queries.
+        if (exactPages == null) exactPages = new int[COLUMN_CACHE_SIZE / 16][][];
+        int page = (slot / COLUMN_CACHE_AXIS / 4) * (COLUMN_CACHE_AXIS / 4) + (slot % COLUMN_CACHE_AXIS) / 4;
+        int[][] rows = exactPages[page];
+        if (rows == null) exactPages[page] = rows = rust.exactSurfacePage(x & ~3, z & ~3, 4);
+        return rows[(x & 3) * 4 + (z & 3)];
     }
 
     private int columnSlot(int x, int z) {

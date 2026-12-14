@@ -78,11 +78,11 @@ fn adaptive_grid_cannot_transfer_safe_perimeter_hole_proofs_to_its_interior() {
     let probe_records=world.display_points(&probe_points).unwrap();
     assert!(probe_records.iter().all(|r|r.values==probe_records[0].values));
     assert_ne!(probe_records[0].values[3]&(1<<26),0);
-    assert!(world.adaptive_display_grid(&points).unwrap().is_none());
+    assert!(world.adaptive_display_grid(&points,&mut None).unwrap().is_none());
     let records=world.display_points(&points).unwrap();
     assert_eq!(records[9].values[3]&(1<<26),0);
     assert_eq!(records[9].values,world.surface_point(points[9].0,points[9].1).unwrap().values);
     assert!(probes.iter().all(|&i|records[i].values[3]&(1<<26)!=0));
     let safe:Vec<_>=(0..64).map(|i|(i%8,i/8)).collect();
-    assert!(world.adaptive_display_grid(&safe).unwrap().is_some());
+    assert!(world.adaptive_display_grid(&safe,&mut None).unwrap().is_some());
 }

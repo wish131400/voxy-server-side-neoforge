@@ -138,6 +138,12 @@ impl Graph {
     pub fn requires_complete_column_order(&self) -> bool {
         self.exposed_column_order
     }
+    /// Display slope probes stay within the owning 16x16 chunk. Any vertical
+    /// cache hidden behind Flat therefore sees its fixed Y=0 lattice. Retain
+    /// eager evaluation for exposed caches, including preliminary height.
+    pub(crate) fn can_defer_display_slope(&self) -> bool {
+        !self.exposed_column_order && !self.initial_column_order
+    }
     pub(crate) fn has_stateful_queries(&self) -> bool {
         self.stateful_columns
     }

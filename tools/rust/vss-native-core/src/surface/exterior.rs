@@ -74,7 +74,7 @@ impl Surface {
                         p,
                         biome: name,
                         cold: colors.temperature(data, p) < 0.15,
-                        steep,
+                        steep: super::Steepness::Known(steep),
                         depth,
                         secondary,
                         above,
