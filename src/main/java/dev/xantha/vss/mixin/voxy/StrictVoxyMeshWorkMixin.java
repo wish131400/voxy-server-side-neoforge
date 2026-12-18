@@ -10,6 +10,7 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.Pseudo;
 import org.spongepowered.asm.mixin.Unique;
 import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Group;
 import org.spongepowered.asm.mixin.injection.Redirect;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
@@ -22,13 +23,24 @@ public abstract class StrictVoxyMeshWorkMixin implements StrictVoxyPipeline.Sour
     public StrictVoxyPipeline vss$pipeline() { return vss$pipeline; }
 
     // Track only new tasks, before a worker can take them. A deduplicated enqueue is not another task.
+    @Group(name = "vss$initialMeshEnqueue", min = 1, max = 1)
     @Redirect(method = "enqueueTask(J)V", at = @At(value = "INVOKE",
-            target = "Ljava/util/concurrent/PriorityBlockingQueue;add(Ljava/lang/Object;)Z"), require = 1)
+            target = "Ljava/util/concurrent/PriorityBlockingQueue;add(Ljava/lang/Object;)Z"), require = 0)
     private boolean vss$queued(PriorityBlockingQueue<Object> queue, Object task) {
         vss$pipeline.queued(StrictLodVisibility.meshPosition(task));
         boolean added = queue.add(task);
         if (added) VoxyPredictionBridge.meshTaskQueued();
         return added;
+    }
+
+    // Neo-Voxy beta.3 also calls schedule for retries. Track only the call from enqueueTask.
+    @Group(name = "vss$initialMeshEnqueue", min = 1, max = 1)
+    @Inject(method = "enqueueTask(J)V", at = @At(value = "INVOKE",
+            target = "Lme/cortex/voxy/client/core/rendering/building/RenderGenerationService;schedule(Lme/cortex/voxy/client/core/rendering/building/RenderGenerationService$BuildTask;)V"),
+            require = 0)
+    private void vss$queuedBeforeSchedule(long position, CallbackInfo ci) {
+        vss$pipeline.queued(position);
+        VoxyPredictionBridge.meshTaskQueued();
     }
 
     @Redirect(method = "processJob", at = @At(value = "INVOKE",
