@@ -157,7 +157,7 @@ public final class ClientConnectionIdentity {
         }
     }
 
-    static String storageDirectoryName(String address, boolean realm) {
+    public static String storageDirectoryName(String address, boolean realm) {
         if (realm) {
             return "realms";
         }

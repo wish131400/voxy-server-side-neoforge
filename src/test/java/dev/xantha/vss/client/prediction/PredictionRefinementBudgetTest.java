@@ -47,8 +47,7 @@ class PredictionRefinementBudgetTest {
             var near=new PredictionTileKey(profile.levelKey(),8,0,0);
             var far=new PredictionTileKey(profile.levelKey(),80,0,0);
             @SuppressWarnings("unchecked") var ready=(Map<PredictionTileKey,PredictionTile>)field(manager,"ready");
-            ready.put(near,new PredictionTile(near,new int[0],new int[0],new ClientColumnSample[0],null,
-                    new PredictionDepthBound(64,64),0,1,32,2));
+            ready.put(near, PredictionTeleportSchedulingTest.tile(manager.layout(), near, 32));
             assertTrue((int)priority.invoke(manager,near,false)<(int)priority.invoke(manager,far,false),
                     "fine work beyond the old256-block exception must precede distant child previews");
             assertTrue((int)priority.invoke(manager,near,true)<(int)priority.invoke(manager,far,false),

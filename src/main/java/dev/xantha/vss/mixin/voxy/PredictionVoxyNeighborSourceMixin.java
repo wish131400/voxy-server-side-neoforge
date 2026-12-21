@@ -29,10 +29,13 @@ public abstract class PredictionVoxyNeighborSourceMixin {
             "Lme/cortex/voxy/client/core/rendering/building/RenderDataFactory;packPartialQuadData(IJJ)J"),require=1)
     private long vss$packFluidHeight(int model,long state,long metadata) {
         long original=packPartialQuadData(model,state,metadata);
-        if(!vss$legacyFluid)return original;
-        long packed=VoxyFluidSurface.pack(original,state,metadata);
-        vss$hasFluidHeights|=(state&16L)!=0 && (metadata&(1L<<52))!=0;
-        return packed;
+        // Ordinary mapper states carry neither a drop nor a prediction marker. Avoid
+        // touching factory state on this path, including the per-section flag store.
+        if ((state & 31L) == 0 || !vss$legacyFluid || !VoxyFluidSurface.isFluid(metadata)) return original;
+        // A full-height marked body still owns walls next to a lower cap. An unmarked
+        // remainder is packed as before but must not trigger a section scan by itself.
+        if ((state & 16L) != 0 && !vss$hasFluidHeights) vss$hasFluidHeights = true;
+        return VoxyFluidSurface.pack(original, state);
     }
     @Inject(method="generateXFaces",at=@At("RETURN"),require=1)
     private void vss$liquidTransitions(CallbackInfo ci) {

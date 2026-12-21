@@ -118,22 +118,35 @@ class PredictionFarDecorationNativeTest {
             dev.xantha.vss.compat.VoxyPredictionBridge.Mapper mapper=(state,biome)->state.isAir()?0:((long)net.minecraft.world.level.block.Block.getId(state)+1)<<27;
             try(var source=new PredictionVoxySource()) {
                 source.put(preview);
-                var voxels=source.section(dev.xantha.vss.compat.VoxyPredictionBridge.position(0,
-                        Math.floorDiv(wx,32),Math.floorDiv(wy,32),Math.floorDiv(wz,32)),mapper);
-                assertNotNull(voxels);
-                assertEquals(mapper.map(trunk.state(),"minecraft:forest"),voxels[(wy&31)<<10|(wz&31)<<5|(wx&31)] & ~31L,
-                        "Partial template trees must reach the Voxy section before fallback completes");
+                assertEquals(4,preview.decorationStep());
+                for(int lod:new int[]{1,0}) {
+                    int vx=wx>>lod,vy=wy>>lod,vz=wz>>lod;
+                    var data=source.section(dev.xantha.vss.compat.VoxyPredictionBridge.position(lod,vx>>5,vy>>5,vz>>5),mapper);
+                    assertNotNull(data);
+                    long voxel=data[(vy&31)<<10|(vz&31)<<5|(vx&31)];
+                    if(lod==1) assertEquals(mapper.map(trunk.state(),"minecraft:forest"),voxel & ~31L,
+                            "Step-4 trunk must reach LOD1 before fallback completes");
+                    else assertEquals(0L,voxel & (0xfffffL<<27),"Step-4 trunk must leave air at LOD0");
+                }
             }
             long firstVisible=System.nanoTime();
             var first=service.build(preview,null,true,p->false,()->true);
             long completed=System.nanoTime();
             System.out.printf(Locale.ROOT,"FAR_FIRST_VISIBLE span=128 previewMs=%.3f completionAfterPreviewMs=%.3f totalMs=%.3f%n",
                     (firstVisible-previewStarted)/1e6,(completed-firstVisible)/1e6,(completed-previewStarted)/1e6);
-            assertTrue(first.features().containsAll(preview.features()),"Fallback must retain every preview template box");
+            assertTrue(first.features().subList(first.cityFeatures(),first.cityFeatures()+first.templateFeatures()).stream()
+                    .anyMatch(box->box.state().is(net.minecraft.tags.BlockTags.LOGS)),"Regenerated forest templates must contain logs");
+            // Only templatesOnly shares the coarse preview's resident ground; full builds resample anchors.
+            var templatesOnly=service.templatesOnly(preview,null,true,p->false,()->true);
+            assertTrue(templatesOnly.surfaceComplete());
+            assertSame(preview.columns(),templatesOnly.columns());
+            assertEquals(preview.templateFeatures(),templatesOnly.templateFeatures());
+            assertEquals(preview.features(),templatesOnly.features(),"Same-ground completion must preserve every preview box in order");
             var repeat=service.build(base,null,true,p->false,()->true);
             assertTrue(first.approximateDecorations());assertTrue(first.surfaceComplete());
             assertSame(base.columns(),first.columns());assertFalse(first.features().isEmpty());
-            assertEquals(first.features(),repeat.features(),"Standing still cannot change distant decoration");
+            assertEquals(repeat.templateFeatures(),first.templateFeatures());
+            assertEquals(repeat.features(),first.features(),"Preview completion must match a full build from bare ground");
             var pool=Executors.newFixedThreadPool(2);
             try {
                 var futures=pool.invokeAll(List.<Callable<PredictionVoxySource.Tile>>of(
@@ -270,11 +283,31 @@ class PredictionFarDecorationNativeTest {
             dev.xantha.vss.compat.VoxyPredictionBridge.Mapper mapper=(state,biome)->state.isAir()?0:((long)net.minecraft.world.level.block.Block.getId(state)+1)<<27;
             try(var source=new PredictionVoxySource()) {
                 source.put(preview);
-                var data=source.section(dev.xantha.vss.compat.VoxyPredictionBridge.position(0,Math.floorDiv(x,32),Math.floorDiv(y,32),Math.floorDiv(z,32)),mapper);
-                assertNotNull(data);assertEquals(mapper.map(stem.state(),"minecraft:bamboo_jungle"),data[(y&31)<<10|(z&31)<<5|(x&31)] & ~31L);
+                assertEquals(4,preview.decorationStep());
+                for(int lod:new int[]{1,0}) {
+                    int vx=x>>lod,vy=y>>lod,vz=z>>lod;
+                    var data=source.section(dev.xantha.vss.compat.VoxyPredictionBridge.position(lod,vx>>5,vy>>5,vz>>5),mapper);
+                    assertNotNull(data);
+                    long voxel=data[(vy&31)<<10|(vz&31)<<5|(vx&31)];
+                    if(lod==1) assertEquals(mapper.map(stem.state(),"minecraft:bamboo_jungle"),voxel & ~31L,
+                            "Step-4 stem must reach LOD1 before fallback completes");
+                    else assertEquals(0L,voxel & (0xfffffL<<27),"Step-4 stem must leave air at LOD0");
+                }
             }
             var completed=service.build(preview,null,true,p->false,()->true);
-            assertTrue(completed.features().containsAll(preview.features()),"Completing the retained decoration cannot drop template bamboo");
+            assertTrue(completed.surfaceComplete());assertTrue(completed.approximateDecorations());
+            assertSame(base.columns(),completed.columns());
+            assertTrue(completed.features().subList(completed.cityFeatures(),completed.cityFeatures()+completed.templateFeatures()).stream()
+                    .anyMatch(box->box.state().is(net.minecraft.world.level.block.Blocks.BAMBOO)),"Regenerated bamboo templates must contain stems");
+            var direct=new PredictionFarDecorations(terrain).build(base,null,true,p->false,()->true);
+            assertEquals(direct.templateFeatures(),completed.templateFeatures());
+            assertEquals(direct.features(),completed.features(),"Preview completion must match a full build from bare ground");
+            // Only templatesOnly shares the coarse preview's resident ground; full builds resample anchors.
+            var templatesOnly=service.templatesOnly(preview,null,true,p->false,()->true);
+            assertTrue(templatesOnly.surfaceComplete());
+            assertSame(preview.columns(),templatesOnly.columns());
+            assertEquals(preview.templateFeatures(),templatesOnly.templateFeatures());
+            assertEquals(preview.features(),templatesOnly.features(),"Same-ground completion must preserve every preview box in order");
         }
     }
 

@@ -6,6 +6,39 @@ import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 
 class VoxyPendingSectionsTest {
+    @Test void lastRootRemovalRestoresFineBoundsEvenWhenAnotherRootIsDrawable() {
+        var queue = new VoxyPendingSections();
+        long first = VoxyPredictionBridge.position(4, -1, 0, -1);
+        long second = VoxyPredictionBridge.position(4, -1, 1, -1);
+        for (int y = 0; y < 64; y++) queue.add(VoxyPredictionBridge.position(0, -16, y, -16));
+        queue.add(first); queue.add(second);
+        queue.rootUploaded(first, true);
+        assertTrue(queue.intersects(-1, -1, -1, -1));
+        queue.remove(first);
+        assertTrue(queue.intersects(-1, -1, 0, 0));
+        queue.remove(second);
+        assertFalse(queue.intersects(-1, -1, -1, -1));
+        assertTrue(queue.intersects(-32, -32, -32, -32));
+    }
+
+    @Test void uploadChangesUseTheHeapViewUntilTheNextPoll() {
+        var queue = new VoxyPendingSections();
+        long root = VoxyPredictionBridge.position(4, 1, 0, 0);
+        long fine = VoxyPredictionBridge.position(0, 0, 0, 0);
+        queue.add(root); queue.add(fine); queue.promote(fine);
+        assertEquals(fine, queue.poll());
+        queue.view(512000, 0, 1, 0);
+        queue.rootUploaded(root, true);
+        assertEquals(0, queue.coverageDiagnostics().get("pendingPriorityRegions"));
+        queue.rootUploaded(root, false);
+        assertEquals(1, queue.coverageDiagnostics().get("pendingPriorityRegions"));
+        queue.resetUploads();
+        queue.add(fine); queue.promote(fine);
+        assertEquals(fine, queue.poll());
+        assertEquals(root, queue.poll());
+        assertNull(queue.poll());
+    }
+
     @Test void restoreAdvancesBothTheVanillaBoundaryAndDistantRoots() {
         int[] original = replay(false), restored = replay(true);
         System.out.println("Ring and root completion polls: " + Arrays.toString(original) + " -> " + Arrays.toString(restored));

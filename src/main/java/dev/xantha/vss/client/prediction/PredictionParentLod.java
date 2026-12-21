@@ -69,7 +69,7 @@ final class PredictionParentLod {
         // aggregate preserves provenance and always adds FLAG_PARENT_LOD, so
         // these columns remain unusable for exact terrain and decoration.
         for (var child : input.children()) {
-            if(PredictionSurfaceRefinement.pending(child))return null;
+            if (child.data().hintedTerrain || PredictionSurfaceRefinement.pending(child)) return null;
             for (var sample : child.samples()) if (sample == null) return null;
         }
         int axis = input.axis(), grid = axis + 2;

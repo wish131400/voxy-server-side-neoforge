@@ -23,7 +23,11 @@ final class LocalPregenTasks {
     }
 
     synchronized boolean offer(long bytes, BooleanSupplier work, Consumer<Boolean> completed) {
-        if (bytes <= 0 || bytes > maxBytes - retainedBytes) return false;
+        if (bytes <= 0 || bytes > maxBytes) {
+            completed.accept(false);
+            return true;
+        }
+        if (bytes > maxBytes - retainedBytes) return false;
         retainedBytes += bytes;
         try {
             executor.execute(() -> {

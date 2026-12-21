@@ -40,6 +40,27 @@ class PredictionPreviewHeightTest {
         }
     }
 
+    @Test void previewHeightHitsRefreshRecencyWithoutRecomputingDensity() {
+        try (var source = sampler(DensityFunctions.constant(-1), DensityFunctions.zero())) {
+            var terrain = new ClientTerrainSampler(source, null) {
+                int probes;
+                @Override int densitySurfaceY(int x, int z) {
+                    probes++;
+                    return x == 0 ? 0 : -64;
+                }
+            };
+            for (int i = 0; i < 4096; i++) terrain.previewSurfaceY(-i, i);
+            assertEquals(4096, terrain.probes);
+            assertEquals(0, terrain.previewSurfaceY(0, 0)); // Refresh the oldest key, including zero height.
+            assertEquals(-64, terrain.previewSurfaceY(-4096, 4096));
+            assertEquals(0, terrain.previewSurfaceY(0, 0));
+            assertEquals(-64, terrain.previewSurfaceY(-2, 2));
+            assertEquals(4097, terrain.probes);
+            assertEquals(-64, terrain.previewSurfaceY(-1, 1)); // Only the least recently used key was evicted.
+            assertEquals(4098, terrain.probes);
+        }
+    }
+
     @Test void previewRetainsOneBlockHeightPrecision() {
         try (var sampler = sampler(DensityFunctions.yClampedGradient(201,217,1,-1),
                 DensityFunctions.yClampedGradient(201,217,1,-1))) {

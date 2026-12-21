@@ -8,6 +8,10 @@ public final class ClientLodSessionAdapter implements ClientLodSession {
     @Override public String currentPredictionScope() { return ClientConnectionIdentity.currentPredictionScope(); }
     @Override public boolean isServerEnabled() { return VSSClientNetworking.isServerEnabled(); }
     @Override public int getServerLodDistance() { return VSSClientNetworking.getServerLodDistance(); }
+    @Override public java.util.Map<String, Object> nearColumnMetrics() {
+        return VSSClientNetworking.nearColumnMetrics();
+    }
+    @Override public int nearPreloadRadiusChunks() { return VSSClientNetworking.nearPreloadRadiusChunks(); }
     @Override public int getEffectiveLodDistanceChunks() { return VSSClientNetworking.getEffectiveLodDistanceChunks(); }
     @Override public boolean isPredictionActive() { return VSSClientNetworking.isPredictionActive(); }
     @Override public boolean shouldApplyStrictLodOrder() { return VSSClientNetworking.shouldApplyStrictLodOrder(); }

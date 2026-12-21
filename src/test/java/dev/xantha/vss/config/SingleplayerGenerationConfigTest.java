@@ -7,13 +7,8 @@ import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 
 class SingleplayerGenerationConfigTest {
-    @Test void generationDefaultsFollowEnvironmentWithoutOverwritingSavedChoices() throws Exception {
-        try (var loader = org.mockito.Mockito.mockStatic(net.neoforged.fml.loading.FMLLoader.class)) {
-            for (var environment : net.neoforged.api.distmarker.Dist.values()) {
-                loader.when(net.neoforged.fml.loading.FMLLoader::getDist).thenReturn(environment);
-                assertGenerationDefaults(environment == net.neoforged.api.distmarker.Dist.DEDICATED_SERVER);
-            }
-        }
+    @Test void generationDefaultsOnWithoutOverwritingSavedChoices() throws Exception {
+        assertGenerationDefaults(true);
     }
 
     private void assertGenerationDefaults(boolean expectedDefault) throws Exception {

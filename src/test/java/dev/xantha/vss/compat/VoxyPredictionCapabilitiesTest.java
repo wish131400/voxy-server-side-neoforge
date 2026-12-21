@@ -10,6 +10,21 @@ class VoxyPredictionCapabilitiesTest {
     private VoxyMixinHarness jar() throws Exception {
         return new VoxyMixinHarness(System.getProperty("vss.voxyJar"), "{}");
     }
+    @Test void nativeZeroQuadPathUsesChildPreservingFactory() throws Exception {
+        var backend = jar();
+        String root = "me/cortex/voxy/client/core/rendering/building/";
+        String type = root + "BuiltSection", desc = "(JB)L" + type + ";";
+        var mesh = backend.getClassNode(type);
+        int required = org.objectweb.asm.Opcodes.ACC_PUBLIC | org.objectweb.asm.Opcodes.ACC_STATIC;
+        assertTrue(mesh.methods.stream().anyMatch(m -> m.name.equals("emptyWithChildren")
+                && m.desc.equals(desc) && (m.access & required) == required));
+        for (var method : backend.getClassNode(root + "RenderDataFactory").methods) {
+            if (!method.name.equals("generateMesh")) continue;
+            for (var insn : method.instructions) if (insn instanceof MethodInsnNode call
+                    && call.owner.equals(type) && call.name.equals("emptyWithChildren") && call.desc.equals(desc)) return;
+        }
+        fail("Verify this backend's native zero-quad handling before enabling the air shortcut");
+    }
     @Test void missingRendererIsRejectedAsAWhole() throws Exception {
         var jar = jar();
         assertFalse(VoxyPredictionPlugin.supports(name -> {

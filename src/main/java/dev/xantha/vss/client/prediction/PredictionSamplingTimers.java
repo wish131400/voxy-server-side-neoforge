@@ -9,6 +9,10 @@ final class PredictionSamplingTimers {
     private final LongAdder nativeGrid = new LongAdder();
     private final LongAdder nativeRaw = new LongAdder();
     private final LongAdder nativeBiome = new LongAdder();
+    // Count requested inputs separately from elapsed time: different LODs do not
+    // generate equal amounts of work. No per-point allocations or timer reads.
+    private final LongAdder previewNanos = new LongAdder(), previewCalls = new LongAdder(),
+            previewInputs = new LongAdder(), previewSingles = new LongAdder(), rawChunks = new LongAdder();
     final LongAdder javaBiome = new LongAdder();
     final LongAdder biomeReused = new LongAdder();
 
@@ -18,6 +22,11 @@ final class PredictionSamplingTimers {
         out.put("nativeNanos", grid + raw + biome);
         out.put("nativeGridNanos", grid);
         out.put("nativeRawNanos", raw);
+        out.put("nativeRawChunksRequested", rawChunks.sum());
+        out.put("nativePreviewNanos", previewNanos.sum()); // subset of nativeGridNanos
+        out.put("nativePreviewCalls", previewCalls.sum());
+        out.put("nativePreviewInputs", previewInputs.sum());
+        out.put("nativePreviewSingles", previewSingles.sum());
         out.put("nativeBiomeNanos", biome);
         out.put("javaBiomeNanos", javaBiome.sum());
         out.put("biomeReused", biomeReused.sum());
@@ -39,7 +48,14 @@ final class PredictionSamplingTimers {
     int previewPoints(long world, ByteBuffer xz, ByteBuffer output, int count) {
         long start = System.nanoTime();
         try { return RustWorldgenBackend.previewPoints(world, xz, output, count); }
-        finally { nativeGrid.add(System.nanoTime() - start); }
+        finally {
+            long elapsed = System.nanoTime() - start;
+            nativeGrid.add(elapsed);
+            previewNanos.add(elapsed);
+            previewCalls.increment();
+            previewInputs.add(count);
+            if (count == 1) previewSingles.increment();
+        }
     }
 
     int tints(long world, int x, int y, int z, ByteBuffer output) {
@@ -99,6 +115,6 @@ final class PredictionSamplingTimers {
     int rawChunk(long world,int chunkX,int chunkZ,ByteBuffer output) {
         long start = System.nanoTime();
         try { return RustWorldgenBackend.rawChunk(world, chunkX, chunkZ, output); }
-        finally { nativeRaw.add(System.nanoTime() - start); }
+        finally { nativeRaw.add(System.nanoTime() - start); rawChunks.increment(); }
     }
 }

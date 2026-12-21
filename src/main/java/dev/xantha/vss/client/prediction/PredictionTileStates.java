@@ -17,7 +17,13 @@ final class PredictionTileStates<K> {
         final AtomicReferenceArray<Slot<K>> slots=new AtomicReferenceArray<>(PAGE_SIZE);
         final AtomicLongArray states=new AtomicLongArray(PAGE_SIZE);
         final AtomicLongArray[] members, values;
-        Page(int flags,int longs) {
+        // One shared word per column for each group of 64 pages. Writers hold
+        // the store monitor; readers only need the published atomic bitmap.
+        final AtomicLongArray nonEmptyPages;
+        final int[] columnSizes;
+        Page(int flags,int longs,AtomicLongArray group) {
+            nonEmptyPages=group;
+            columnSizes=new int[flags+longs];
             members=new AtomicLongArray[flags+longs];values=new AtomicLongArray[longs];
             Arrays.setAll(members,i->new AtomicLongArray(WORDS));
             Arrays.setAll(values,i->new AtomicLongArray(PAGE_SIZE));
@@ -59,7 +65,8 @@ final class PredictionTileStates<K> {
         int page=id>>PAGE_SHIFT,offset=id&(PAGE_SIZE-1);
         if(page==pages.length) {
             var next=Arrays.copyOf(pages,pages.length+1);
-            next[page]=new Page<>(flagCount,longCount);pages=next;
+            var group=(page&63)==0 ? new AtomicLongArray(flagCount+longCount) : pages[page-1].nonEmptyPages;
+            next[page]=new Page<>(flagCount,longCount,group);pages=next;
         }
         var result=new Slot<>(key,pages[page],offset,id,++generation);
         result.page().slots.set(offset,result);index.put(key,result);return result;
@@ -75,6 +82,12 @@ final class PredictionTileStates<K> {
         page.states.set(offset,added ? state|mask : state&~mask);
         var words=page.members[column];int word=offset>>>6;long bit=1L<<(offset&63);
         words.set(word,added ? words.get(word)|bit : words.get(word)&~bit);
+        int size=page.columnSizes[column]+=added ? 1 : -1;
+        if (added ? size==1 : size==0) {
+            long pageBit=1L<<((slot.index()>>>PAGE_SHIFT)&63);
+            long maskBefore=page.nonEmptyPages.get(column);
+            page.nonEmptyPages.set(column,added ? maskBefore|pageBit : maskBefore&~pageBit);
+        }
         counts.set(column,counts.get(column)+(added?1:-1));
         sets.get(column).changed(slot.key());
         if(!added && page.states.get(offset)==0) {
@@ -111,6 +124,8 @@ final class PredictionTileStates<K> {
         Page<K>[] captured=pages;
         return new Iterator<>() {
             int page,word;long remaining;int base;
+            int nextGroup;
+            long populated;
             Slot<K> next,last;
             public boolean hasNext() {
                 while(next==null) {
@@ -120,8 +135,16 @@ final class PredictionTileStates<K> {
                         if(present(candidate,column))next=candidate;
                     } else {
                         if(page==0 || word==WORDS) {
-                            if(page==captured.length)return false;
-                            page++;word=0;
+                            while(populated==0) {
+                                if(nextGroup>=captured.length)return false;
+                                populated=captured[nextGroup].nonEmptyPages.get(column);
+                                nextGroup+=64;
+                            }
+                            int selected=nextGroup-64+Long.numberOfTrailingZeros(populated);
+                            populated&=populated-1;
+                            // A later append can set another bit in our last shared word.
+                            if(selected>=captured.length) { populated=0; return false; }
+                            page=selected+1;word=0;
                         }
                         base=word*64;remaining=captured[page-1].members[column].get(word++);
                     }

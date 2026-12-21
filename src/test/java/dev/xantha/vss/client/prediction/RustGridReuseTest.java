@@ -4,6 +4,31 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 class RustGridReuseTest {
+    @Test void overlappingPreviewsMatchColdBatchAcrossWorkersWithoutDowngradingExactData() throws Exception {
+        ClientTerrainSamplerTest.bootstrapMinecraft();
+        var profile = new dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile(
+                net.minecraft.resources.ResourceLocation.withDefaultNamespace("overworld"), -64, 384,
+                "noise", "minecraft:overworld", 1L);
+        var doc = LithostitchedNativeTest.document();
+        doc.add("possible_biomes", new com.google.gson.JsonArray());
+        try (var sampler = new RustTerrainSampler(RustWorldgenBackend.create(1, 0, doc.toString()), profile,
+                     new ClientTerrainSampler(1, profile));
+             var cold = new RustTerrainSampler(RustWorldgenBackend.create(1, 0, doc.toString()), profile,
+                     new ClientTerrainSampler(1, profile));
+             var worker = java.util.concurrent.Executors.newSingleThreadExecutor()) {
+            sampler.sampleGrid(-64,-64,8,8,8,new ClientColumnSample[64],true);
+            var expected = cold.sampleGrid(-32,-64,8,8,8,new ClientColumnSample[64],true);
+            var actual = worker.submit(() -> sampler.sampleGrid(-32,-64,8,8,8,new ClientColumnSample[64],true)).get();
+            assertArrayEquals(expected,actual);
+            assertEquals(32L,sampler.samplingPerformance().get("previewRowHits"));
+            assertEquals(96L,sampler.samplingPerformance().get("nativePreviewInputs"));
+            assertArrayEquals(cold.sampleGrid(-32,-64,8,8,8), sampler.sampleGrid(-32,-64,8,8,8));
+            sampler.cancelWork();
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> sampler.sampleGrid(-32,-64,8,8,8,new ClientColumnSample[64],true));
+        }
+    }
+
     @Test void taskOwnedGridWindowsPreserveEdgesAndCachedRecordsAcrossBatches() throws Exception {
         ClientTerrainSamplerTest.bootstrapMinecraft();
         assertTrue(RustTerrainSampler.available());
@@ -157,6 +182,10 @@ class RustGridReuseTest {
                 new ClientTerrainSampler(1,profile))) {
             var preview = sampler.sampleGrid(-16,-16,8,4,4,new ClientColumnSample[16],true);
             assertTrue(java.util.Arrays.stream(preview).allMatch(ClientColumnSample::approximate));
+            var replay = sampler.sampleGrid(-16,-16,8,4,4,new ClientColumnSample[16],true);
+            assertArrayEquals(preview,replay);
+            assertEquals(16L,sampler.samplingPerformance().get("previewRowHits"));
+            assertEquals(16L,sampler.samplingPerformance().get("nativePreviewInputs"));
             var medium = sampler.sampleGrid(-16,-16,8,4,4,preview,true);
             assertArrayEquals(preview,medium);
             assertEquals(16,sampler.gridComputedPoints.sum(),"preview refinement may reuse approximations");
@@ -224,7 +253,9 @@ class RustGridReuseTest {
                 ClientColumnSample.FLAG_SURFACE_ONLY,0,ClientColumnSample.NO_BLOCK,ClientColumnSample.NO_BLOCK,
                 ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN);
         java.util.Arrays.fill(samples,sample);
-        var tile=new PredictionTileManager.PredictionTile(null,new int[0],new int[0],samples,null,
+        ClientTerrainSamplerTest.bootstrapMinecraft();
+        var key=new PredictionTileManager.PredictionTileKey(net.minecraft.world.level.Level.OVERWORLD,0,0,0);
+        var tile=new PredictionTileManager.PredictionTile(key,new int[0],new int[0],samples,PredictionVoxelFixtures.flat(key,32,16,64),
                 new PredictionDepthBound(64,64),0,1,32,16);
         int reused=0;
         for(int z=0;z<66;z++) for(int x=0;x<66;x++) {

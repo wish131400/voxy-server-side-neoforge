@@ -4,7 +4,10 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import dev.xantha.vss.common.ChebyshevRingOffsets;
 import dev.xantha.vss.common.PositionUtil;
+import dev.xantha.vss.common.VSSConstants;
+import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.SessionConfigS2CPayload;
+import net.minecraft.resources.ResourceLocation;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
@@ -246,8 +249,31 @@ class LodRequestManagerDeferredProgressTest {
         }
         var budget = new LodRequestManager.ScanBudget(4096, Long.MAX_VALUE, () -> 0L);
         assertEquals(1, f.drain(window(1, 0), 96, budget));
-        assertTrue(4096 - budget.remainingCandidates() <= 32);
+        assertEquals(1, 4096 - budget.remainingCandidates(), "do not detach the next 31 ready requests");
         assertEquals(4095, f.queue.queuedEntries());
+    }
+
+    @Test
+    void stationaryNearGenerationUsesRemainingSlotsWithoutBorrowingOtherBuckets() throws Exception {
+        Fixture f = dedicated(8);
+        long first = f.defer(1, true), second = f.defer(2, true), third = f.defer(3, true);
+        RequestWindow slots = window(2, 0);
+        assertEquals(2, f.collect(slots, 2));
+        assertEquals(0, slots.remaining());
+        assertEquals(2, f.tracker.generationSize());
+        assertArrayEquals(new long[]{first, second}, java.util.Arrays.copyOf(f.positions, 2));
+        assertTrue(f.queue.contains(third));
+    }
+
+    @Test
+    void mixedWindowStillReservesDiscoveryWhenGenerationIsReady() throws Exception {
+        Fixture f = dedicated(8);
+        f.defer(1, true);
+        long second = f.defer(2, true);
+        var slots = window(2, 1);
+        assertEquals(1, f.collect(slots, 2)); // fixture has no discovery offsets
+        assertTrue(slots.hasCacheProbeCapacity());
+        assertTrue(f.queue.contains(second));
     }
 
     @Test
@@ -266,7 +292,7 @@ class LodRequestManagerDeferredProgressTest {
         field("orderedOffsetDistance").setInt(f.manager, 128);
         field("orderedOffsetCount").setInt(f.manager, 257 * 257);
         var known = (it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap) field("columnTimestamps").get(f.manager);
-        int radius = dev.xantha.vss.common.VSSConstants.SYNC_NEAR_DISTANCE_CHUNKS;
+        int radius = dev.xantha.vss.common.VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS;
         for (int x = -radius; x <= radius; x++) for (int z = -radius; z <= radius; z++)
             known.put(PositionUtil.packPosition(x, z), 1L);
         assertEquals(1, f.collect(window(0, 1)));
@@ -288,6 +314,292 @@ class LodRequestManagerDeferredProgressTest {
         assertEquals(PositionUtil.packPosition(0, 0), f.positions[0]);
         assertFalse(f.allowGeneration[0], "unknown positions must still probe storage first");
         assertTrue(f.probes[0]);
+    }
+
+    @Test
+    void dedicatedOuterBacklogDoesNotBlockNearGenerationAndRecoversOnAck() throws Exception {
+        Fixture f = dedicated(8);
+        int limit = field("MAX_REQUESTS_PER_TICK").getInt(null);
+        for (int i = 0; i < limit; i++) {
+            f.tracker.track(PositionUtil.packPosition(50 + i % 32, i / 32), false, false, 1_000_000_000L, f.now);
+        }
+        long outer = f.defer(24, false);
+        long inner = f.defer(16, true);
+        RequestWindow slots = new RequestWindow(2, 0, 0, 0, 1, 1, 0);
+        assertEquals(1, f.drain(slots, 96));
+        assertEquals(inner, f.positions[0]);
+        assertTrue(f.allowGeneration[0]);
+        assertTrue(f.queue.contains(outer));
+        f.manager.onColumnNotGenerated(f.tracker.requestIdFor(PositionUtil.packPosition(50, 0)));
+        assertEquals(1, f.drain(slots, 96));
+        assertEquals(outer, f.positions[0]);
+        assertFalse(f.allowGeneration[0]);
+        assertFalse(f.probes[0]);
+    }
+
+    private static LodAnchorS2CPayload anchor(int x, int z, int miss) {
+        return new LodAnchorS2CPayload(ResourceLocation.parse("minecraft:overworld"), x, z, miss);
+    }
+
+    @Test
+    void frozenBodySkipsImpossibleReadsAndResumesWithoutLocalMotion() throws Exception {
+        Fixture f = dedicated(8);
+        f.manager.requireServerAnchor(true);
+        f.manager.onServerAnchor(anchor(-962, 0, -1));
+        assertFalse(f.manager.updateReadWindow(0, 0, 128));
+        long pos = f.defer(9, false);
+        assertEquals(0, f.drain(RequestWindow.shared(1, 0, 1, 1, 0), 96));
+        assertTrue(f.queue.contains(pos));
+        assertFalse(f.misses.contains(pos));
+        assertEquals(0, f.tracker.size());
+        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager,true);
+        field("requestScanPending").setBoolean(f.manager,false);
+        f.manager.onServerAnchor(anchor(0, 0, -1));
+        assertTrue(f.manager.updateReadWindow(0, 0, 128));
+        assertFalse(field("nearScanCompletedForCurrentOffsets").getBoolean(f.manager));
+        assertTrue(field("requestScanPending").getBoolean(f.manager));
+        assertEquals(1, f.drain(window(1,1),96));
+        assertTrue(f.probes[0]);
+        assertEquals(1L,f.manager.nearColumnMetrics().get("readWindowResumes"));
+    }
+
+    @Test
+    void partialReadWindowHonoursInclusiveServerEdgeAndExpiry() throws Exception {
+        Fixture f = dedicated(8);
+        f.manager.requireServerAnchor(true);
+        f.manager.onServerAnchor(anchor(-152, -160, -1));
+        assertTrue(f.manager.updateReadWindow(0,0,128));
+        long clipped = f.defer(9,false), edge = f.defer(8,false);
+        assertEquals(1,f.drain(RequestWindow.shared(2,0,2,2,0),96));
+        assertEquals(edge,f.positions[0]);
+        assertFalse(f.allowGeneration[0]);
+        assertTrue(f.queue.contains(clipped));
+        for(int i=0;i<60;i++) f.manager.ageServerAnchor();
+        assertTrue(f.manager.updateReadWindow(0,0,128));
+        assertEquals(1,f.drain(RequestWindow.shared(1,0,1,1,0),96));
+        assertEquals(clipped,f.positions[0]);
+        assertFalse(f.allowGeneration[0]);
+    }
+
+    @Test
+    void xaeroReplayNeitherBypassesAnchorNorBlocksRecovery() throws Exception {
+        Fixture f = dedicated(8);
+        ((CacheOnlyReloadTracker) field("cacheOnlyReload").get(f.manager))
+                .begin(List.of("minecraft:overworld"), "minecraft:overworld");
+        f.manager.requireServerAnchor(true);
+        f.manager.onServerAnchor(anchor(-20, 0, -1));
+        long pos = f.defer(8, true);
+        assertEquals(1, f.drain(RequestWindow.shared(1, 0, 1, 1, 0), 96));
+        assertFalse(f.allowGeneration[0]);
+        assertFalse(f.probes[0]);
+        f.manager.onColumnNotGenerated(f.tracker.requestIdFor(pos));
+        f.manager.onServerAnchor(anchor(0, 0, -1));
+        assertEquals(1, f.drain(window(1, 0), 96));
+        assertTrue(f.allowGeneration[0]);
+    }
+
+    @Test
+    void flightUsesRealReadsUntilServerCatchesUpWithoutAnotherLocalMove() throws Exception {
+        Fixture f = dedicated(8);
+        f.manager.requireServerAnchor(true);
+        long pos = f.defer(16, true);
+        assertEquals(0, f.drain(window(1, 1), 96), "no speculative generation before first anchor");
+        f.manager.onServerAnchor(anchor(-40, 0, -1));
+        assertTrue(f.manager.nearDiagnostics().contains("gapChunks=40"));
+        assertEquals(1, f.drain(RequestWindow.shared(1, 0, 1, 1, 0), 96));
+        assertFalse(f.allowGeneration[0]);
+        assertFalse(f.probes[0]);
+        f.manager.onColumnNotGenerated(f.tracker.requestIdFor(pos));
+        assertTrue(f.manager.strictColumnReady(16, 0));
+        f.manager.onServerAnchor(anchor(-1, 0, -1));
+        assertFalse(f.queue.contains(pos));
+        f.manager.onServerAnchor(anchor(0, 16, -1));
+        assertTrue(f.queue.contains(pos), "inclusive corner enters the shared near window");
+        f.manager.onServerAnchor(anchor(0, 16, -1));
+        assertTrue(f.manager.nearDiagnostics().contains("anchorReadOnly=1,downgradeMisses=0,requeued=1"));
+        assertEquals(1, f.drain(window(1, 0), 96));
+        assertTrue(f.allowGeneration[0]);
+        assertFalse(f.manager.strictColumnReady(16, 0));
+        assertTrue(f.manager.nearDiagnostics().contains("reopened=1"));
+    }
+
+    @Test
+    void radiusDowngradeCompletesAsReadMissWithoutGenerationBackoff() throws Exception {
+        Fixture f = dedicated(8);
+        f.manager.requireServerAnchor(true);
+        f.manager.onServerAnchor(anchor(0, 0, -1));
+        long pos = f.defer(10, true);
+        assertEquals(1, f.drain(window(1, 0), 96));
+        int id = f.tracker.requestIdFor(pos);
+        f.manager.onServerAnchor(anchor(-7, 0, id));
+        assertEquals(0, f.tracker.generationSize());
+        assertFalse(f.queue.contains(pos));
+        assertTrue(f.misses.contains(pos));
+        f.manager.onServerAnchor(anchor(-6, 0, -1));
+        assertEquals(1, f.drain(window(1, 0), 96));
+        assertTrue(f.allowGeneration[0]);
+        f.manager.onServerAnchor(anchor(-6, 0, id));
+        assertEquals(1, f.tracker.generationSize(), "stale completion cannot retire the replacement");
+        assertTrue(f.manager.nearDiagnostics().contains("downgradeMisses=1"));
+    }
+
+    @Test
+    void expiredAnchorCannotPromoteAnInflightProbe() throws Exception {
+        Fixture f = dedicated(8);
+        f.manager.requireServerAnchor(true);
+        f.manager.onServerAnchor(anchor(0, 0, -1));
+        long pos = f.defer(3, false);
+        assertEquals(1, f.drain(window(0, 1), 96));
+        for (int i = 0; i < 60; i++) f.manager.ageServerAnchor();
+        assertTrue(f.manager.nearDiagnostics().contains("anchor=waiting,gapChunks=-1,updates=1,expirations=1"));
+        f.manager.onColumnNotGenerated(f.tracker.requestIdFor(pos));
+        assertEquals(1, f.drain(RequestWindow.shared(1, 0, 1, 1, 0), 96));
+        assertFalse(f.allowGeneration[0]);
+        assertFalse(f.probes[0]);
+        f.manager.onServerAnchor(anchor(0, 0, -1));
+        f.manager.onColumnNotGenerated(f.tracker.requestIdFor(pos));
+        assertEquals(1, f.drain(window(1, 0), 96));
+        assertTrue(f.allowGeneration[0]);
+    }
+
+    private static Fixture dedicated(int midRate) throws Exception {
+        Fixture f = new Fixture();
+        field("sessionConfig").set(f.manager, new SessionConfigS2CPayload(1, true, 128,
+                dev.xantha.vss.common.VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY,
+                0, midRate, 4, 2, 4, true, 0L, 1L));
+        field("lastPlayerChunkX").setInt(f.manager, 0);
+        field("lastPlayerChunkZ").setInt(f.manager, 0);
+        return f;
+    }
+
+    @Test
+    void dedicatedOuterReadSettlesUntilEnteringNearWindow() throws Exception {
+        Fixture f = dedicated(8);
+        long packed = f.defer(17, false);
+        assertEquals(0, f.drain(window(1, 1), 96), "outer reads cannot consume generation or probe slots");
+        assertEquals(1, f.drain(new RequestWindow(1, 0, 0, 0, 0, 0, 0), 96));
+        assertFalse(f.allowGeneration[0]);
+        assertFalse(f.probes[0]);
+        f.manager.onColumnNotGenerated(f.tracker.requestIdFor(packed));
+        assertTrue(f.manager.strictColumnReady(17, 0));
+        f.queue.defer(packed);
+        assertEquals(0, f.drain(new RequestWindow(1, 0, 0, 0, 1, 1, 0), 96));
+        field("lastPlayerChunkX").setInt(f.manager, 1);
+        f.queue.recenter(1, 0);
+        f.queue.defer(packed);
+        assertEquals(1, f.drain(window(1, 0), 96));
+        assertTrue(f.allowGeneration[0]);
+        assertFalse(f.manager.strictColumnReady(17, 0));
+    }
+
+    @Test
+    void dedicatedProbeInFlightWhenLeavingNearRadiusFallsBackToFullRead() throws Exception {
+        Fixture f = dedicated(8);
+        long packed = f.defer(16, false);
+        assertEquals(1, f.drain(window(0, 1), 96));
+        assertTrue(f.probes[0]);
+        field("lastPlayerChunkX").setInt(f.manager, -1);
+        f.manager.onColumnNotGenerated(f.tracker.requestIdFor(packed));
+        assertFalse(f.manager.strictColumnReady(16, 0));
+        assertEquals(1, f.drain(new RequestWindow(1, 0, 0, 0, 1, 1, 0), 96));
+        assertFalse(f.allowGeneration[0]);
+        assertFalse(f.probes[0]);
+    }
+
+    @Test
+    void dedicatedDisabledMidBandDoesNotBlockFarReads() throws Exception {
+        Fixture f = dedicated(0);
+        field("orderedOffsetDistance").setInt(f.manager, 128);
+        field("orderedOffsetCount").setInt(f.manager, ChebyshevRingOffsets.count(128));
+        field("nearScanCompletedOnce").setBoolean(f.manager, true);
+        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager, true);
+        field("scanOffsetIndex").setInt(f.manager, ChebyshevRingOffsets.firstIndexForRing(33));
+        RequestWindow far = new RequestWindow(0, 0, 1, 0, 0, 0, 0);
+        assertEquals(0, f.collect(far));
+        assertEquals(1, f.collect(far));
+        assertFalse(f.probes[0]);
+        assertFalse(f.allowGeneration[0]);
+        assertEquals(65, Math.max(Math.abs(PositionUtil.unpackX(f.positions[0])), Math.abs(PositionUtil.unpackZ(f.positions[0]))));
+    }
+
+    private static Fixture sharedReads(int midRate) throws Exception {
+        Fixture f = dedicated(midRate);
+        field("nextNearAuditNanos").setLong(f.manager, f.now + 5_000_000_000L);
+        field("sessionConfig").set(f.manager, new SessionConfigS2CPayload(1, true, 128,
+                VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW, 0, midRate, 4, 2, 0, false, 0L, 1L));
+        field("orderedOffsetDistance").setInt(f.manager, 128);
+        field("orderedOffsetCount").setInt(f.manager, ChebyshevRingOffsets.count(128));
+        field("nearScanCompletedOnce").setBoolean(f.manager, true);
+        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager, true);
+        field("scanOffsetIndex").setInt(f.manager, ChebyshevRingOffsets.firstIndexForRing(33));
+        return f;
+    }
+
+    private static RequestWindow actualWindow(Fixture f) throws Exception {
+        Method create = LodRequestManager.class.getDeclaredMethod("createRequestWindow");
+        create.setAccessible(true);
+        return (RequestWindow) create.invoke(f.manager);
+    }
+
+    @Test
+    void readOnlySharedSessionSkipsDisabledRingAndFillsWindowBeyondIt() throws Exception {
+        Fixture f = sharedReads(0);
+        assertEquals(0, f.collect(actualWindow(f)));
+        assertEquals(64, f.collect(actualWindow(f)));
+        assertEquals(64, f.tracker.syncSize());
+        assertFalse(actualWindow(f).hasAnySyncCapacity());
+        for (int i = 0; i < 64; i++) {
+            assertEquals(65, Math.max(Math.abs(PositionUtil.unpackX(f.positions[i])),
+                    Math.abs(PositionUtil.unpackZ(f.positions[i]))));
+        }
+    }
+
+    @Test
+    void ordinaryFeedbackIgnoresUnknownIdsAndOtherQueues() throws Exception {
+        Fixture f = sharedReads(8);
+        AdaptiveSyncWindow w = (AdaptiveSyncWindow) field("syncWindow").get(f.manager);
+        f.manager.onRateLimited(1234);
+        f.manager.onBackpressured(f.tracker.track(1, true, false, 10, 0));
+        f.manager.onBackpressured(f.tracker.track(2, false, true, false, 10, 0));
+        f.manager.onRateLimited(f.tracker.track(3, false, true, 10, 0));
+        assertEquals(64, w.limit());
+        f.manager.onBackpressured(f.tracker.track(4, false, false, 10, 0));
+        assertEquals(32, w.limit());
+        assertTrue(f.manager.onSessionConfig(new SessionConfigS2CPayload(1, true, 128,
+                VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW, 0, 0, 4, 2, 0, false, 0L, 2L)));
+        assertEquals(64, w.limit());
+    }
+
+    @Test
+    void firstNearPassGetsTheLastReadSlotBeforeDistantRetries() throws Exception {
+        Fixture f = sharedReads(8);
+        field("nearScanCompletedOnce").setBoolean(f.manager, false);
+        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager, false);
+        long retry = f.defer(70, false);
+        assertEquals(1, f.collect(RequestWindow.shared(1, 0, 0, 0, 0)));
+        assertNotEquals(retry, f.positions[0]);
+        assertTrue(f.queue.contains(retry));
+        assertTrue(field("nearScanOffsetIndex").getInt(f.manager) > 0);
+    }
+
+    @Test
+    void nearRetriesWinFirstButCannotPermanentlyStarveOuterCursor() throws Exception {
+        Fixture f = sharedReads(8);
+        int initial = field("scanOffsetIndex").getInt(f.manager);
+        for (int i = 1; i <= 8; i++) {
+            long near = f.defer(i, false);
+            assertEquals(1, f.collect(RequestWindow.shared(1, 0, 0, 0, 0)));
+            if (i < 8) assertEquals(near, f.positions[0]);
+        }
+        assertTrue(field("scanOffsetIndex").getInt(f.manager) > initial);
+    }
+
+    @Test
+    void legacySessionStillHonorsAdvertisedMidLimit() throws Exception {
+        Fixture f = sharedReads(8);
+        field("sessionConfig").set(f.manager, new SessionConfigS2CPayload(1, true, 128,
+                0, 0, 3, 4, 2, 0, false, 0L, 1L));
+        assertEquals(3, f.collect(actualWindow(f)));
     }
 
     private static RequestWindow window(int generation, int probes) {
@@ -391,13 +703,17 @@ class LodRequestManagerDeferredProgressTest {
         }
 
         int collect(RequestWindow window) throws Exception {
+            return collect(window, 96);
+        }
+
+        int collect(RequestWindow window, int maxCount) throws Exception {
             Method collect = LodRequestManager.class.getDeclaredMethod("collectRequests",
                     int.class, int.class, int.class, int.class, int[].class, long[].class, long[].class,
                     boolean[].class, boolean[].class, int.class, RequestWindow.class,
                     long.class, LodRequestManager.ScanBudget.class);
             collect.setAccessible(true);
             return (int) collect.invoke(manager, 0, 0, 128, 0, new int[96], positions, new long[96],
-                    allowGeneration, probes, 96, window, now,
+                    allowGeneration, probes, maxCount, window, now,
                     new LodRequestManager.ScanBudget(10000, Long.MAX_VALUE, () -> 0L));
         }
 
@@ -409,7 +725,8 @@ class LodRequestManagerDeferredProgressTest {
                     boolean[].class, boolean[].class, int.class, int.class, RequestWindow.class,
                     long.class, budgetClass);
             drain.setAccessible(true);
-            return (int) drain.invoke(manager, 0, 0, 128, 0, new int[96], positions, new long[96],
+            int x = field("lastPlayerChunkX").getInt(manager);
+            return (int) drain.invoke(manager, x == Integer.MIN_VALUE ? 0 : x, 0, 128, 0, new int[96], positions, new long[96],
                     allowGeneration, probes, 0, limit, window, now, budget);
         }
     }

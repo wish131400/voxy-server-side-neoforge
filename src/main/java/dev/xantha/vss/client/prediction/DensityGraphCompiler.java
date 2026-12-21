@@ -75,6 +75,13 @@ final class DensityGraphCompiler {
         double compute(int root, DensityFunction.FunctionContext context) {
             DensityMemo.Slots slots = owner == null ? local.get() : owner.slotsFor(context);
             if (owner != null) slots.ensureCapacity(owner.capacity());
+            // Reuse the generated graph's own slot before copying the context or dispatching
+            // to its kernel. Do not widen the key or introduce a cache for opaque/runtime roots.
+            if (pure[root] && originals[root] instanceof DensityMemo.Memoized memo && memo.horizontal()) {
+                int id = memo.slotId();
+                if (slots.valid[id] && slots.coords[id] == DensityMemo.pack(context.blockX(), 0, context.blockZ()))
+                    return slots.values[id];
+            }
             if (owner != null) context = owner.queryContext(slots, context, pure[root]);
             int x = context.blockX(), y = context.blockY(), z = context.blockZ();
             return kernel.evaluate(root, slots, context, DensityMemo.pack(x, y, z), DensityMemo.pack(x, 0, z));

@@ -88,6 +88,31 @@ class C2meDensityMemoCompatTest {
             assertEquals(7.0, roots[1].compute(point));
             assertEquals(7.0, roots[1].compute(point));
             assertEquals(2, evaluations.get(), "VSS must not replace C2ME's runtime cache ownership");
+
+            // The optional climate adapter only reuses the OUTER result. Do not
+            // transform DFC cache nodes or assume that every climate lane is 2D.
+            var memo = new PredictionCompiledClimate();
+            var horizontal = memo.wrap(compiled, compiled);
+            assertNotSame(compiled, horizontal);
+            for (int y = -64; y < 320; y += 4) for (int x = -16; x < 0; x += 4) for (int z = 0; z < 16; z += 4)
+                assertEquals(7.0, horizontal.compute(new DensityFunction.SinglePointContext(x, y, z)));
+            assertEquals(18, evaluations.get());
+            assertEquals(1520L, memo.snapshot().get("hits"));
+            for (int x : new int[]{0, -16, Integer.MIN_VALUE, 0})
+                horizontal.compute(new DensityFunction.SinglePointContext(x, 80, 0));
+            assertEquals(22, evaluations.get());
+            var other = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try { assertEquals(7.0, other.submit(() -> horizontal.compute(new DensityFunction.SinglePointContext(0, 80, 0))).get()); }
+            finally { other.shutdownNow(); }
+            assertEquals(23, evaluations.get());
+            if (!modern) {
+                var ctor = compiledType.getConstructor(entryType, DensityFunction.class);
+                for (DensityFunction graph : new DensityFunction[]{DensityFunctions.yClampedGradient(-64,320,-1,1),
+                        (DensityFunction)cache, null}) {
+                    var notHorizontal = (DensityFunction) ctor.newInstance(entry, graph);
+                    assertSame(notHorizontal, memo.wrap(notHorizontal, notHorizontal));
+                }
+            }
         }
     }
 }

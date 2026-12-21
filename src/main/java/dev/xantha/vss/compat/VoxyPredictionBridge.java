@@ -86,7 +86,8 @@ public final class VoxyPredictionBridge {
             "void\\s+addRequest\\s*\\(\\s*inout\\s+UnpackedNode\\s+node\\s*\\)\\s*\\{");
     private static volatile String status = "waiting-for-voxy";
     private static final LongAdder composed = new LongAdder(), notified = new LongAdder(),
-            cacheHits = new LongAdder(), acquisitions = new LongAdder(), faceReads=new LongAdder(),faceSnapshotHits=new LongAdder(),
+            cacheHits = new LongAdder(), acquisitions = new LongAdder(), neighborRefreshes = new LongAdder(),
+            neighborAlreadyDirty = new LongAdder(), faceReads=new LongAdder(),faceSnapshotHits=new LongAdder(),
             unchangedNotifications=new LongAdder(),blockNotifications=new LongAdder(),childNotifications=new LongAdder(),
             earlyUnchangedNotifications=new LongAdder(), updateBatches=new LongAdder(),
             updateNanos=new LongAdder(), emptyWithdrawals=new LongAdder(), unwatchedNotifications=new LongAdder();
@@ -106,6 +107,7 @@ public final class VoxyPredictionBridge {
             return flags;
         }
     }
+    private static final LongAdder foldedKeyNotifications = new LongAdder();
     private static final LongAdder keyRemeshNotifications = new LongAdder(), meshOccupancyNotifications = new LongAdder();
     private static final LongAdder staleNodeResults = new LongAdder(), mergedInvalidations = new LongAdder();
     private static final ThreadLocal<Object> NOTIFICATION_SECTION=new ThreadLocal<>();
@@ -120,6 +122,8 @@ public final class VoxyPredictionBridge {
         else otherMeshTasks.increment();
     }
     private static final java.util.concurrent.atomic.AtomicLong EPOCH = new java.util.concurrent.atomic.AtomicLong();
+    private static final LongAdder nativeOnly = new LongAdder(), predictionOnlyMerges = new LongAdder(),
+            sparseMerges = new LongAdder();
     private static final LongAdder versionInvalidations = new LongAdder(), snapshotCacheMisses = new LongAdder(),
             notificationCompositions = new LongAdder();
 
@@ -137,7 +141,13 @@ public final class VoxyPredictionBridge {
     }
 
     private static final Map<Object, BuildStamp> BUILDS = Collections.synchronizedMap(new WeakHashMap<>());
-    private static final Map<Object, BuildStamp> SNAPSHOTS = Collections.synchronizedMap(new WeakHashMap<>());
+    private static final LongAdder airMeshBypasses = new LongAdder(), airMeshFallbacks = new LongAdder();
+    // Proof belongs to one immutable composed snapshot, never to a mutable native section or position.
+    private record SnapshotStamp(java.lang.ref.WeakReference<Context> owner, long position, long version,
+                                 boolean allAir, byte children) {
+        boolean ownedBy(Context context) { return owner == context.self(); }
+    }
+    private static final Map<Object, SnapshotStamp> SNAPSHOTS = Collections.synchronizedMap(new WeakHashMap<>());
     /** Stamps can outlive their renderer in the weak maps' reference queues or a worker's thread-local,
      * so they must not keep a retired context, its renderer and its world reachable. */
     private record BuildStamp(java.lang.ref.WeakReference<Context> owner, long position, long version, boolean display) {
@@ -260,6 +270,12 @@ public final class VoxyPredictionBridge {
     public static void eventHookSeen() { eventHook = true; }
     public static void detailHookSeen() { detailHook = true; }
 
+    public static boolean allowNodeWarning(Object nodes, Object[] args) {
+        Context ctx = nodeContext(nodes);
+        return ctx == null || ctx.closed || !ctx.supported || ctx.source == null || !enabled()
+                || ctx.nodeWarnings.allow(args, System.nanoTime());
+    }
+
     private static Context nodeContext(Object nodes) {
         Context active = current;
         if (active != null && active.refinementNodes == nodes) return active;
@@ -314,6 +330,7 @@ public final class VoxyPredictionBridge {
             long pos = ((Number) invoke(methods.position, store, nodeId)).longValue();
             boolean empty = VoxyNodeChildren.emptyNonRoot(nodes, store, nodeId, pos);
             boolean ready = !ctx.predictionOnly.contains(pos) && !empty || requestDetail(ctx, pos);
+            if (empty) ctx.feedback.emptyNonRootWait();
             // Native rejects empty non-root expansion and asks the GPU to try again.
             // Retain the parent and wake on occupancy publication or bounded recheck.
             if (ready && !empty) {
@@ -438,19 +455,35 @@ public final class VoxyPredictionBridge {
                 ctx.requested.computeIfAbsent(pos, ignored -> new java.util.concurrent.atomic.AtomicLong(EPOCH.incrementAndGet()));
             }
             long version = ctx == null ? -1 : ctx.observe(pos);
-            BuildStamp heldStamp = SNAPSHOTS.get(held);
+            SnapshotStamp heldStamp = SNAPSHOTS.get(held);
             if (ctx != null && !ctx.closed && (heldStamp != null
                     ? !heldStamp.ownedBy(ctx) || heldStamp.version != version || !overlay : overlay)) {
                 fresh = compose(engine, pos, ctx.acquireReal.invoke(engine, pos));
                 if (fresh == null) fresh = ctx.empty(pos);
             }
-            Object mesh = invoke(GENERATES.get(factory.getClass()), factory, fresh == null ? held : fresh);
+            Method generate = GENERATES.get(factory.getClass());
+            Object mesh = null;
+            if (overlay && version >= 0) {
+                mesh = airMesh(generate.getReturnType(), ctx, pos, version,
+                        fresh == null ? heldStamp : SNAPSHOTS.get(fresh));
+            }
+            // Empty results must follow the very same version, delivery and retirement path.
+            if (mesh == null) mesh = invoke(generate, factory, fresh == null ? held : fresh);
             if (overlay || ctx != null && ctx.keyPublication && version >= 0) {
                 BUILDS.put(mesh, new BuildStamp(ctx.self(), pos, version, display));
             }
             return mesh;
         } catch (ReflectiveOperationException e) { throw new IllegalStateException("Voxy prediction mesh bridge", e); }
         finally { if (fresh != null) try { ctx.release.invoke(fresh); } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); } }
+    }
+
+    private static Object airMesh(Class<?> meshType, Context ctx, long pos, long version,
+                                  SnapshotStamp stamp) {
+        if (stamp == null || !stamp.allAir || stamp.position != pos || stamp.version != version
+                || !stamp.ownedBy(ctx)) return null;
+        Object mesh = VoxyRenderAccess.emptyMesh(meshType, pos, stamp.children);
+        if (mesh != null) airMeshBypasses.increment(); else airMeshFallbacks.increment();
+        return mesh;
     }
 
     public static java.util.function.Consumer<Object> meshConsumer(Object service, java.util.function.Consumer<Object> consumer) {
@@ -521,24 +554,34 @@ public final class VoxyPredictionBridge {
                 int before = active.get(pos);
                 byte children = ((Number) field(mesh, "childExistence")).byteValue();
                 boolean accepted = before != -1 && VoxyRenderAccess.watchesBlocks(ctx.nodes, pos);
+                // A child request only copies the mesh mask if the slot was unset. Correct a
+                // proven older mask before the last sibling can finish with stale occupancy.
+                if (accepted && before < 0 && level(pos) != 0 && VoxyRenderAccess.watchesChildren(ctx.nodes, pos)) {
+                    Byte prior = VoxyNodeChildren.pendingMask(nodes, before, pos);
+                    if (prior != null && prior != children) publishChildren(nodes, pos, children);
+                }
                 accept.run();
-                if (accepted) ctx.feedback.committed(pos);
+                if (accepted) ctx.feedback.committed(pos, stamp.version, children);
                 else ctx.feedback.cancelRemesh(pos);
                 if (!accepted || level(pos) == 0 || !VoxyRenderAccess.watchesChildren(ctx.nodes, pos)) return;
                 int after = active.get(pos);
                 if (after == -1) return;
                 // The native request usually consumes this mask itself. Use the
                 // live node or unfinished request to reconcile previously supplied occupancy.
-                if ((after & 0x80000000) != 0
-                        || VoxyNodeChildren.children(field(nodes, "nodeData"), after & 0xffffff) != children) {
-                    nodes.processChildChange(pos, children);
-                    meshOccupancyNotifications.increment();
-                    childNotifications.increment();
-                } else if (ctx.subdivisionWaiters.contains(pos)) resumeSubdivision(nodes, pos);
+                Byte current = after < 0 ? VoxyNodeChildren.pendingMask(nodes, after, pos)
+                        : Byte.valueOf(VoxyNodeChildren.children(field(nodes, "nodeData"), after & 0xffffff));
+                if (current == null || current != children) publishChildren(nodes, pos, children);
+                else if (ctx.subdivisionWaiters.contains(pos)) resumeSubdivision(nodes, pos);
             } catch (ReflectiveOperationException failure) {
                 throw new IllegalStateException("Voxy mesh commit", failure);
             }
         }
+    }
+
+    private static void publishChildren(NodeCommit nodes, long pos, byte children) {
+        nodes.processChildChange(pos, children);
+        meshOccupancyNotifications.increment();
+        childNotifications.increment();
     }
 
     public static void meshAttemptFinished() { ACQUIRED.remove(); }
@@ -551,7 +594,7 @@ public final class VoxyPredictionBridge {
         try {
             if (ctx != null && (ctx.source != null || ctx.keyPublication) && !ctx.closed && ctx.supported) {
                 long pos = ((Number) field(borrowed, "key")).longValue();
-                BuildStamp stamp = SNAPSHOTS.get(borrowed);
+                SnapshotStamp stamp = SNAPSHOTS.get(borrowed);
                 // Synthetic updates already carry the composed data and its change version.
                 // Re-composing here both copies the section twice and invalidates in-flight meshes again.
                 boolean composedEvent = stamp != null && stamp.ownedBy(ctx) || NOTIFICATION_SECTION.get() == borrowed;
@@ -833,19 +876,27 @@ public final class VoxyPredictionBridge {
                 cacheHits.increment(); return cached;
             }
             snapshotCacheMisses.increment();
+            // Only bypass the overlay when native occupancy already contains every
+            // child. Otherwise composition also repairs child bits and must still run.
+            RealColumn authority = null;
+            byte realChildren = real == null ? 0 : (byte) ctx.children.invoke(real);
+            if (realChildren == (byte) 255) {
+                authority = VoxyCompat.confirmedPredictionColumns(ctx.engine);
+                if (fullyCovered(authority, level(pos), x(pos), y(pos), z(pos))) {
+                    ctx.predictionOnly.remove(pos);
+                    nativeOnly.increment();
+                    return real;
+                }
+            }
             target=new SnapshotTarget(ctx,pos);
             if(!source.copySection(pos,ctx,promote,target)) {ctx.predictionOnly.remove(pos);return real;}
             snapshot=target.section;
             long[] result = ctx.voxels.writable(snapshot);
-            byte realChildren = 0;
-            VoxyRenderAccess.Voxels raw = null;
-            if (real != null) {
-                raw = ctx.voxels.read(real);
-                realChildren = (byte) ctx.children.invoke(real);
-            }
+            VoxyRenderAccess.Voxels raw = real == null ? null : ctx.voxels.read(real);
+            if (authority == null) authority = VoxyCompat.confirmedPredictionColumns(ctx.engine);
             // An authoritative empty column may have no stored section at all.
             mergeRealVoxels(result, raw, level(pos), x(pos), y(pos), z(pos),
-                    VoxyCompat.confirmedPredictionColumns(ctx.engine), (long) ctx.skyLight << 56);
+                    authority, (long) ctx.skyLight << 56);
             // Voxy's child mask means occupancy, not permission to subdivide. Its traversal owns refinement.
             byte predictedChildren = children(result, level(pos));
             ctx.setChildren.invoke(snapshot, (byte) (predictedChildren | realChildren));
@@ -854,7 +905,10 @@ public final class VoxyPredictionBridge {
             if (predictedChildren != 0 && realChildren == 0 && (raw == null || !hasBlocks(raw)))
                 ctx.predictionOnly.add(pos);
             else ctx.predictionOnly.remove(pos);
-            SNAPSHOTS.put(snapshot,new BuildStamp(ctx,pos,version));
+            // children() scans the final merged block IDs, not just prediction occupancy.
+            // An all-air parent can still have native descendants; keep the complete mask.
+            SNAPSHOTS.put(snapshot, new SnapshotStamp(ctx.self(), pos, version, predictedChildren == 0,
+                    (byte) (predictedChildren | realChildren)));
             if (promote && ctx.requested.get(pos) == token && ctx.version(pos) == version && ctx.source == source && !ctx.closed)
                 ctx.cache(source, pos, version, snapshot);
             if (real != null) ctx.release.invoke(real);
@@ -887,6 +941,15 @@ public final class VoxyPredictionBridge {
         long uniform = real == null ? emptyAir : real.uniform();
         if (data == null && !air(uniform)) {
             Arrays.fill(target, 0, 1024, uniform);
+            return;
+        }
+        // LOD 0 can infer ownership from blocks inside the octant, off the face.
+        if (lod <= 4 && (data == null || lod > 0) && !authoritative.mayHaveCoverage(sx,sy,sz,lod)) {
+            if (data == null) return;
+            for (int i = 0; i < 1024; i++) {
+                long value = data[VoxyFaceData.index(face, i)];
+                if (!air(value)) target[i] = value;
+            }
             return;
         }
         int step = 1 << lod, span = 32 << lod;
@@ -939,6 +1002,8 @@ public final class VoxyPredictionBridge {
 
     public interface RealColumn {
         boolean contains(int chunkX, int chunkZ);
+        /** False proves no authoritative air for this aligned native section. */
+        default boolean mayHaveCoverage(int sx,int sy,int sz,int lod) { return true; }
         default boolean containsSection(int chunkX,int sectionY,int chunkZ) { return contains(chunkX,chunkZ); }
         default boolean containsSectionAtLod(int x,int y,int z,int lod) { return containsSection(x,y,z); }
         default int coverageMask(int x,int firstY,int z,int count,int lod) {
@@ -962,8 +1027,7 @@ public final class VoxyPredictionBridge {
     }
     private static boolean hasBlocks(VoxyRenderAccess.Voxels real) {
         if (real.data() == null) return !air(real.uniform());
-        for (long voxel : real.data()) if (!air(voxel)) return true;
-        return false;
+        return occupancy(real.data(), true) != 0;
     }
     static void mergeRealVoxels(long[] target, VoxyRenderAccess.Voxels real, int lod, int sx, int sy, int sz, RealColumn authoritative) {
         mergeRealVoxels(target, real, lod, sx, sy, sz, authoritative, 15L << 56);
@@ -977,7 +1041,15 @@ public final class VoxyPredictionBridge {
             Arrays.fill(target, uniform);
             return;
         }
-        int populated = realData != null && lod == 0 ? realCells(realData) : 0;
+        int populated = realData != null && lod == 0 ? occupancy(realData, false) : 0;
+        if (populated == 255) {
+            System.arraycopy(realData,0,target,0,32768);
+            return;
+        }
+        if (lod <= 4 && !authoritative.mayHaveCoverage(sx,sy,sz,lod)) {
+            if (uniformAir || lod==0 && populated==0) { predictionOnlyMerges.increment(); return; }
+            if (lod>0) { sparseMerges.increment(); overlayBlocks(target,realData); return; }
+        }
         int group = Math.max(1, 16 / step);
         for (int gz=0; gz<32; gz+=group) for (int gx=0; gx<32; gx+=group) {
             int cx=Math.floorDiv(bx+gx*step,16),cz=Math.floorDiv(bz+gz*step,16);
@@ -1003,23 +1075,58 @@ public final class VoxyPredictionBridge {
             }
         }
     }
-    private static int realCells(long[] real) {
-        int result=0;
-        for (int i=0;i<real.length;i++) if (!air(real[i])) {
-            result |= 1 << ((i&31)>>4 | (i>>5&31)>>4<<1 | (i>>10)>>4<<2);
-            if (result == 255) break;
+    static boolean fullyCovered(RealColumn authority, int lod, int sx, int sy, int sz) {
+        if (lod < 0 || lod > 4 || !authority.mayHaveCoverage(sx,sy,sz,lod)) return false;
+        int width = 2 << lod, all = -1 >>> (32-width);
+        for (int z=0; z<width; z++) for (int x=0; x<width; x++) {
+            int mask = authority.coverageMask(sx*width+x,sy*width,sz*width+z,width,lod);
+            if ((mask & all) != all) return false;
         }
-        return result;
+        return true;
     }
+
+    // No authority for air: scan contiguous native storage, not 32K vertical
+    // one-voxel groups. Ignore metadata/light when skipping an all-air run.
+    private static void overlayBlocks(long[] target, long[] data) {
+        for (int i=0; i<32768; i+=8) {
+            long bits = data[i] | data[i+1] | data[i+2] | data[i+3]
+                    | data[i+4] | data[i+5] | data[i+6] | data[i+7];
+            if (air(bits)) continue;
+            for (int j=i; j<i+8; j++) if (!air(data[j])) target[j]=data[j];
+        }
+    }
+
     static boolean air(long value) { return (value & (0xfffffL << 27)) == 0; }
     static byte children(long[] data, int lod) {
-        int mask = 0;
-        for (int i = 0; i < data.length; i++) if (!air(data[i])) {
-            if (lod == 0) return (byte) 255;
-            int x = i & 31, z = i >> 5 & 31, y = i >> 10;
-            mask |= 1 << ((x >> 4) | (z >> 4) << 1 | (y >> 4) << 2);
+        return (byte) occupancy(data, lod == 0);
+    }
+
+    // X is contiguous: each aligned half-row belongs to exactly one octant. OR
+    // preserves every block-ID bit without letting light or biome bits count.
+    // Native LOD 0 merges need the exact mask, even though leaf traversal only
+    // needs to know whether any block exists.
+    private static int occupancy(long[] data, boolean anyBlock) {
+        int mask = 0, i = 0;
+        for (; i <= data.length - 16; i += 16) {
+            long bits = data[i] | data[i+1] | data[i+2] | data[i+3]
+                    | data[i+4] | data[i+5] | data[i+6] | data[i+7]
+                    | data[i+8] | data[i+9] | data[i+10] | data[i+11]
+                    | data[i+12] | data[i+13] | data[i+14] | data[i+15];
+            if (air(bits)) continue;
+            if (anyBlock) return 255;
+            mask |= octantBit(i);
+            if (mask == 255) return mask;
         }
-        return (byte) mask;
+        for (; i < data.length; i++) if (!air(data[i])) {
+            if (anyBlock) return 255;
+            mask |= octantBit(i);
+        }
+        return mask;
+    }
+
+    private static int octantBit(int index) {
+        int x = index & 31, z = index >> 5 & 31, y = index >> 10;
+        return 1 << ((x >> 4) | (z >> 4) << 1 | (y >> 4) << 2);
     }
 
     public static void changed(Source source, int minX, int minZ, int maxX, int maxZ) {
@@ -1119,9 +1226,12 @@ public final class VoxyPredictionBridge {
         long predictionQueued = predictionMeshTasks.sum(), nativeQueued = nativeEventMeshTasks.sum();
         long otherQueued = otherMeshTasks.sum();
         return Map.ofEntries(Map.entry("status", status), Map.entry("active", ctx != null && active(ctx.level.dimension())),
+                Map.entry("nativeOnlyBypasses", nativeOnly.sum()), Map.entry("predictionOnlyMerges", predictionOnlyMerges.sum()),
+                Map.entry("blockOnlyMerges", sparseMerges.sum()),
                 Map.entry("sectionsComposed", composed.sum()), Map.entry("remeshNotifications", notified.sum()),
                 Map.entry("requestedSections", ctx == null ? 0 : ctx.requested.size()), Map.entry("sectionAcquisitions", acquisitions.sum()),
                 Map.entry("keyPublication", ctx != null && ctx.keyPublication),
+                Map.entry("foldedKeyNotifications", foldedKeyNotifications.sum()),
                 Map.entry("keyRemeshNotifications", keyRemeshNotifications.sum()),
                 Map.entry("meshOccupancyNotifications", meshOccupancyNotifications.sum()),
                 Map.entry("staleNodeResults", staleNodeResults.sum()),
@@ -1133,10 +1243,13 @@ public final class VoxyPredictionBridge {
                 Map.entry("unchangedNotifications",unchangedNotifications.sum()),Map.entry("blockNotifications",blockNotifications.sum()),
                 Map.entry("earlyUnchangedNotifications",earlyUnchangedNotifications.sum()),
                 Map.entry("childNotifications",childNotifications.sum()),
+                Map.entry("neighborRefreshes", neighborRefreshes.sum()),
+                Map.entry("neighborAlreadyDirty", neighborAlreadyDirty.sum()),
                 Map.entry("neighborFaceReads",faceReads.sum()),Map.entry("neighborFaceSnapshotHits",faceSnapshotHits.sum()),
                 Map.entry("cachedSnapshotBytes", ctx == null ? 0L : ctx.cachedCount() * 262160L),
                 Map.entry("subdivisionWaiters", ctx == null ? 0 : ctx.subdivisionWaiters.size()),
                 Map.entry("pendingNotifications", ctx == null ? 0 : ctx.dirty.size()),
+                Map.entry("nodeWarnings", ctx == null ? Map.of() : ctx.nodeWarnings.snapshot()),
                 Map.entry("publicationFeedback", ctx == null ? Map.of() : ctx.feedback.snapshot()),
                 Map.entry("publicationCoverage", ctx != null && ctx.dirty instanceof VoxyPendingSections pending
                         ? pending.coverageDiagnostics() : Map.of()),
@@ -1150,11 +1263,14 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                         "nativeSectionEvent", nativeQueued, "other", otherQueued)),
                 Map.entry("emptyAfterDelivery", emptyAfterDelivery.sum()),
                 Map.entry("emptyAfterComposition", emptyAfterComposition.sum()),
+                Map.entry("airMeshBypasses", airMeshBypasses.sum()),
+                Map.entry("airMeshFallbacks", airMeshFallbacks.sum()),
                 Map.entry("nativeMeshBacklog", ctx == null ? -1 : ctx.nativeMeshBacklog),
                 Map.entry("traversalCapacity", ctx == null || ctx.capacity == null ? Map.of() : ctx.capacity.snapshot()));
     }
 
     private static final class Context implements Mapper, RealColumn {
+        final VoxyNodeWarnings nodeWarnings = new VoxyNodeWarnings();
         final Object engine, mapper;
         final int skyLight;
         volatile Object nodes;
@@ -1198,7 +1314,8 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
         private final java.lang.ref.WeakReference<Context> self = new java.lang.ref.WeakReference<>(this);
         Context(Object engine, Object nodes, net.minecraft.client.multiplayer.ClientLevel level) throws ReflectiveOperationException {
             this.engine = engine; this.nodes = nodes; this.level = level; this.dimension = level.dimension();
-            VoxyRealCoverage.of(engine).verticalRange(level.getMinSection(),level.getSectionsCount());
+            realSections = VoxyRealCoverage.of(engine);
+            realSections.verticalRange(level.getMinSection(),level.getSectionsCount());
             skyLight = level.dimensionType().hasSkyLight() ? 15 : 0;
             Class<?> section = Class.forName("me.cortex.voxy.common.world.WorldSection");
             voxels = new VoxyRenderAccess.Sections(section); children = section.getMethod("getNonEmptyChildren");
@@ -1259,7 +1376,10 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
             int light = Math.min(15, state.getLightEmission()) << 4 | skyLight;
             return (long) light << 56 | (long) bio << 47 | (long) block << 27;
         }
-        public boolean contains(int chunkX, int chunkZ) { return VoxyCompat.confirmedPredictionColumn(engine, chunkX, chunkZ); }
+        private final VoxyRealCoverage realSections;
+        public boolean contains(int chunkX, int chunkZ) {
+            return VoxyCompat.coveredForRefinement(engine, realSections, chunkX, chunkZ);
+        }
         // Notification delivery holds Context's lifecycle monitor and may request a section.
         // Cache readers already own a per-position token: never acquire that lifecycle monitor here.
         int cachedCount() { synchronized (cachedSections) { return cachedSections.size(); } }
@@ -1399,7 +1519,8 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                         && previous.realFaces[face^1].equals(VoxySectionSignature.face(real,face)))continue;
                 invalidate(neighbor, token);
                 revokeInput(neighbor);
-                dirty.add(neighbor);
+                if (dirty.add(neighbor)) neighborRefreshes.increment();
+                else neighborAlreadyDirty.increment();
             }
         }
         void notifySection(Object section,int flags) throws ReflectiveOperationException {
@@ -1426,14 +1547,23 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                 try {
                     boolean track = owner != null && version >= 0;
                     boolean merged = track && feedback.merge(pos, System.nanoTime());
+                    // A second edit can queue the claimed key before we enter this lock.
+                    // A fresh dispatch covers everything up to this point; notifying still
+                    // fences the handoff. Never drain after native calls (reentrant edits),
+                    // on deferred requests, or when restoring/withdrawing real geometry.
+                    Long claimed = notifying;
+                    boolean duplicate = track && !merged && claimed != null && claimed == pos && dirty.remove(claimed);
                     if (VoxyRenderAccess.remeshWatched(nodes, pos, !merged)) {
                         if (merged) return false;
+                        if (duplicate) foldedKeyNotifications.increment();
                         if (track) feedback.remesh(pos, System.nanoTime(), version);
                         keyRemeshNotifications.increment();
                         notified.increment();
                         blockNotifications.increment();
                         return true;
                     }
+                    // Watch changes can divert this attempt away from native remeshing.
+                    if (duplicate) dirty.add(claimed);
                     feedback.cancelRemesh(pos);
                     if (!VoxyRenderAccess.watchesChildren(nodes, pos)) return false;
                 } finally {
@@ -1626,7 +1756,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                                 if(flags!=0) {
                                     // The mesh requested by this event can consume the same immutable
                                     // snapshot. Leave no-op and child-only notifications out of the cache.
-                                    BuildStamp stamp = SNAPSHOTS.get(section);
+                                    SnapshotStamp stamp = SNAPSHOTS.get(section);
                                     if ((flags & 1) != 0 && owner != null && stamp != null
                                             && stamp.ownedBy(this) && stamp.version == version) {
                                         cache(owner, pos, version, section);

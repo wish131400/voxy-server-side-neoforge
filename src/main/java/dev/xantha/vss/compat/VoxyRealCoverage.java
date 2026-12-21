@@ -9,6 +9,9 @@ import java.util.concurrent.ConcurrentHashMap;
 final class VoxyRealCoverage implements VoxyPredictionBridge.RealColumn {
     private static final Map<Object, VoxyRealCoverage> WORLDS = Collections.synchronizedMap(new WeakHashMap<>());
     private final ConcurrentHashMap<Long, Integer> sections = new ConcurrentHashMap<>();
+    // Conservative 32x32 chunk index. Publish before the first column bit;
+    // false positives only cost a mask lookup. A native LOD 0..4 node never straddles regions.
+    private final java.util.Set<Long> regions = ConcurrentHashMap.newKeySet();
     private final java.util.Set<Long> columns = ConcurrentHashMap.newKeySet();
     private final java.util.Set<Long> completeColumns = ConcurrentHashMap.newKeySet();
     private volatile int minY, sectionCount;
@@ -27,6 +30,7 @@ final class VoxyRealCoverage implements VoxyPredictionBridge.RealColumn {
 
     boolean mark(int x, int y, int z) {
         if (closed) return false;
+        regions.add(dev.xantha.vss.common.PositionUtil.packPosition(x >> 5,z >> 5));
         columns.add(dev.xantha.vss.common.PositionUtil.packPosition(x,z));
         long key = VoxySectionPosition.key(0, x >> 1, y >> 1, z >> 1);
         int bit = 1 << ((x & 1) | (z & 1) << 1 | (y & 1) << 2);
@@ -36,6 +40,12 @@ final class VoxyRealCoverage implements VoxyPredictionBridge.RealColumn {
             return before[0] | bit;
         });
         return (before[0] & bit) == 0;
+    }
+
+    @Override public boolean mayHaveCoverage(int sx,int sy,int sz,int lod) {
+        if (lod < 0 || lod > 4) return true;
+        int shift = 4 - lod;
+        return !closed && regions.contains(dev.xantha.vss.common.PositionUtil.packPosition(sx >> shift, sz >> shift));
     }
 
     void verticalRange(int minY,int count) { this.minY=minY;this.sectionCount=count; }

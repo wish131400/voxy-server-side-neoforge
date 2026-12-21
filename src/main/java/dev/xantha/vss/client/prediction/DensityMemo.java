@@ -202,22 +202,14 @@ final class DensityMemo {
 
         @Override
         public double compute(DensityFunction.FunctionContext context) {
-            Slots slots;
-            if (context instanceof QueryContext query && query.identity == owner.identity) {
-                slots = query.slots;
-            } else {
-                slots = owner.slots.get();
-                if (info.pure() && owner.queryContext) {
-                    slots.context.set(context);
-                    context = slots.context;
-                }
-            }
+            Slots slots = owner.slotsFor(context);
             slots.ensureCapacity(id + 1);
             long key = pack(context.blockX(), horizontal ? 0 : context.blockY(), context.blockZ());
             if (slots.valid[id] && slots.coords[id] == key) {
                 return slots.values[id];
             }
-            double value = delegate.compute(context);
+            // A hit needs neither a blender lookup nor a mutable context copy.
+            double value = delegate.compute(owner.queryContext(slots, context, info.pure()));
             slots.coords[id] = key;
             slots.values[id] = value;
             slots.valid[id] = true;

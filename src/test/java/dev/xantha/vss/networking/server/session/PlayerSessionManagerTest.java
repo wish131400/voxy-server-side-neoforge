@@ -1,5 +1,6 @@
 package dev.xantha.vss.networking.server.session;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -19,10 +20,31 @@ class PlayerSessionManagerTest {
             create.setAccessible(true);
             org.mockito.Mockito.when(server.isDedicatedServer()).thenReturn(false);
             var payload=(dev.xantha.vss.networking.payloads.SessionConfigS2CPayload)create.invoke(manager,server,true);
-            org.junit.jupiter.api.Assertions.assertEquals(2,payload.generationConcurrencyLimitPerPlayer());
+            assertEquals(2,payload.generationConcurrencyLimitPerPlayer());
+            assertTrue(payload.sharedSyncWindow());
             org.mockito.Mockito.when(server.isDedicatedServer()).thenReturn(true);
             payload=(dev.xantha.vss.networking.payloads.SessionConfigS2CPayload)create.invoke(manager,server,true);
-            org.junit.jupiter.api.Assertions.assertEquals(4,payload.generationConcurrencyLimitPerPlayer());
+            assertEquals(4,payload.generationConcurrencyLimitPerPlayer());
+            assertTrue(payload.sharedSyncWindow());
+            var buf = new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
+            try {
+                dev.xantha.vss.networking.payloads.SessionConfigS2CPayload.encode(payload, buf);
+                assertEquals(VSSConstants.PROTOCOL_VERSION, buf.readVarInt());
+                assertTrue(buf.readBoolean());
+                assertEquals(payload.lodDistanceChunks(), buf.readVarInt());
+                assertEquals(payload.serverCapabilities(), buf.readVarInt());
+                assertEquals(0, buf.readVarInt());
+                assertEquals(8, buf.readVarInt());
+                assertEquals(4, buf.readVarInt());
+                assertEquals(2, buf.readVarInt());
+                assertEquals(4, buf.readVarInt());
+                assertEquals(payload.generationEnabled(), buf.readBoolean());
+                assertEquals(payload.serverBandwidthLimit(), buf.readVarLong());
+                assertEquals(payload.configRevision(), buf.readVarLong());
+                assertFalse(buf.isReadable());
+            } finally {
+                buf.release();
+            }
         } finally {config.singleplayerGenerationConcurrencyLimit=local;config.generationConcurrencyLimitPerPlayer=dedicated;}
     }
 

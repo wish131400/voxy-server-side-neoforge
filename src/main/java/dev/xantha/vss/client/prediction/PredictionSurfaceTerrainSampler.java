@@ -26,24 +26,36 @@ final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
     @Override boolean supportsLodGrid(){return source.supportsLodGrid();}
     @Override boolean sampleLodGridRequest(int x,int z,int step,int size,ClientColumnSample[] target,
             boolean preview,java.util.function.BooleanSupplier valid) {
-        // Protect completed surface/capture samples from being marked pending again.
-        var before=target.clone();
-        boolean handled=source.sampleLodGridRequest(x,z,step,size,target,preview,valid);
-        markBasic(target,before,0,size,size,size);
-        return handled;
+        // A withdrawn backend can already have written a partial grid. Mark those points
+        // before handing the array back for resumption, without downgrading prior hooks.
+        var before = occupied(target, 0, size, size, size);
+        try {
+            return source.sampleLodGridRequest(x,z,step,size,target,preview,valid);
+        } finally {
+            markBasic(target,before,0,size,size,size);
+        }
     }
     @Override boolean sampleLodGrid(int x,int z,int step,int width,int height,ClientColumnSample[] target,
             int offset,int stride,boolean preview) {
-        var before=target.clone();
-        boolean handled=source.sampleLodGrid(x,z,step,width,height,target,offset,stride,preview);
-        markBasic(target,before,offset,stride,width,height);
-        return handled;
+        var before = occupied(target, offset, stride, width, height);
+        try {
+            return source.sampleLodGrid(x,z,step,width,height,target,offset,stride,preview);
+        } finally {
+            markBasic(target,before,offset,stride,width,height);
+        }
     }
-    private static void markBasic(ClientColumnSample[] target,ClientColumnSample[] before,
+    // Snapshot just the requested patch, not the entire tile for every 8x8 call.
+    private static boolean[] occupied(ClientColumnSample[] target, int offset, int stride, int width, int height) {
+        boolean[] before = new boolean[width * height];
+        for (int z = 0; z < height; z++) for (int x = 0; x < width; x++)
+            before[z * width + x] = target[offset + z * stride + x] != null;
+        return before;
+    }
+    private static void markBasic(ClientColumnSample[] target, boolean[] before,
             int offset,int stride,int width,int height) {
         for(int z=0;z<height;z++)for(int x=0;x<width;x++) {
             int i=offset+z*stride+x;
-            if(before[i]==null && target[i]!=null)target[i]=PredictionSurfaceRefinement.basic(target[i]);
+            if(!before[z*width+x] && target[i]!=null)target[i]=PredictionSurfaceRefinement.basic(target[i]);
         }
     }
     @Override int initialTerrainCellAxis(int lod){return PredictionWorkOrder.initialCellAxis(lod);}

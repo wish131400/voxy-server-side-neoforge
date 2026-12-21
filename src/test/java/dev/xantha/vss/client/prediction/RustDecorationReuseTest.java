@@ -159,11 +159,18 @@ class RustDecorationReuseTest {
             var slotMethod = PredictionDecorationLevel.class.getDeclaredMethod("columnSlot", int.class, int.class);
             slotMethod.setAccessible(true);
             int slot = (int) slotMethod.invoke(level, selectedX, selectedZ);
-            for (String name : new String[]{"displayColumns", "nativeColumns", "displaySamples", "columns"}) {
+            for (String name : new String[]{"displayColumns", "exactPages", "displaySamples", "columns"}) {
                 var cacheField = PredictionDecorationLevel.class.getDeclaredField(name); cacheField.setAccessible(true);
                 if (name.equals("displayColumns")) ((int[][]) cacheField.get(level))[slot] = displayRecord;
-                else if (name.equals("nativeColumns")) ((int[][]) cacheField.get(level))[slot] = exactRecord;
-                else ((ClientColumnSample[]) cacheField.get(level))[slot] = name.equals("displaySamples") ? display : exact;
+                else if (name.equals("exactPages")) {
+                    var pages = (int[][][]) cacheField.get(level);
+                    var axisField = PredictionDecorationLevel.class.getDeclaredField("COLUMN_CACHE_AXIS");
+                    axisField.setAccessible(true);
+                    int axis = axisField.getInt(null);
+                    int page = (slot / axis / 4) * (axis / 4) + (slot % axis) / 4;
+                    // Replace the warmed page entry without mutating the shared sampler record.
+                    pages[page][(selectedX & 3) * 4 + (selectedZ & 3)] = exactRecord;
+                } else ((ClientColumnSample[]) cacheField.get(level))[slot] = name.equals("displaySamples") ? display : exact;
             }
             assertNotEquals(display.surfaceY(), exact.surfaceY());
             var surviving = new BlockPos(selectedX, Math.max(display.surfaceY(), exact.surfaceY()) + 5, selectedZ);

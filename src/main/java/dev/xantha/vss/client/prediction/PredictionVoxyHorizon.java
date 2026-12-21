@@ -14,7 +14,7 @@ record PredictionVoxyHorizon(double x,double z,int radius) {
         double dx=Math.max(0,Math.max(bx-x,x-bx-span)),dz=Math.max(0,Math.max(bz-z,z-bz-span));
         return dx*dx+dz*dz<=(double)radius*radius;
     }
-    private boolean contains(double bx,double bz,double span) {
+    boolean contains(double bx,double bz,double span) {
         double dx=Math.max(Math.abs(bx-x),Math.abs(bx+span-x)),dz=Math.max(Math.abs(bz-z),Math.abs(bz+span-z));
         return dx*dx+dz*dz<=(double)radius*radius;
     }

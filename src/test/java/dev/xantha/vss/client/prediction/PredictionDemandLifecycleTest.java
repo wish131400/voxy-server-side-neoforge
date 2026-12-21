@@ -137,6 +137,24 @@ class PredictionDemandLifecycleTest {
         }
     }
 
+    @Test void freshTurnStopsFallbackBeforePreparedBandsCatchUp() throws Exception {
+        try (var f = new Fixture(true)) {
+            var resident = f.ready().get(f.key);
+            f.start();
+            // No planner refresh: the previous visible band is still published.
+            f.manager.setWorkView(PredictionWorkView.of(0,80,0,-1,0,0,70,16D/9));
+            f.finish();
+            assertSame(resident, f.ready().get(f.key));
+            assertTrue(f.samples.get() <= 8, "do not finish a stale 66-point fallback row");
+            assertFalse(f.map("failedAt").containsKey(f.key));
+            f.assertReleased();
+            f.manager.setWorkView(PredictionWorkView.of(0,80,0,1,0,0,70,16D/9));
+            f.enqueue(); f.awaitIdle();
+            assertEquals(64, f.ready().get(f.key).cellAxis());
+            f.assertReleased();
+        }
+    }
+
     @Test void shrinkingTheScreenGoalStopsAnAlreadyRunningUpgrade() throws Exception {
         try (var f = new Fixture(true)) {
             var previous = f.ready().get(f.key);
@@ -149,6 +167,51 @@ class PredictionDemandLifecycleTest {
             }
             f.assertReleased();
             f.target(64); f.enqueue(); f.awaitIdle();
+            assertEquals(64, f.ready().get(f.key).cellAxis());
+            f.assertReleased();
+        }
+    }
+
+    @Test void transitWithdrawsRunningRefinementWithoutDroppingResidentOrBlockingRepair() throws Exception {
+        try (var f = new Fixture(true)) {
+            var previous = f.ready().get(f.key);
+            f.start();
+            var transit = new PredictionNearPreload.Transit(0, 0, 768, 0);
+            invoke(f.manager, "updatePreviewWindow", new Class<?>[]{PredictionNearPreload.class},
+                    PredictionNearPreload.OFF.withTransit(transit));
+            f.manager.setNearPreload(0, 0, 16);
+            f.finish();
+            assertSame(previous, f.ready().get(f.key));
+            var args = new Class<?>[]{PredictionTileKey.class};
+            assertEquals(false, invoke(f.manager, "terrainBuildNeeded", args, f.key));
+            f.keys("dirtyTiles").add(f.key);
+            assertEquals(true, invoke(f.manager, "terrainBuildNeeded", args, f.key));
+            f.keys("dirtyTiles").remove(f.key);
+            invoke(f.manager, "updatePreviewWindow", new Class<?>[]{PredictionNearPreload.class},
+                    new PredictionNearPreload(0, 0, 16));
+            assertEquals(true, invoke(f.manager, "terrainBuildNeeded", args, f.key));
+            f.assertReleased();
+        }
+    }
+
+    @Test void transitGateDoesNotNeedAViewAndReopensOnExit() throws Exception {
+        try (var f = new Fixture(true)) {
+            set(f.manager, "workView", null);
+            var args = new Class<?>[]{PredictionTileKey.class, int.class, boolean.class, boolean.class};
+            var window = new Class<?>[]{PredictionNearPreload.class};
+            invoke(f.manager, "updatePreviewWindow", window,
+                    PredictionNearPreload.OFF.withTransit(new PredictionNearPreload.Transit(0, 0, 768, 0)));
+            assertEquals(false, invoke(f.manager, "buildDemandCurrent", args, f.key, 64, false, false));
+            assertEquals(true, invoke(f.manager, "buildDemandCurrent", args, f.key, 64, false, true));
+            f.keys("dirtyTiles").add(f.key);
+            assertEquals(true, invoke(f.manager, "buildDemandCurrent", args, f.key, 32, false, false));
+            f.keys("dirtyTiles").remove(f.key);
+            var previous = f.ready().remove(f.key);
+            assertEquals(true, invoke(f.manager, "buildDemandCurrent", args, f.key, 16, false, false));
+            f.ready().put(f.key, previous);
+            invoke(f.manager, "updatePreviewWindow", window, PredictionNearPreload.OFF);
+            assertEquals(true, invoke(f.manager, "buildDemandCurrent", args, f.key, 64, false, false));
+            f.face(1); f.start(); f.finish();
             assertEquals(64, f.ready().get(f.key).cellAxis());
             f.assertReleased();
         }

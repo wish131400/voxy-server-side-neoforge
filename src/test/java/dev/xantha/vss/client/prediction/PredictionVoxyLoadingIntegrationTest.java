@@ -542,6 +542,29 @@ class PredictionVoxyLoadingIntegrationTest {
     }
 
     @Test @SuppressWarnings("unchecked")
+    void nearPreloadBuildsOnePreviewThenResumesWhenPlayerMoves() throws Exception {
+        var calls = new AtomicInteger();
+        var key = new PredictionTileKey(PROFILE.levelKey(), -1, -1, 0);
+        try (var manager = manager(sampler(calls), null)) {
+            setup(manager, key);
+            ((Set<PredictionTileKey>) field("voxyDetailTargets").get(manager)).add(key);
+            manager.setNearPreload(0, 0, 32);
+            enqueue(manager, key, false); await(manager);
+            var tile = manager.readyTiles().iterator().next();
+            assertEquals(16, tile.cellAxis());
+            assertNotNull(tile.data().voxyTile);
+            int first = calls.get();
+            assertTrue(first > 0);
+            enqueue(manager, key, false); await(manager);
+            assertEquals(first, calls.get());
+            manager.setNearPreload(40, 0, 32);
+            enqueue(manager, key, false); await(manager);
+            assertTrue(manager.readyTiles().iterator().next().cellAxis() > 16);
+            assertTrue(calls.get() > first);
+        }
+    }
+
+    @Test @SuppressWarnings("unchecked")
     void voxelSurfaceBuildReusesTerrainAndSubsequentRefinementRetainsItsCompletePlants() throws Exception {
         var calls=new AtomicInteger(); var sampled=new AtomicInteger();
         var decorated=vegetatedSampler(calls);
@@ -607,8 +630,12 @@ class PredictionVoxyLoadingIntegrationTest {
             assertTrue(refreshed.data().voxyTile.surfaceComplete(),"Ground refresh must preserve completed plants");
             assertEquals(features,refreshed.data().voxyTile.features());
             assertTrue(refreshed.depthBound().maxY()>=surface.depthBound().maxY());
-            // Actual content invalidation must still remove the old surface.
-            manager.invalidate(-1,-1);
+            // Local edits only revoke plants in edited chunks. Invalidate the full 4x4 tile
+            // to check that none of the original features survive a full replacement.
+            long[] columns = new long[16];
+            for (int i = 0; i < columns.length; i++)
+                columns[i] = ((long) (i / 4 - 4) << 32) | ((i % 4 - 4) & 0xffffffffL);
+            manager.invalidate(columns);
             enqueue(manager,key,false); await(manager);
             assertFalse(manager.readyTiles().iterator().next().data().voxyTile.surfaceComplete());
             assertTrue(manager.readyTiles().iterator().next().data().voxyTile.features().isEmpty());
@@ -684,7 +711,7 @@ class PredictionVoxyLoadingIntegrationTest {
     }
 
     private static PredictionSchedulePreparation.Input scheduleInput(PredictionTileManager manager,PredictionTileKey key) throws Exception {
-        return new PredictionSchedulePreparation.Input(manager.layout(),null,null,0,80,0,.01,-64,320,0,List.of(key),
+        return new PredictionSchedulePreparation.Input(PredictionNearPreload.OFF, manager.layout(),null,null,0,80,0,.01,-64,320,0,List.of(key),
                 manager.renderSnapshot(),Set.of(key),Set.of(key),Set.copyOf((Set<PredictionTileKey>)field("surfaceReady").get(manager)),
                 Set.of(),java.util.Set.of(),Set.of(),Set.of(),Map.of(key,32),Map.of(key,32),Map.of(),Map.of(),PredictionMediumCoverage.EMPTY,
                 false,false,false,false,Map.of(),Set.of(),Set.of(),Collections.nCopies(manager.layout().levelCount(),32),null,

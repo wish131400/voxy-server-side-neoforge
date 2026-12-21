@@ -1,6 +1,7 @@
 package dev.xantha.vss.client.prediction;
 
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile;
+import it.unimi.dsi.fastutil.longs.Long2IntLinkedOpenHashMap;
 import net.minecraft.world.level.LevelHeightAccessor;
 import net.minecraft.world.level.levelgen.DensityFunction;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
@@ -51,8 +52,11 @@ public class ClientTerrainSampler implements AutoCloseable {
     private final TerrainFunction customSurface;
     private final ClientSurfaceResolver surfaceMaterials;
     // Preview-only cache: never used by surfaceY, exact materials or decoration.
-    private final ThreadLocal<java.util.LinkedHashMap<Long, Integer>> previewHeights =
-            ThreadLocal.withInitial(() -> new java.util.LinkedHashMap<>(256, .75f, true));
+    private final ThreadLocal<Long2IntLinkedOpenHashMap> previewHeights = ThreadLocal.withInitial(() -> {
+        var cache = new Long2IntLinkedOpenHashMap(256);
+        cache.defaultReturnValue(Integer.MIN_VALUE); // Outside the dimension height range.
+        return cache;
+    });
     // Vanilla allocates one SinglePointContext per density sample. The density
     // march issues dozens of them per column, so reuse one per thread, exactly
     // as NoiseChunk itself is a reusable FunctionContext.
@@ -593,6 +597,10 @@ public class ClientTerrainSampler implements AutoCloseable {
         return densityCompilation == null ? "state=unavailable" : densityCompilation.diagnostics();
     }
 
+    java.util.Map<String, Object> compiledClimateStats() {
+        return climateOptimization == null ? java.util.Map.of() : climateOptimization.compiledClimate.snapshot();
+    }
+
     String climateCompilerDiagnostics() {
         return climateOptimization == null ? "state=unavailable" : climateOptimization.diagnostics() + "," + climateOptimization.horizontalDiagnostics();
     }
@@ -718,13 +726,13 @@ public class ClientTerrainSampler implements AutoCloseable {
         if (customSurface != null || finalDensity == null) return surfaceY(x, z);
         long key = (long)x << 32 | z & 0xffffffffL;
         var cache = previewHeights.get();
-        Integer cached = cache.get(key);
-        if (cached != null) return cached;
+        int cached = cache.getAndMoveToLast(key);
+        if (cached != Integer.MIN_VALUE) return cached;
         // Sparse vertical probes can skip an upper terrain layer and keep a cave floor.
         // Reuse the initial-density guided solver; preview still skips full surface/decoration work.
         int floor = densitySurfaceY(x, z);
-        cache.put(key, floor);
-        while (cache.size() > 4096) cache.remove(cache.keySet().iterator().next());
+        cache.putAndMoveToLast(key, floor);
+        if (cache.size() > 4096) cache.removeFirstInt();
         return floor;
     }
 

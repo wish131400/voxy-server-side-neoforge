@@ -9,6 +9,62 @@ import net.minecraft.world.level.biome.Climate;
 import org.junit.jupiter.api.Test;
 
 class PredictionBiomeCacheTest {
+    // These (x, 0, 0) points all hash to stripe 0, bucket 0.
+    private static final int[] COLLIDING = {0, 3618, 4250, 4839, 5031, 7168, 8858, 16225,
+            17181, 17211, 20400, 24382, 33549, 34362, 42165, 48706, 51722};
+
+    @Test void alternatingCollisionsStayLocalAndReplaceOnlyTheOlderAnswer() {
+        var source = mock(BiomeSource.class);
+        var climate = mock(Climate.Sampler.class);
+        var a = Holder.direct(mock(Biome.class));
+        var b = Holder.direct(mock(Biome.class));
+        var c = Holder.direct(mock(Biome.class));
+        when(source.getNoiseBiome(COLLIDING[0], 0, 0, climate)).thenReturn(a);
+        when(source.getNoiseBiome(COLLIDING[1], 0, 0, climate)).thenReturn(b);
+        when(source.getNoiseBiome(COLLIDING[2], 0, 0, climate)).thenReturn(c);
+        var cache = new PredictionBiomeCache(source, climate);
+        for (int i = 0; i < 32; i++) {
+            assertSame(a, cache.get(COLLIDING[0], 0, 0));
+            assertSame(b, cache.get(COLLIDING[1], 0, 0));
+        }
+        assertSame(c, cache.get(COLLIDING[2], 0, 0));
+        assertSame(b, cache.get(COLLIDING[1], 0, 0));
+        assertTrue(cache.diagnostics().startsWith("localHits=63,sharedHits=0,loads=3,"), cache.diagnostics());
+        assertSame(a, cache.get(COLLIDING[0], 0, 0));
+        assertTrue(cache.diagnostics().startsWith("localHits=63,sharedHits=1,loads=3,"), cache.diagnostics());
+    }
+
+    @Test void concurrentFillAfterFullClockTurnDoesNotInsertDuplicate() throws Exception {
+        var source = mock(BiomeSource.class);
+        var climate = mock(Climate.Sampler.class);
+        var answer = Holder.direct(mock(Biome.class));
+        var entered = new java.util.concurrent.CountDownLatch(1);
+        var release = new java.util.concurrent.CountDownLatch(1);
+        var first = new java.util.concurrent.atomic.AtomicBoolean(true);
+        when(source.getNoiseBiome(anyInt(), eq(0), eq(0), same(climate))).thenAnswer(call -> {
+            if (first.getAndSet(false)) {
+                entered.countDown();
+                assertTrue(release.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            }
+            return answer;
+        });
+        var cache = new PredictionBiomeCache(source, climate);
+        var worker = java.util.concurrent.Executors.newSingleThreadExecutor();
+        try {
+            var pending = worker.submit(() -> cache.get(0, 0, 0));
+            assertTrue(entered.await(10, java.util.concurrent.TimeUnit.SECONDS));
+            for (int i = 0; i < 16; i++) assertSame(answer, cache.get(COLLIDING[i], 0, 0));
+            release.countDown();
+            assertSame(answer, pending.get(10, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(cache.diagnostics().contains("loads=17,evictions=0,"), cache.diagnostics());
+            assertSame(answer, cache.get(COLLIDING[16], 0, 0));
+            assertTrue(cache.diagnostics().contains("loads=18,evictions=1,"), cache.diagnostics());
+        } finally {
+            release.countDown();
+            worker.shutdownNow();
+        }
+    }
+
     @Test void dispersedPopulatedPagesShareTheActualAnswerBudgetAcrossJobs() throws Exception {
         var source=mock(BiomeSource.class);var climate=mock(Climate.Sampler.class);
         var even=Holder.direct(mock(Biome.class));var odd=Holder.direct(mock(Biome.class));

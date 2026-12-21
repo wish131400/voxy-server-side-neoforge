@@ -150,6 +150,7 @@ public final class ServerNetworkingLifecycle {
         if (idleMemoryReleased) {
             return;
         }
+        dev.xantha.vss.networking.server.hints.TerrainHintService.reset();
         generationService.releaseIdleMemory();
         DirtyColumnBroadcaster.clear();
         idleMemoryReleased = true;

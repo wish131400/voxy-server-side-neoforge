@@ -54,9 +54,16 @@ final class PredictionPerformanceAnalysis {
     }
 
     private static void addVoxyRates(Map<String, Object> rates, Map<?, ?> current, Map<?, ?> previous, double seconds) {
-        for (String key : List.of("meshTasksQueuedTotal", "snapshotCacheHits", "snapshotCacheMisses",
-                "versionInvalidations", "sectionsComposed", "notificationCompositions",
-                "keyRemeshNotifications", "meshOccupancyNotifications")) {
+        if (current.get("meshTasksQueued") instanceof Map<?, ?> sources
+                && previous.get("meshTasksQueued") instanceof Map<?, ?> prior) {
+            for (String key : List.of("predictionNotification", "nativeSectionEvent", "other")) {
+                if (sources.containsKey(key) && prior.containsKey(key))
+                    rates.put("meshQueued/" + key + "PerSecond", delta(sources, prior, key) / seconds);
+            }
+        }
+        for (String key : List.of("neighborRefreshes", "neighborAlreadyDirty", "meshTasksQueuedTotal", "snapshotCacheHits", "snapshotCacheMisses",
+                "versionInvalidations", "nativeOnlyBypasses", "predictionOnlyMerges", "blockOnlyMerges", "sectionsComposed", "notificationCompositions",
+                "keyRemeshNotifications", "foldedKeyNotifications", "meshOccupancyNotifications", "airMeshBypasses", "airMeshFallbacks")) {
             if (current.containsKey(key) && previous.containsKey(key))
                 rates.put(key + "PerSecond", delta(current, previous, key) / seconds);
         }
@@ -73,6 +80,20 @@ final class PredictionPerformanceAnalysis {
                     rates.put(key + "PerSecond", delta(meshes, priorMeshes, key) / seconds);
             }
             double uploaded = delta(meshes, priorMeshes, "meshEffectiveUploads");
+            double queued = delta(current, previous, "meshTasksQueuedTotal");
+            double repeated = delta(meshes, priorMeshes, "meshTasksQueuedWhilePending");
+            if (queued > 0 && repeated <= queued && meshes.containsKey("meshTasksQueuedWhilePending")
+                    && priorMeshes.containsKey("meshTasksQueuedWhilePending"))
+                rates.put("meshRequeueWhilePendingRate", repeated / queued);
+            // Queue and completion windows differ. Empty meshes are valid results;
+            // unclassified results are not evidence of either success or waste.
+            var classified = List.of("meshEffectiveUploads", "meshEmptyResults", "meshSupersededResults", "meshRejectedResults");
+            if (classified.stream().allMatch(k -> meshes.get(k) instanceof Number && priorMeshes.get(k) instanceof Number
+                    && number(meshes, k) >= number(priorMeshes, k))) {
+                double discarded = delta(meshes, priorMeshes, "meshSupersededResults") + delta(meshes, priorMeshes, "meshRejectedResults");
+                double finished = uploaded + delta(meshes, priorMeshes, "meshEmptyResults") + discarded;
+                if (finished > 0) rates.put("meshDiscardedClassifiedRate", discarded / finished);
+            }
             if (uploaded > 0 && current.containsKey("meshTasksQueuedTotal") && previous.containsKey("meshTasksQueuedTotal"))
                 rates.put("meshQueuedPerEffectiveUpload", delta(current, previous, "meshTasksQueuedTotal") / uploaded);
         }

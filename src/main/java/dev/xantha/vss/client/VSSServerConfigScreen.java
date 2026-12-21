@@ -97,26 +97,6 @@ final class VSSServerConfigScreen extends Screen {
                 left, inputX, inputWidth, y);
         y += rowHeight;
 
-        addField("vss.config.server.sync_near_rate", config.nearSyncRateLimitPerTick,
-                VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK, VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                value -> config.nearSyncRateLimitPerTick = value, left, inputX, inputWidth, y);
-        y += rowHeight;
-
-        addField("vss.config.server.sync_mid_rate", config.midSyncRateLimitPerTick,
-                VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK, VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                value -> config.midSyncRateLimitPerTick = value, left, inputX, inputWidth, y);
-        y += rowHeight;
-
-        addField("vss.config.server.sync_far_rate", config.farSyncRateLimitPerTick,
-                VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK, VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                value -> config.farSyncRateLimitPerTick = value, left, inputX, inputWidth, y);
-        y += rowHeight;
-
-        addField("vss.config.server.sync_distant_rate", config.distantSyncRateLimitPerTick,
-                VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK, VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                value -> config.distantSyncRateLimitPerTick = value, left, inputX, inputWidth, y);
-        y += rowHeight;
-
         addField("vss.config.server.dirty_broadcast_interval", config.dirtyBroadcastIntervalTicks,
                 VSSServerConfig.MIN_DIRTY_BROADCAST_INTERVAL_TICKS, VSSServerConfig.MAX_DIRTY_BROADCAST_INTERVAL_TICKS,
                 value -> config.dirtyBroadcastIntervalTicks = value, left, inputX, inputWidth, y);

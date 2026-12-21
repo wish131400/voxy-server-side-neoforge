@@ -69,13 +69,13 @@ class PersistentCacheRetentionTest {
     }
     @Test void upgradesOldDefaultsOnceAndPreservesCustomQuota() throws Exception {
         var validate = VSSServerConfig.class.getDeclaredMethod("validate"); validate.setAccessible(true);
-        var old = new VSSServerConfig(); old.configVersion = VSSServerConfig.CURRENT_CONFIG_VERSION;
+        var old = new VSSServerConfig(); old.configVersion = "v0.2.13";
         old.persistentColumnCacheMaxMiB = 1024; old.persistentColumnCacheMaxEntries = 250000;
         validate.invoke(old);
         assertEquals(10240, old.persistentColumnCacheMaxMiB); assertEquals(2500000, old.persistentColumnCacheMaxEntries);
         old.persistentColumnCacheMaxMiB = 1024; validate.invoke(old);
         assertEquals(1024, old.persistentColumnCacheMaxMiB);
-        var custom = new VSSServerConfig(); custom.configVersion = VSSServerConfig.CURRENT_CONFIG_VERSION;
+        var custom = new VSSServerConfig(); custom.configVersion = "v0.2.13";
         custom.persistentColumnCacheMaxMiB = 8192; custom.persistentColumnCacheMaxEntries = 900000;
         custom.persistentColumnCacheRetentionDays = 100; validate.invoke(custom);
         assertEquals(8192, custom.persistentColumnCacheMaxMiB); assertEquals(900000, custom.persistentColumnCacheMaxEntries);

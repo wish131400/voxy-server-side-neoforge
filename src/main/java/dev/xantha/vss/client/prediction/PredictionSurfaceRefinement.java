@@ -46,7 +46,15 @@ final class PredictionSurfaceRefinement {
             previous = current.samples();
             next = candidate.samples();
         }
-        return next.length == previous.length && quality(next) > quality(previous);
+        if (next.length != previous.length || next == previous) return false;
+        // Slices retain most column references. Count the net change only on replaced columns.
+        int delta = 0;
+        for (int i = 0; i < next.length; i++) {
+            if (next[i] == previous[i]) continue;
+            if (next[i] != null && !next[i].surfacePending()) delta++;
+            if (previous[i] != null && !previous[i].surfacePending()) delta--;
+        }
+        return delta > 0;
     }
 
     /** A full snapshot at each resolution and roughly every 1/32 of the grid. */
@@ -55,7 +63,7 @@ final class PredictionSurfaceRefinement {
     }
 
     static boolean basicPass(boolean staged, ClientColumnSample[] resident, int axis, int target) {
-        return staged && (resident == null || pending(resident) && axis < target);
+        return staged && (resident == null || axis < target && pending(resident));
     }
 
     /** Consume all requested columns of a chunk before another chunk can evict its cached result. */
@@ -84,8 +92,11 @@ final class PredictionSurfaceRefinement {
                 if(required(samples[zz*grid+xx])){needed=true;break;}
             if(!needed){x=endX;continue;}
             if(completed>0 && (completed>=maxChunks || clock.getAsLong()-started>=budgetNanos))break;
+            // Third-party samplers may not poll until after generating a whole chunk.
+            if (!current.getAsBoolean()) throw new java.util.concurrent.CancellationException();
             sampler.refineSurfaceChunk(baseX,baseZ,step,grid,samples,x,endX,z,endZ,current);
-            completed++;x=endX;
+            if (++completed >= maxChunks) return;
+            x=endX;
           }
           if(completed>0 && (completed>=maxChunks || clock.getAsLong()-started>=budgetNanos))break;
           z=endZ;

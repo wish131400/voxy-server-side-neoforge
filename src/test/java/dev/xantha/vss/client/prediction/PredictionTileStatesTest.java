@@ -102,4 +102,30 @@ class PredictionTileStatesTest {
             assertEquals(2048,states.slotCapacity());
         } finally {workers.shutdownNow();}
     }
+    @Test void sparseMembershipAcrossPageGroupsSurvivesRemovalAndReuse() {
+        var store = new PredictionTileStates<Integer>(2, 1);
+        var resident = store.flag(0);
+        var pending = store.flag(1);
+        for (int i = 0; i < 65536; i++) resident.add(i);
+        var keys = List.of(0, 63, 64, 255, 256, 16383, 16384, 49152, 65535);
+        pending.addAll(keys);
+        assertEquals(keys, new ArrayList<>(pending));
+        if (Boolean.getBoolean("vss.bench.sparse") || System.getenv("VSS_BENCH_SPARSE") != null) {
+            long sum = 0;
+            for (int run = 0; run < 6; run++) {
+                long start = System.nanoTime();
+                for (int i = 0; i < 20000; i++) for (int key : pending) sum += key;
+                System.out.println("sparse ns/scan=" + (System.nanoTime()-start)/20000);
+            }
+            assertEquals(120000L * keys.stream().mapToLong(Integer::longValue).sum(), sum);
+        }
+        pending.removeIf(k -> k != 64);
+        assertEquals(List.of(64), new ArrayList<>(pending));
+        pending.clear();
+        resident.clear();
+        store.values(0).put(-1, 11L);
+        pending.add(-1);
+        assertEquals(List.of(-1), new ArrayList<>(pending));
+        assertEquals(List.of(-1), new ArrayList<>(store.values(0).keySet()));
+    }
 }

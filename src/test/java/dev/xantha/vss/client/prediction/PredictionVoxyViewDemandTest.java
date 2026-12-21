@@ -10,11 +10,32 @@ import org.junit.jupiter.api.*;
 
 class PredictionVoxyViewDemandTest {
 
+    @Test void settledExtraSplitsRespectFocusWithoutRemovingPeripheralCoverage() {
+        var input = input(32,80,0,70,0,4096);
+        var normal = PredictionVoxyViewDemand.build(input);
+        var settled = new HashSet<>(PredictionVoxyViewDemand.build(input,true));
+        int saved = 0, refined = 0;
+        for (var k : normal) {
+            if (k.lod() == 0) { assertTrue(settled.contains(k)); continue; }
+            double pixels = input.view().projectedSize(k,input.layout(),input.minY(),input.maxY(),0);
+            if (pixels <= input.layout().pixelThreshold() * .5) continue;
+            if (!input.view().refinementFocus(k,input.layout(),input.minY(),input.maxY())) {
+                assertTrue(settled.contains(k));
+                saved++;
+            } else if (!settled.contains(k)) refined++;
+        }
+        assertTrue(saved > 0 && refined > 0, saved + "/" + refined);
+    }
+
     @Test void stationaryViewRequestsFinerVisibleTilesOnlyOnce() {
         var input = input(32,80,0,70,0,4096);
         var regular = PredictionVoxyViewDemand.build(input);
         var finer = PredictionVoxyViewDemand.build(input,true);
         assertTrue(finer.stream().anyMatch(k -> !regular.contains(k)));
+        var merged = PredictionVoxyViewDemand.appendExtra(regular, finer);
+        assertEquals(regular, merged.subList(0, regular.size()));
+        assertEquals(merged.size(), new HashSet<>(merged).size());
+        assertTrue(merged.containsAll(finer));
         try (var source = new PredictionVoxySource()) {
             source.refreshDetails(input,0);
             var before = source.detailRequests();
@@ -24,6 +45,7 @@ class PredictionVoxyViewDemandTest {
             source.refreshDetails(input,2_000_000_000L);
             assertEquals(2L,source.diagnostics().get("viewDemandBuilds"));
             assertEquals(before, source.detailRequests());
+            assertEquals(merged.size() - before.size(), source.diagnostics().get("viewPrefetchRemaining"));
             var newFinerTargets = new HashSet<>(finer);
             newFinerTargets.removeAll(regular);
             assertTrue(admitUntil(source, input, 3_000_000_000L,
@@ -114,6 +136,18 @@ class PredictionVoxyViewDemandTest {
             source.refreshDetails(initial);var before=source.detailRequests();source.refreshDetails(turned);
             assertEquals(2L,source.diagnostics().get("viewDemandBuilds"));
             assertTrue(source.detailRequests().containsAll(before));
+        }
+    }
+
+    @Test void cachedOrderingKeepsNearestFirstAndLodTieBreak() {
+        var in = input(-32, 80, 0, 70, 15, 8192);
+        for (boolean settled : new boolean[]{false, true}) {
+            var keys = PredictionVoxyViewDemand.build(in, settled);
+            assertFalse(keys.isEmpty());
+            var sorted = keys.stream().sorted(Comparator.comparingDouble((PredictionTileManager.PredictionTileKey k) ->
+                    PredictionWorkOrder.orderingDistance(k, in.layout(), in.x(), in.z(), in.focus()))
+                    .thenComparingInt(PredictionTileManager.PredictionTileKey::lod)).toList();
+            assertEquals(sorted, keys);
         }
     }
 }

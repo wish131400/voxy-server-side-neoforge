@@ -5,14 +5,17 @@ import net.minecraft.world.level.biome.Climate;
 /** Exact climate roots used by Java biome routing, including native terrain's compatibility context. */
 final class PredictionClimateSampler implements AutoCloseable {
     private final PredictionHorizontalClimate horizontal = new PredictionHorizontalClimate();
+    final PredictionCompiledClimate compiledClimate = new PredictionCompiledClimate();
     private final DensityCompilation compilation;
     private final Climate.Sampler sampler;
 
     PredictionClimateSampler(Climate.Sampler source) {
-        var roots = DensityMemo.wrapRoots(horizontal.wrap(source.temperature(), source.humidity(), source.continentalness(),
-                source.erosion(), source.depth(), source.weirdness()));
+        var original = new net.minecraft.world.level.levelgen.DensityFunction[]{source.temperature(), source.humidity(),
+                source.continentalness(), source.erosion(), source.depth(), source.weirdness()};
+        var roots = DensityMemo.wrapRoots(horizontal.wrap(original));
         compilation = new DensityCompilation(roots);
         roots = compilation.roots();
+        for (int i = 0; i < roots.length; i++) roots[i] = compiledClimate.wrap(original[i], roots[i]);
         sampler = new Climate.Sampler(roots[0], roots[1], roots[2], roots[3], roots[4], roots[5], source.spawnTarget());
         FreeTerraForgedCompat.copyClimateContext(source, sampler);
         RtfTerraBlenderRegions.carry(source, sampler);

@@ -64,19 +64,27 @@ final class PredictionLoadingPreparation {
         boolean retry(PredictionTileKey key) { return input.retry(key); }
         boolean foreground() {
             for(var entry:input.ordinary().entrySet()) {
-                var key=entry.getKey();if(!relevant(key)||voxyOwnedTiles.contains(key)||!retry(key))continue;
-                var tile=ready.get(key);if(tile==null||tile.scopeOnly()||dirtyTiles.contains(key)||tile.cellAxis()<entry.getValue())return true;
+                var key=entry.getKey();
+                var f=facts(key);
+                if(!f.relevant()||voxyOwnedTiles.contains(key)||!retry(key))continue;
+                if(f.tile==null||f.tile.scopeOnly()||f.dirty||f.axis<input.goal(key,entry.getValue()))return true;
             }
-            for(var entry:input.transitions().entrySet())if(relevant(entry.getKey())&&retry(entry.getKey())) {
-                var tile=ready.get(entry.getKey());if(tile==null||tile.cellAxis()<entry.getValue())return true;
+            for(var entry:input.transitions().entrySet()) {
+                var f=facts(entry.getKey());
+                if(f.relevant()&&retry(f.key)&&(f.tile==null||f.axis<input.goal(f.key,entry.getValue())))return true;
             }
-            for(var key:surfaceDesired)if(viewBand(key)<=PredictionWorkView.BUFFER&&retry(key)
+            for(var key:surfaceDesired)if(!input.previewOnly(key)&&viewBand(key)<=PredictionWorkView.BUFFER&&retry(key)
                     &&!voxyOwnedTiles.contains(key)&&!surfaceReady.contains(key))return true;
             return false;
         }
         boolean preview(PredictionTileKey key) {
-            var tile=ready.get(key);
-            return retry(key) && (tile==null||tile.cellAxis()<Math.min(PredictionWorkOrder.PREVIEW_CELL_AXIS,facts(key).target()));
+            // Tracked leaves already recorded this read. Plan-only keys still need read evidence.
+            var known=facts.get(key);
+            var tile=known==null ? ready.get(key) : known.tile;
+            if (!retry(key)) return false;
+            if (tile==null) return true;
+            int axis=known==null ? tile.cellAxis() : known.axis;
+            return axis<PredictionWorkOrder.PREVIEW_CELL_AXIS && axis<(known==null ? facts(key) : known).target();
         }
         Result build() {
             progress(request.leaves(),input.x(),input.z());
@@ -99,7 +107,6 @@ final class PredictionLoadingPreparation {
         int covered = 0, near = 0, nearReady = 0, targetReady = 0, importantSurfaces = 0, surfacesReady = 0;
         boolean tracking = workView != null;
         for (var key : mediumCoverage.frontier()) {
-            var tile = ready.get(key);
             if (tracking) {
                 for (var ancestor = key; ancestor.lod() < layout.levelCount(); ancestor = new PredictionTileKey(
                         dimension, ancestor.tileX() >> 1, ancestor.tileZ() >> 1, ancestor.lod() + 1)) {
@@ -107,27 +114,31 @@ final class PredictionLoadingPreparation {
                     // A refresh leaves the published tile drawable until its replacement commits.
                     if (coarse != null && !coarse.scopeOnly()) { covered++; break; }
                 }
-            } else if (tile != null && !tile.scopeOnly() && tile.cellAxis() >= 32) covered++;
+            } else {
+                var tile = ready.get(key);
+                if (tile != null && !tile.scopeOnly() && tile.cellAxis() >= input.goal(key, 32)) covered++;
+            }
         }
         int visible = 0, visibleTerrain = 0, visibleSurface = 0, visibleSurfaceReady = 0, drawable = 0, deferred = 0;
         for (var key : request.goals().keySet()) if (!terrainLeaves.contains(key) || voxyOwnedTiles.contains(key)) removeGoal(key);
         double radius = PredictionDetailBands.fineRadius(layout.maxDistanceBlocks(), dimension);
         for (var key : leaves) {
             if (voxyOwnedTiles.contains(key)) continue;
-            var tile = ready.get(key);
-            int target = ordinaryTargets.getOrDefault(key, layout.cellAxis(key.lod()));
+            var leaf = tracking ? facts(key) : null;
+            var tile = tracking ? leaf.tile : ready.get(key);
+            int target = input.goal(key, ordinaryTargets.getOrDefault(key, layout.cellAxis(key.lod())));
             boolean resident = tile != null && !tile.scopeOnly();
-            boolean current = resident && !dirtyTiles.contains(key);
+            boolean current = resident && !(tracking ? leaf.dirty : dirtyTiles.contains(key));
             boolean complete = current && tile.cellAxis() >= target;
             if (PredictionWorkOrder.distanceSquared(key, layout, x, z) <= radius * radius) {
                 near++;
                 if (resident && tile.cellAxis() >= Math.min(64, target)) nearReady++;
                 if (resident && tile.cellAxis() >= target) targetReady++;
             }
-            if (tracking && viewBand(key) == PredictionWorkView.VISIBLE) {
+            if (tracking && leaf.band() == PredictionWorkView.VISIBLE) {
                 visible++;
                 if (complete) visibleTerrain++;
-                boolean surface = surfaceDesired.contains(key);
+                boolean surface = !input.previewOnly(key) && surfaceDesired.contains(key);
                 if (surface) {
                     visibleSurface++;
                     if (complete && surfaceReady.contains(key)) visibleSurfaceReady++;
@@ -159,11 +170,11 @@ final class PredictionLoadingPreparation {
                     }
                     if (goal.empty() || uploadedGoal) drawable++;
                 }
-            } else if (tracking && viewBand(key) == PredictionWorkView.BACKGROUND
-                    && (!complete || surfaceDesired.contains(key) && !surfaceReady.contains(key))) deferred++;
+            } else if (tracking && leaf.band() == PredictionWorkView.BACKGROUND
+                    && (!complete || !input.previewOnly(key) && surfaceDesired.contains(key) && !surfaceReady.contains(key))) deferred++;
         }
         for (var key : surfaceDesired) {
-            if (voxyOwnedTiles.contains(key) || !terrainLeaves.contains(key)) continue;
+            if (input.previewOnly(key) || voxyOwnedTiles.contains(key) || !terrainLeaves.contains(key)) continue;
             importantSurfaces++;
             var tile = ready.get(key);
             if (tile != null && !tile.scopeOnly() && !dirtyTiles.contains(key)

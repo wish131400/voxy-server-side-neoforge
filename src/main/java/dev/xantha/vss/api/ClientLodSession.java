@@ -16,6 +16,10 @@ public interface ClientLodSession {
     default boolean isServerEnabled() { return false; }
     /** 服务端协商距离，单位为区块；未协商为零。 */
     default int getServerLodDistance() { return 0; }
+    /** 玩家周围允许自动生成完整真实列的近场半径；只读会话为零。 */
+    default int nearPreloadRadiusChunks() { return 0; }
+    /** Snapshot of near-column request counters, never evidence of rendered coverage. */
+    default java.util.Map<String, Object> nearColumnMetrics() { return java.util.Map.of(); }
     /** 当前有效的 VSS 请求半径，与 Voxy 自身绘制距离不同。 */
     default int getEffectiveLodDistanceChunks() { return 0; }
     default boolean isPredictionActive() { return false; }

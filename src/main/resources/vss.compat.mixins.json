@@ -18,6 +18,7 @@
     "minecraft.TrackedEntitySeenByAccessor"
   ],
   "client": [
+    "worldgen.C2meSplineSupportMixin",
     "client.PredictionStructureTerrainMixin",
     "client.CappedProcessorPredictionSeedMixin",
     "client.RoadWeaverPredictionRoadQueryMixin",

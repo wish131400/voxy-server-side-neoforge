@@ -81,7 +81,9 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         long region = region(pos);
         if (drawable) {
             if (uploadedRoots.merge(pos, 1, Integer::sum) != 1) return;
-            if (coveredRegions.merge(region, 1, Integer::sum) == 1) coverageOrder.remove(region);
+            // PriorityQueue.remove scans the heap even for an absent region.
+            if (coveredRegions.merge(region, 1, Integer::sum) == 1 && !coverageOrder.isEmpty()
+                    && coarse.containsKey(region) && coverageRegion(region)) coverageOrder.remove(region);
         } else if (uploadedRoots.containsKey(pos)
                 && uploadedRoots.compute(pos, (key, count) -> count == 1 ? null : count - 1) == null) {
             if (coveredRegions.compute(region, (key, count) -> count == 1 ? null : count - 1) == null
@@ -116,7 +118,11 @@ final class VoxyPendingSections extends AbstractSet<Long> {
     synchronized void promote(long pos) {
         if(!positions.containsKey(pos))return;
         long region=region(pos);
-        urgent.computeIfAbsent(region,key->{urgentOrder.add(key);return new LinkedHashSet<>();}).add(pos);
+        urgent.computeIfAbsent(region, key -> {
+            // The first poll builds the heap from urgent using the latest view.
+            if (orderedView != null) urgentOrder.add(key);
+            return new LinkedHashSet<>();
+        }).add(pos);
     }
     private double priority(long region) {
         View v = orderedView==null ? view : orderedView;
@@ -189,8 +195,16 @@ final class VoxyPendingSections extends AbstractSet<Long> {
             return key(VoxyPredictionBridge.x(position) << -shift, VoxyPredictionBridge.z(position) << -shift);
         return key(VoxyPredictionBridge.x(position) >> shift, VoxyPredictionBridge.z(position) >> shift);
     }
+    synchronized void defer(long position) {
+        // Repeated edits to an in-flight mesh need no new boxed key or timestamp.
+        if (!positions.containsKey(position)) insert(position);
+    }
     @Override public synchronized boolean add(Long position) {
         if (positions.containsKey(position.longValue())) return false;
+        insert(position);
+        return true;
+    }
+    private void insert(Long position) {
         positions.put(position.longValue(), System.nanoTime());
         long region = region(position);
         Set<Long> bucket = regions.get(region);
@@ -205,7 +219,6 @@ final class VoxyPendingSections extends AbstractSet<Long> {
                 return new LinkedHashSet<>();
             }).add(position);
         }
-        return true;
     }
     @Override public synchronized boolean remove(Object value) {
         if (!(value instanceof Long position) || !positions.containsKey(position.longValue())) return false;
@@ -220,7 +233,8 @@ final class VoxyPendingSections extends AbstractSet<Long> {
             Set<Long> roots = coarse.get(key);
             if (roots != null && roots.remove(position) && roots.isEmpty()) {
                 coarse.remove(key);
-                coverageOrder.remove(key);
+                if (!coverageOrder.isEmpty() && !coveredRegions.containsKey(key) && coverageRegion(key))
+                    coverageOrder.remove(key);
             }
         }
         bucket.remove(position);
@@ -235,6 +249,7 @@ final class VoxyPendingSections extends AbstractSet<Long> {
     synchronized void resetUploads() {
         uploadedRoots.clear();
         coveredRegions.clear();
+        coverageOrder.clear();
         orderedView = null;
     }
     synchronized Map<String, Object> coverageDiagnostics() {
@@ -261,18 +276,23 @@ final class VoxyPendingSections extends AbstractSet<Long> {
         if (regions.isEmpty()) return false;
         int firstX = minX >> 5, firstZ = minZ >> 5, lastX = maxX >> 5, lastZ = maxZ >> 5;
         long count = ((long)lastX - firstX + 1) * ((long)lastZ - firstZ + 1);
-        if (count < regions.size()) {
-            for (int z = firstZ; z <= lastZ; z++) for (int x = firstX; x <= lastX; x++)
-                if (intersects(regions.get(key(x,z)), minX,minZ,maxX,maxZ)) return true;
+        if (count == 1 || count < regions.size()) {
+            for (int z = firstZ; z <= lastZ; z++) for (int x = firstX; x <= lastX; x++) {
+                Long region = key(x, z);
+                if (intersects(region, regions.get(region), minX, minZ, maxX, maxZ)) return true;
+            }
         } else for (var entry : regions.entrySet()) {
             int x = (int)(entry.getKey() >> 32), z = (int)(long)entry.getKey();
             if (x >= firstX && x <= lastX && z >= firstZ && z <= lastZ
-                    && intersects(entry.getValue(),minX,minZ,maxX,maxZ)) return true;
+                    && intersects(entry.getKey(), entry.getValue(), minX, minZ, maxX, maxZ)) return true;
         }
         return false;
     }
-    private static boolean intersects(Set<Long> bucket, int minX, int minZ, int maxX, int maxZ) {
+    private boolean intersects(Long region, Set<Long> bucket, int minX, int minZ, int maxX, int maxZ) {
         if (bucket == null) return false;
+        // Both callers already checked region overlap. A pending LOD 4 root
+        // spans the entire region, even if many fine edits precede it.
+        if (bucket.size() > 1 && !coarse.isEmpty() && coarse.containsKey(region)) return true;
         for (long position : bucket) {
             long span = 2L << VoxyPredictionBridge.level(position);
             long x = (long)VoxyPredictionBridge.x(position)*span, z = (long)VoxyPredictionBridge.z(position)*span;

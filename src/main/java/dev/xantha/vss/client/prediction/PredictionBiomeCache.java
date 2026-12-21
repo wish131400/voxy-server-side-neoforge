@@ -25,22 +25,26 @@ final class PredictionBiomeCache {
     }
     Holder<Biome> get(int x, int y, int z) {
         int hash = hash(x, y, z);
-        Local local = workers.get(); int slot = hash & (Local.SIZE - 1);
+        Local local = workers.get(); int slot = hash & (Local.SETS - 1);
         Holder<Biome> answer = local.get(slot, x, y, z);
         if (answer != null) { localHits.increment(); return answer; }
         Stripe stripe = stripes[hash & (STRIPES - 1)];
         int bucket = (hash >>> 4 & (BUCKETS - 1)) * WAYS;
-        synchronized (stripe) { answer = stripe.get(bucket, x, y, z); }
+        long clock;
+        synchronized (stripe) {
+            answer = stripe.get(bucket, x, y, z);
+            clock = stripe.clock[bucket / WAYS];
+        }
         if (answer != null) sharedHits.increment();
         else {
             // Never hold a cache monitor while running modded climate/noise.
             // Concurrent misses may duplicate evaluation; failures are not cached.
             loads.increment(); answer = sample(source, climate, x, y, z);
             if (answer != null) synchronized (stripe) {
-                if (stripe.put(bucket, x, y, z, answer)) evictions.increment();
+                if (stripe.put(bucket, clock, x, y, z, answer)) evictions.increment();
             }
         }
-        if (answer != null) local.store(slot, x, y, z, answer);
+        if (answer != null) local.put(slot, x, y, z, answer);
         return answer;
     }
     private static int hash(int x, int y, int z) {
@@ -79,30 +83,50 @@ final class PredictionBiomeCache {
         }
     }
     private static final class Local extends Points {
-        static final int SIZE = 256;
-        Local() { super(SIZE); }
+        // Two ways keep alternating colliding quart points off the shared monitor.
+        static final int SETS = 128;
+        private final byte[] recent = new byte[SETS];
+        Local() { super(SETS * 2); }
+        @Override Holder<Biome> get(int set, int x, int y, int z) {
+            int at = set * 2 + recent[set];
+            Holder<Biome> answer = super.get(at, x, y, z);
+            if (answer != null) return answer;
+            answer = super.get(at ^ 1, x, y, z);
+            if (answer != null) recent[set] ^= 1;
+            return answer;
+        }
+        void put(int set, int x, int y, int z, Holder<Biome> answer) {
+            recent[set] ^= 1;
+            store(set * 2 + recent[set], x, y, z, answer);
+        }
     }
     private static final class Stripe extends Points {
         final boolean[] referenced = new boolean[BUCKETS * WAYS];
-        final byte[] next = new byte[BUCKETS];
+        final long[] clock = new long[BUCKETS];
         Stripe() { super(BUCKETS * WAYS); }
         @Override Holder<Biome> get(int bucket, int x, int y, int z) {
             for (int at = bucket; at < bucket + WAYS; at++) {
+                // Clock insertion fills a contiguous prefix and never removes entries.
+                if (values[at] == null) break;
                 Holder<Biome> value = super.get(at, x, y, z);
                 if (value != null) { referenced[at] = true; return value; }
             }
             return null;
         }
-        boolean put(int bucket, int x, int y, int z, Holder<Biome> answer) {
-            if (get(bucket, x, y, z) != null) return false;
+        boolean put(int bucket, long observed, int x, int y, int z, Holder<Biome> answer) {
             int b = bucket / WAYS, at;
+            // Every insertion advances the unmasked hand. Only a changed bucket
+            // can contain a concurrent (or reentrant) fill since our initial miss.
+            long hand = clock[b];
+            if (hand != observed && get(bucket, x, y, z) != null) return false;
             // A bounded second-chance clock favors repeated answers without
             // linked entries, page scans or allocation on the query path.
             for (;;) {
-                at = bucket + next[b]; next[b] = (byte)((next[b] + 1) & (WAYS - 1));
+                at = bucket + ((int) hand++ & (WAYS - 1));
                 if (values[at] == null || !referenced[at]) break;
                 referenced[at] = false;
             }
+            clock[b] = hand;
             boolean evicted = values[at] != null;
             store(at, x, y, z, answer); referenced[at] = true;
             return evicted;

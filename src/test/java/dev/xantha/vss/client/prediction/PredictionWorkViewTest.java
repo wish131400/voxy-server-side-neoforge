@@ -81,4 +81,14 @@ class PredictionWorkViewTest {
         assertFalse(up.foreground(below,layout,null,-64,320));
         assertNull(PredictionWorkView.of(0,0,0,0,0,0,70,1));
     }
+
+    @Test void visibleOnlyMatchesPaddedFrustumWithoutBufferOrScope() {
+        var view = PredictionWorkView.of(-37, 110, 6, .2, -.1, -1, 75, 1.7);
+        var layout = VssLodLayout.of(8192, 6, true, false);
+        for (int lod = 0; lod <= 4; lod++) for (int x = -18; x <= 18; x++) for (int z = -16; z <= 6; z++) {
+            var k = new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, x, z, lod);
+            assertEquals(view.band(k, layout, null, -64, 320) == PredictionWorkView.VISIBLE,
+                    view.visible(k, layout, -64, 320));
+        }
+    }
 }

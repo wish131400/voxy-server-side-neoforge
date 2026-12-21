@@ -17,6 +17,33 @@ import net.minecraft.tags.TagKey;
 public final class WorldgenRegistryTags {
     private WorldgenRegistryTags() { }
 
+    /** Read-only cache projection. Wire order and all non-tag arrays remain semantic. */
+    public static JsonObject cacheView(JsonObject snapshot) {
+        if (snapshot == null || !(snapshot.get("registry_tags") instanceof JsonObject groups)) return snapshot;
+        JsonObject normalized = new JsonObject();
+        for (var group : groups.entrySet()) {
+            if (!(group.getValue() instanceof JsonObject tags)) return snapshot;
+            JsonObject sorted = new JsonObject();
+            for (var entry : tags.entrySet()) {
+                if (!(entry.getValue() instanceof JsonArray values)) return snapshot;
+                List<String> names = new ArrayList<>(values.size());
+                for (var value : values) {
+                    if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isString()) return snapshot;
+                    names.add(value.getAsString());
+                }
+                names.sort(String::compareTo);
+                JsonArray members = new JsonArray();
+                names.forEach(members::add); // Keep multiplicity; never repair invalid inputs.
+                sorted.add(entry.getKey(), members);
+            }
+            normalized.add(group.getKey(), sorted);
+        }
+        JsonObject view = new JsonObject();
+        snapshot.entrySet().forEach(e -> view.add(e.getKey(), e.getKey().equals("registry_tags")
+                ? normalized : e.getValue()));
+        return view;
+    }
+
     public static <T> JsonObject encode(Registry<T> registry) {
         JsonObject result = new JsonObject();
         registry.getTags().map(com.mojang.datafixers.util.Pair::getSecond).sorted(java.util.Comparator.comparing(tag -> tag.key().location().toString()))

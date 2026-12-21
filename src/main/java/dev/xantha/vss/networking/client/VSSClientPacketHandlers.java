@@ -1,6 +1,7 @@
 package dev.xantha.vss.networking.client;
 
 import dev.xantha.vss.common.VSSLogger;
+import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
 import dev.xantha.vss.networking.payloads.DirtyColumnsS2CPayload;
 import dev.xantha.vss.networking.payloads.FarPlayersS2CPayload;
@@ -55,6 +56,18 @@ public final class VSSClientPacketHandlers {
         ClientConnectionIdentity.acceptServerIdentity(payload);
     }
 
+    public static void handleTerrainBatch(dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload payload) {
+        runOnClientThread(() -> VSSClientNetworking.handleTerrainBatch(payload));
+    }
+
+    public static void handleTerrainHint(dev.xantha.vss.networking.payloads.TerrainHintS2CPayload payload) {
+        runOnClientThread(() -> VSSClientNetworking.handleTerrainHint(payload));
+    }
+
+    public static void handleLodAnchor(LodAnchorS2CPayload payload) {
+        runOnClientThread(() -> VSSClientNetworking.handleLodAnchor(payload));
+    }
+
     public static void handleBatchResponse(BatchResponseS2CPayload payload) {
         runOnClientThread(() -> VSSClientNetworking.handleBatchResponse(payload));
     }
@@ -94,6 +107,8 @@ public final class VSSClientPacketHandlers {
     private static void handleDirectPayload(CustomPacketPayload payload) {
         if (payload instanceof SessionConfigS2CPayload sessionConfig) {
             VSSClientNetworking.handleSessionConfig(sessionConfig);
+        } else if (payload instanceof LodAnchorS2CPayload anchor) {
+            VSSClientNetworking.handleLodAnchor(anchor);
         } else if (payload instanceof BatchResponseS2CPayload batchResponse) {
             VSSClientNetworking.handleBatchResponse(batchResponse);
         } else if (payload instanceof DirtyColumnsS2CPayload dirtyColumns) {

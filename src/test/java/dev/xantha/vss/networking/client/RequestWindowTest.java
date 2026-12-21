@@ -5,7 +5,6 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 import dev.xantha.vss.common.VSSConstants;
-import dev.xantha.vss.config.VSSServerConfig;
 import org.junit.jupiter.api.Test;
 
 class RequestWindowTest {
@@ -17,9 +16,9 @@ class RequestWindowTest {
     }
 
     @Test
-    void explicitSyncRateIsClampedToConfigMaximum() {
+    void legacySyncRateIsClampedToOriginalMaximum() {
         assertEquals(
-                VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
+                256,
                 LodRequestManager.syncBucketLimit(VSSConstants.MAX_BATCH_CHUNK_REQUESTS, true));
     }
 

@@ -27,7 +27,18 @@ final class JsonConfigStore {
         try {
             Path path = directory.resolve(config.getFileName());
             Files.createDirectories(path.getParent());
-            Files.writeString(path, GSON.toJson(configWithHelp(config)));
+            Path temp = Files.createTempFile(path.getParent(), path.getFileName().toString(), ".tmp");
+            try {
+                Files.writeString(temp, GSON.toJson(configWithHelp(config)));
+                try {
+                    Files.move(temp, path, java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                            java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                } catch (java.nio.file.AtomicMoveNotSupportedException unsupported) {
+                    Files.move(temp, path, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+                }
+            } finally {
+                Files.deleteIfExists(temp);
+            }
         } catch (Exception e) {
             VSSLogger.error("Failed to save config " + config.getFileName(), e);
         }
@@ -51,9 +62,24 @@ final class JsonConfigStore {
         boolean exists = Files.isRegularFile(path);
         if (exists) {
             try {
-                T config = GSON.fromJson(Files.readString(path), type);
+                String original = Files.readString(path);
+                T config = GSON.fromJson(original, type);
                 if (config != null) {
                     config.validate();
+                    JsonObject before = com.google.gson.JsonParser.parseString(original).getAsJsonObject();
+                    JsonObject after = configWithHelp(config);
+                    if (before.equals(after)) return config;
+                    if (after.has("configVersion") && (!Objects.equals(before.get("configVersion"), after.get("configVersion"))
+                            || !after.keySet().containsAll(before.keySet()))) {
+                        try {
+                            // Never replace a previous backup, including after a manual rollback.
+                            Path backup = Files.createTempFile(directory, fileName + ".before-migration-", ".bak");
+                            Files.writeString(backup, original);
+                        } catch (java.io.IOException failure) {
+                            VSSLogger.error("Cannot back up " + fileName + "; leaving original untouched", failure);
+                            return config;
+                        }
+                    }
                     save(config);
                     return config;
                 }

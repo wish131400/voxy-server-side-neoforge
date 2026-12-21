@@ -19,33 +19,50 @@ final class PredictionVoxelCache {
     private static long tagGeneration = -1;
     private static byte[] tags;
 
+    // Only built-in routes binding BOTH full content digests can replace a transport fingerprint.
+    private static final java.util.regex.Pattern CONTENT_ROUTE = java.util.regex.Pattern.compile(
+            "session-block-mappings-r1:(?:aquifer-material-r1:density-preview-height-r1:)?"
+            + "(?:ftf-runtime-surface-r1:)?(?:terrain-surface-context-r2:)?"
+            + "(?:worldgen-compat-r2|staged-worldgen-r4):([0-9a-f]{64}):[0-9a-f]{64}");
+
     static byte[] identity(ClientTerrainSampler sampler) {
         try {
-            var hash = MessageDigest.getInstance("SHA-256");
             var p = sampler.profile();
-            hash.update((p.seed()+":"+p.dimension()+":"+p.minY()+":"+p.height()+":"
-                    +p.generatorType()+":"+p.generatorSettings()+":"+p.fingerprint())
-                    .getBytes(StandardCharsets.UTF_8));
-            byte[] generator=p.generatorData();
-            if (generator.length>0) {
-                try {
-                    var raw=dev.xantha.vss.common.processing.LodByteCompression.decompress(generator,
-                            p.generatorCompression(),p.generatorRawSize(),
-                            dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.MAX_GENERATOR_RAW_BYTES);
-                    var json=com.google.gson.JsonParser.parseString(new String(raw,StandardCharsets.UTF_8));
-                    if (json.isJsonObject() && json.getAsJsonObject().has("vss_freeterraforged_runtime"))
-                        generator=dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(json).getBytes(StandardCharsets.UTF_8);
-                } catch (IOException | com.google.gson.JsonParseException invalid) {
-                    throw new IllegalArgumentException("Invalid generator cache identity",invalid);
-                }
+            String namespace = sampler.predictionCacheNamespace();
+            var route = CONTENT_ROUTE.matcher(namespace == null ? "" : namespace);
+            String generator = null;
+            boolean contentBound = false;
+            byte[] data = p.generatorData();
+            if (data.length != 0) {
+                byte[] raw = dev.xantha.vss.common.processing.LodByteCompression.decompress(data,
+                        p.generatorCompression(), p.generatorRawSize(),
+                        dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.MAX_GENERATOR_RAW_BYTES);
+                var json = com.google.gson.JsonParser.parseString(new String(raw, StandardCharsets.UTF_8));
+                generator = dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(json);
+                var templates = sampler.decorationContext().structureTemplates();
+                // The registry snapshot excludes templates. A separate catalog check
+                // protects modern records; legacy inline templates still need the fingerprint.
+                contentBound = (templates == null || templates.size() == 0 || templates.has("_vss_catalog"))
+                        && json.isJsonObject() && !json.getAsJsonObject().has("vss_biome_chain")
+                        && sampler.terrainBackendOverride() == null && !(sampler instanceof PredictionLodSampler)
+                        && route.matches() && generator.equals(route.group(1));
+                // Opaque backends may care about the exact payload. Retain the previous
+                // FTF exception only for snapshots with an explicit runtime section.
+                if (!contentBound && !(json.isJsonObject() && json.getAsJsonObject().has("vss_freeterraforged_runtime")))
+                    generator = PredictionCacheStorage.digest(data);
             }
-            hash.update(generator);
-            hash.update(tagIdentity());
-            // Old End heightfields were closed down to minY. Rebuild finished voxels only here;
-            // terrain grids and full decoration caches remain reusable and gain column occupancy.
-            if (sampler.floatingTerrain())
-                hash.update(":floating-columns-r1".getBytes(StandardCharsets.UTF_8));
-            return hash.digest();
+            // Frame variable-length fields separately, including opaque backend names.
+            var fields = new com.google.gson.JsonArray();
+            fields.add(p.seed()); fields.add(p.dimension().toString());
+            fields.add(p.minY()); fields.add(p.height());
+            fields.add(p.generatorType()); fields.add(p.generatorSettings());
+            fields.add(namespace); fields.add(generator); fields.add(sampler.floatingTerrain());
+            if (!contentBound) fields.add(p.fingerprint());
+            var hash = MessageDigest.getInstance("SHA-256");
+            hash.update(dev.xantha.vss.common.worldgen.WorldgenJson.bytes(fields));
+            return hash.digest(tagIdentity());
+        } catch (IOException | com.google.gson.JsonParseException invalid) {
+            throw new IllegalArgumentException("Invalid generator cache identity", invalid);
         } catch (java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
     }
 
@@ -56,7 +73,7 @@ final class PredictionVoxelCache {
             // Sort names, never registry IDs. This runs once per tag reload on a worker.
             BuiltInRegistries.BLOCK.getTags().sorted(Comparator.comparing(p -> p.getFirst().location().toString()))
                     .forEach(pair -> {
-                        hash.update((pair.getFirst().location()+"\n").getBytes(StandardCharsets.UTF_8));
+                        hash.update(("#" + pair.getFirst().location()+"\n").getBytes(StandardCharsets.UTF_8));
                         pair.getSecond().stream().map(h -> BuiltInRegistries.BLOCK.getKey(h.value()).toString())
                                 .sorted().forEach(name -> hash.update((name+"\n").getBytes(StandardCharsets.UTF_8)));
                     });

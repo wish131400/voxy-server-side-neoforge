@@ -142,6 +142,37 @@ class DensityGraphCompilerTest {
         }
     }
 
+    @Test void mixedRootsKeepOrderAndCompileOnlyDistinctNonRuntimeEntries() throws Exception {
+        var external = new Stateful();
+        var y = DensityFunctions.yClampedGradient(-64, 320, -3, 3);
+        var first = y.square();
+        var second = y.cube();
+        try (var compilation = new DensityCompilation(external, first, second, first, external, second)) {
+            var roots = compilation.roots();
+            assertSame(external, roots[0]);
+            assertSame(external, roots[4]);
+            assertSame(roots[1], roots[3]);
+            assertSame(roots[2], roots[5]);
+            assertNotSame(roots[1], roots[2]);
+            var p = point(-13, 71, 17);
+            bits(external.value, roots[0].compute(p));
+            assertEquals("state=deferred", compilation.diagnostics());
+            bits(second.compute(p), roots[5].compute(p));
+            awaitReady(compilation);
+            assertEquals(3, compilation.metrics().nodes());
+            for (int height = -80; height <= 340; height++) {
+                var q = point(-13, height, 17);
+                bits(first.compute(q), roots[3].compute(q));
+                bits(second.compute(q), roots[2].compute(q));
+            }
+            external.value = -0.0;
+            bits(-0.0, roots[4].compute(p));
+            compilation.close();
+            bits(first.compute(p), roots[1].compute(p));
+            bits(second.compute(p), roots[5].compute(p));
+        }
+    }
+
     @Test void lazyCompilationAndRetirementKeepBaselineAvailable() throws Exception {
         var root = DensityFunctions.add(DensityFunctions.yClampedGradient(-64, 320, -3, 3), DensityFunctions.constant(7));
         try (var compilation = new DensityCompilation(DensityMemo.wrapRoots(root))) {
@@ -256,4 +287,25 @@ class DensityGraphCompilerTest {
         @Override public KeyDispatchDataCodec<? extends DensityFunction> codec() { throw new UnsupportedOperationException(); }
     }
     private static final class Stateful extends Opaque implements DensityMemo.NonMemoizable { }
+
+    @Test void horizontalHitsSkipContextCopyAndShareOnlyTheirOwnMemoSlot() throws Exception {
+        var root = DensityFunctions.cache2d(DensityFunctions.constant(7));
+        var wrapped = DensityMemo.wrapRoots(root)[0];
+        var memo = assertInstanceOf(DensityMemo.Memoized.class, wrapped);
+        assertTrue(memo.horizontal() && memo.info.pure(), "fixture must expose a pure horizontal root memo slot");
+        var compiled = DensityGraphCompiler.compile(wrapped);
+        var reads = new java.util.concurrent.atomic.AtomicInteger();
+        var probe = new DensityFunction.FunctionContext() {
+            public int blockX() { return -11; }
+            public int blockY() { reads.incrementAndGet(); return 99; }
+            public int blockZ() { return 17; }
+        };
+        bits(7, compiled.compute(0, point(-11, -64, 17)));
+        bits(7, compiled.compute(0, probe));
+        bits(7, wrapped.compute(probe));
+        assertEquals(0, reads.get(), "horizontal memo hits should not copy Y");
+        bits(7, compiled.compute(0, point(-12, 30, 17)));
+        bits(7, compiled.compute(0, probe));
+        assertTrue(reads.get() > 0, "different X must miss the slot");
+    }
 }

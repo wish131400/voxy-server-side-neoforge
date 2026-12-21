@@ -49,6 +49,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     private final Map<BlockState,Integer> stateIds = new IdentityHashMap<>();
     private final Map<String,Boolean> support = new ConcurrentHashMap<>();
     private final RustVegetationDescriptors.Cache featureDescriptors = new RustVegetationDescriptors.Cache();
+    private final PredictionPreviewRows previewRows = new PredictionPreviewRows();
     private final PredictionTintCache tints = new PredictionTintCache(65536);
     private final java.util.concurrent.atomic.LongAdder tintNativeCalls = new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder tintSeeded = new java.util.concurrent.atomic.LongAdder();
@@ -268,9 +269,10 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         if (timers.decorationPoints(id,input,output,16)!=16)
             throw new IllegalStateException("Incomplete display decoration page");
         int[][] rows = new int[16][10];
+        var anchors = previewAnchors(16);
         for (int i=0;i<16;i++) {
             for (int j=0;j<10;j++) rows[i][j]=output.getInt((i*10+j)*4);
-            applyJavaSurface(rows[i], x+i/4, z+i%4,false);
+            applyJavaSurface(rows[i], x+i/4, z+i%4, SurfacePass.DISPLAY, anchors);
         }
         return rows;
     }
@@ -283,8 +285,20 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     }
     boolean nativeDecorationCompatible() { return !javaSurface && !javaBiomes; }
 
-    private void applyJavaSurface(int[] row, int x, int z) { applyJavaSurface(row,x,z,true); }
-    private void applyJavaSurface(int[] row, int x, int z, boolean complete) {
+    private enum SurfacePass { EXACT, PREVIEW, DISPLAY }
+    private final Runnable checkPreviewActive = this::handle;
+    private final TerrainFunction probePreviewHeight = this::previewTerrainHeight;
+
+    private PredictionPreviewAnchor previewAnchors(int count) {
+        return count > 1 && surfaceStage == null && javaSurface && !javaSurfaceFailed
+                ? new PredictionPreviewAnchor(checkPreviewActive, probePreviewHeight) : null;
+    }
+
+    private void applyJavaSurface(int[] row, int x, int z) { applyJavaSurface(row,x,z, SurfacePass.EXACT, null); }
+    private void applyJavaSurface(int[] row, int x, int z, SurfacePass pass, PredictionPreviewAnchor anchors) {
+        // Even a no-surface preview carries the native height. Display rows never seed it.
+        if (anchors != null && pass == SurfacePass.PREVIEW) anchors.rememberPreview(x, z, row[0]);
+        boolean complete = pass == SurfacePass.EXACT;
         if (surfaceStage != null && !complete) {
             // Full runtime rules build a NoiseChunk per sampled chunk. Sparse previews
             // paint the basic biome material; the staged pass runs the original hooks.
@@ -315,7 +329,9 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             var sample = sampleRecord(row, 0);
             // Sparse previews must not trigger full native columns via Java surface height probes.
             var resolved = complete ? context.resolveSurface(sample, x, z, this::terrainHeight)
-                    : context.resolvePreviewSurface(sample, x, z, this::previewTerrainHeight);
+                    : context.resolvePreviewSurface(sample, x, z, new PredictionPreviewHeight(
+                            checkPreviewActive, anchors != null ? anchors : probePreviewHeight,
+                            pass == SurfacePass.PREVIEW, x, z, row[0]));
             int top = surfaceState(resolved.topBlockIndex()), under = surfaceState(resolved.underBlockIndex()),
                     deep = surfaceState(resolved.deepBlockIndex());
             row[4] = top; row[5] = under; row[6] = deep; row[3] = resolved.flags();
@@ -419,6 +435,8 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
 
     @Override java.util.Map<String, ?> samplingPerformance() {
         var stats = timers.snapshot();
+        stats.put("compiledClimate", context.compiledClimateStats());
+        stats.put("previewRowHits", previewRows.hits());
         stats.put("javaSurfaceNanos", javaSurfaceNanos.sum());
         if (surfaceStage != null) stats.put("surfaceChunks", surfaceStage.performanceSnapshot());
         return stats;
@@ -524,6 +542,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     synchronized void replaceColormaps(JsonObject maps) {
         RustWorldgenBackend.colormaps(handle(),maps.toString());
         colorFingerprint=colormapFingerprint(maps);tints.clear();
+        previewRows.clear(tints.generation());
         synchronized(points) {points.clear();}
     }
     void nativeFeatureCompleted() {nativeFeatures.increment();}
@@ -602,6 +621,11 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
                                            ClientColumnSample[] retained,int offset,int rowStride,boolean preview) {
         return sampleGrid(x,z,spacing,width,height,retained,offset,rowStride,preview,false);
     }
+    // Only a staged basic preview may combine interpolated display misses with server hints.
+    ClientColumnSample[] sampleBasicPreviewGridInPlace(int x,int z,int spacing,int width,int height,
+                                                       ClientColumnSample[] retained,int offset,int rowStride) {
+        return sampleGrid(x,z,spacing,width,height,retained,offset,rowStride,true,true);
+    }
     ClientColumnSample[] sampleDisplayGridInPlace(int x,int z,int spacing,int width,int height,
                                                   ClientColumnSample[] retained,int offset,int rowStride) {
         return sampleGrid(x,z,spacing,width,height,retained,offset,rowStride,false,true);
@@ -625,6 +649,8 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         int count=0;
         for(int i=0;i<width*height;i++) {
             int target=offset+i/width*rowStride+i%width;
+            if (preview && display && result[target] != null && result[target].terrainHint()
+                    && result[target].surfacePending()) continue;
             if(result[target]!=null && !(display ? result[target].reusableForDisplay() : result[target].reusableFor(preview))) result[target]=null;
             if(result[target]!=null) continue;
             int xx=x+i%width*spacing,zz=z+i/width*spacing;
@@ -664,10 +690,17 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
                 legacyDisplayGrid = true;
             }
         }
+        long reused = preview && !display ? previewRows.gather(input, output, count, tintGeneration) : 0;
+        int requested = count - Long.bitCount(reused);
         written=gridResult ? count : display ? timers.displayPoints(handle(),input,output,count)
-                : preview ? timers.previewPoints(handle(),input,output,count)
+                : preview ? (requested == 0 ? 0 : timers.previewPoints(handle(),input,output,requested))
                 : timers.surfacePoints(handle(),input,output,count);
-        if(written!=count) throw new IllegalStateException("Incomplete native grid");
+        if(written!=requested) throw new IllegalStateException("Incomplete native grid");
+        if (preview && !display) {
+            handle();
+            previewRows.scatter(input, output, count, reused, tintGeneration);
+            gridCacheHits.add(count - requested);
+        }
         int[] queries=surfaceBiomePositions.get(), indices=surfaceBiomes.get();
         for (int n=0;n<count;n++) {
             int i=missing[n],record=(gridResult?i:n)*40;
@@ -676,13 +709,15 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         }
         surfaceBiomeIndices(queries,count,indices,spacing < 4);
         int[] decoded=decodedScratch.get();
-        gridComputedPoints.add(count);
+        gridComputedPoints.add(requested);
+        // With spacing >= 16 no two grid positions share a preliminary cell.
+        var anchors = (preview || display) && spacing < 16 ? previewAnchors(count) : null;
         for(int n=0;n<count;n++) {
             int i=missing[n];
             for(int j=0;j<10;j++) decoded[j]=output.getInt(((gridResult ? i : n)*10+j)*4);
             decoded[10]=indices[n];
             int xx=x+i%width*spacing,zz=z+i/width*spacing;
-            applyJavaSurface(decoded,xx,zz,!preview && !display);
+            applyJavaSurface(decoded,xx,zz, display ? SurfacePass.DISPLAY : preview ? SurfacePass.PREVIEW : SurfacePass.EXACT, anchors);
             rememberColors(xx,zz,decoded,tintGeneration);
             boolean cache = !preview && !display && (decoded[3] & ClientColumnSample.FLAG_APPROXIMATE)==0;
             int[] data = cache ? java.util.Arrays.copyOf(decoded, decoded.length) : decoded;
@@ -706,10 +741,11 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         surfaceBiomeIndices(queries,count,indices,true);
         int[] decoded=decodedScratch.get();
         gridComputedPoints.add(count);
+        var anchors = previewAnchors(count);
         for(int i=0;i<count;i++) {
             for(int j=0;j<10;j++)decoded[j]=output.getInt((i*10+j)*4);
             decoded[10]=indices[i];
-            applyJavaSurface(decoded,xz[i*2],xz[i*2+1],false);
+            applyJavaSurface(decoded,xz[i*2],xz[i*2+1], SurfacePass.DISPLAY, anchors);
             rememberColors(xz[i*2],xz[i*2+1],decoded,tintGeneration);
             result[i]=sampleRecord(decoded,0);
         }
@@ -879,16 +915,47 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     private volatile boolean legacyRawChunk;
     private final ThreadLocal<ByteBuffer> rawChunkBuffer=new ThreadLocal<>();
     private void fillNativeChunk(net.minecraft.world.level.ChunkPos pos,net.minecraft.world.level.chunk.ProtoChunk chunk) {
+        // PredictionSurfaceStage owns this fresh chunk until terrain fill completes. EMPTY
+        // already maintains both WG maps, but has no light-engine callbacks yet.
+        var status=chunk.getPersistedStatus();
+        var surfaceType=net.minecraft.world.level.levelgen.Heightmap.Types.WORLD_SURFACE_WG;
+        var floorType=net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG;
+        boolean direct=chunk.getClass()==net.minecraft.world.level.chunk.ProtoChunk.class
+                && status==net.minecraft.world.level.chunk.status.ChunkStatus.EMPTY
+                && status.heightmapsAfter().size()==2 && status.heightmapsAfter().contains(surfaceType)
+                && status.heightmapsAfter().contains(floorType);
+        int minY=chunk.getMinBuildHeight(),maxY=chunk.getMaxBuildHeight();
+        class Writer {
+            final BlockPos.MutableBlockPos cursor=new BlockPos.MutableBlockPos();
+            net.minecraft.world.level.levelgen.Heightmap surface,floor;
+
+            void put(int x,int y,int z,BlockState state) {
+                if(state.isAir())return;
+                if(direct && (y<minY || y>=maxY))return;
+                if(!direct || surface==null) {
+                    // Let vanilla prime on the first in-bounds write, never for an empty chunk.
+                    chunk.setBlockState(cursor.set(pos.getMinBlockX()+x,y,pos.getMinBlockZ()+z),state,false);
+                    if(direct) {
+                        surface=chunk.getOrCreateHeightmapUnprimed(surfaceType);
+                        floor=chunk.getOrCreateHeightmapUnprimed(floorType);
+                    }
+                    return;
+                }
+                chunk.getSection(chunk.getSectionIndex(y)).setBlockState(x,y&15,z,state);
+                surface.update(x,y,z,state);
+                floor.update(x,y,z,state);
+            }
+        }
+        var writer=new Writer();
         if(!legacyRawChunk) {
             ByteBuffer raw=rawChunkBuffer.get();
             if(raw==null){raw=ByteBuffer.allocateDirect(256*nativeHeight*4).order(ByteOrder.LITTLE_ENDIAN);rawChunkBuffer.set(raw);}
             try {
                 if(timers.rawChunk(handle(),pos.getMinBlockX()>>4,pos.getMinBlockZ()>>4,raw)!=256)
                     throw new IllegalStateException("Incomplete native raw chunk");
-                var position=new BlockPos.MutableBlockPos();
                 for(int x=0;x<16;x++)for(int z=0;z<16;z++)for(int y=0;y<nativeHeight;y++) {
                     BlockState state=states[raw.getInt(((x*16+z)*nativeHeight+y)*4)];
-                    if(!state.isAir())chunk.setBlockState(position.set(pos.getMinBlockX()+x,nativeMinY+y,pos.getMinBlockZ()+z),state,false);
+                    writer.put(x,nativeMinY+y,z,state);
                 }
                 return;
             } catch(UnsatisfiedLinkError olderLibrary){legacyRawChunk=true;}
@@ -901,17 +968,17 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             surfaceChunkBuffers.set(buffers);
         }
         ByteBuffer input=buffers[0],output=buffers[1];
-        var cursor=new BlockPos.MutableBlockPos();int stride=16+nativeHeight*4;
+        int stride=16+nativeHeight*4;
         for(int first=0;first<256;first+=64) {
             handle();input.clear();
             for(int i=first;i<first+64;i++)input.putInt(pos.getMinBlockX()+(i&15)).putInt(pos.getMinBlockZ()+(i>>4));
             if(timers.columns(handle(),input,output,64)!=64)throw new IllegalStateException("Incomplete native surface chunk");
             for(int i=0;i<64;i++) {
-                int at=(first+i),x=pos.getMinBlockX()+(at&15),z=pos.getMinBlockZ()+(at>>4);
+                int at=first+i,x=at&15,z=at>>4;
                 if(output.getInt(i*stride+12)!=nativeHeight)throw new IllegalStateException("Native surface height mismatch");
                 for(int y=0;y<nativeHeight;y++) {
                     BlockState state=states[output.getInt(i*stride+16+y*4)];
-                    if(!state.isAir())chunk.setBlockState(cursor.set(x,nativeMinY+y,z),state,false);
+                    writer.put(x,nativeMinY+y,z,state);
                 }
             }
         }

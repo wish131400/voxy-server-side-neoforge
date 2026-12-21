@@ -54,6 +54,25 @@ class LodRequestManagerCacheProbeMissTest {
         assertFalse(manager.strictColumnReady(-8, 17), "a VSS cache miss does not prove the real chunk is absent");
     }
 
+    @Test
+    void nearPreloadRequiresFullColumnGenerationAndRespectsDistance() throws Exception {
+        var tracker = new ClientRequestTracker(ignored -> {});
+        var manager = new LodRequestManager("test", tracker);
+        assertEquals(0, manager.nearPreloadRadiusChunks());
+        disableGeneration(manager);
+        assertEquals(0, manager.nearPreloadRadiusChunks());
+        var filtered = new LodRequestManager("filtered", tracker, null, true);
+        Field field = LodRequestManager.class.getDeclaredField("sessionConfig");
+        field.setAccessible(true);
+        for (int distance : new int[]{12, 16, 17, 128}) {
+            var config = new SessionConfigS2CPayload(1, true, distance, 0, 0, 0, 0, 0, 128, true, 0L, 1L);
+            field.set(manager, config);
+            field.set(filtered, config);
+            assertEquals(Math.min(16, distance), manager.nearPreloadRadiusChunks());
+            assertEquals(0, filtered.nearPreloadRadiusChunks());
+        }
+    }
+
     private static void disableGeneration(LodRequestManager manager) throws Exception {
         Field field = LodRequestManager.class.getDeclaredField("sessionConfig");
         field.setAccessible(true);

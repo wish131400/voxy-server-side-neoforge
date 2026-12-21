@@ -50,6 +50,10 @@ public record ClientColumnSample(
     public static final int FLAG_DISPLAY = 1 << 26;
     /** Basic coverage has not executed runtime surface hooks, even at the final grid resolution. */
     public static final int FLAG_SURFACE_PENDING = 1 << 16;
+    /** Session-local server preview. Never resume it as a retained or persisted point. */
+    // Bits 21-22 encode exterior profile spacing, including exact four-block profiles.
+    static final int FLAG_TERRAIN_HINT = 1 << 17;
+    boolean terrainHint() { return (flags & FLAG_TERRAIN_HINT) != 0; }
     public boolean surfacePending() { return !captured() && (flags & FLAG_SURFACE_PENDING) != 0; }
     /**
      * Same-source column mip, never an exact worldgen/capture sample.

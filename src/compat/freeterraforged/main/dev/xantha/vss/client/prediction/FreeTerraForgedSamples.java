@@ -30,6 +30,7 @@ final class FreeTerraForgedSamples implements AutoCloseable {
         var future = new CompletableFuture<ClientColumnSample>();
         var previous = pending.putIfAbsent(key, future);
         if (previous != null) {
+            PredictionGridWait.yieldIfPending(previous);
             waits.increment();
             long started = System.nanoTime();
             try { return previous.join(); }

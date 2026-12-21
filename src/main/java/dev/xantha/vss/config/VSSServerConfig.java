@@ -3,15 +3,14 @@ package dev.xantha.vss.config;
 import com.google.gson.annotations.SerializedName;
 import dev.xantha.vss.common.ServerStorageIdentity;
 import dev.xantha.vss.common.VSSConstants;
+import dev.xantha.vss.common.VSSLogger;
 import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
-import net.neoforged.api.distmarker.Dist;
-import net.neoforged.fml.loading.FMLLoader;
 
 public class VSSServerConfig extends JsonConfig {
     private static final String FILE_NAME = "vss-server-config.json";
-    public static final String CURRENT_CONFIG_VERSION = "v0.2.13";
+    public static final String CURRENT_CONFIG_VERSION = "v0.2.14";
     public static final int SERVER_IDENTITY_LENGTH = ServerStorageIdentity.SERVER_IDENTITY_LENGTH;
     public static final int MAX_NODE_IDENTITY_LENGTH = ServerStorageIdentity.MAX_NODE_IDENTITY_LENGTH;
     public static final int MIN_LOD_DISTANCE_CHUNKS = 1;
@@ -31,12 +30,9 @@ public class VSSServerConfig extends JsonConfig {
     public static final int MAX_DISK_READER_THREADS = 16;
     public static final int MIN_DIRTY_BROADCAST_INTERVAL_TICKS = 1;
     public static final int MAX_DIRTY_BROADCAST_INTERVAL_TICKS = 600;
-    public static final int MIN_SYNC_RATE_LIMIT_PER_TICK = 0;
-    public static final int MAX_SYNC_RATE_LIMIT_PER_TICK = 256;
-    public static final int DEFAULT_NEAR_SYNC_RATE_LIMIT_PER_TICK = 0;
-    public static final int DEFAULT_MID_SYNC_RATE_LIMIT_PER_TICK = 8;
-    public static final int DEFAULT_FAR_SYNC_RATE_LIMIT_PER_TICK = 4;
-    public static final int DEFAULT_DISTANT_SYNC_RATE_LIMIT_PER_TICK = 2;
+    private static final int MID = 1, FAR = 2, DISTANT = 4;
+    private static final String DISABLED_BANDS_HELP = "旧版限速为 0 的已有 LOD 同步档仍关闭，位值相加：中距 (mid)=1、远距 (far)=2、超远 (distant)=4。"
+            + "停服后删除 legacyDisabledSyncBands 或将其设为 0，重启即可恢复所有档。";
     public static final int MIN_GENERATION_LIMIT = 1;
     public static final int MAX_GENERATION_CONCURRENCY_LIMIT_PER_PLAYER = 128;
     public static final int MAX_GENERATION_CONCURRENCY_LIMIT_GLOBAL = 1024;
@@ -103,11 +99,13 @@ public class VSSServerConfig extends JsonConfig {
     public int nbtReadQueueLimit = 256;
     public boolean enableChunkNbtColumnSync = true;
     // Missing real chunks only; existing-column sync and dirty refresh stay enabled.
-    public boolean enableChunkGeneration = FMLLoader.getDist() == Dist.DEDICATED_SERVER;
-    public int nearSyncRateLimitPerTick = DEFAULT_NEAR_SYNC_RATE_LIMIT_PER_TICK;
-    public int midSyncRateLimitPerTick = DEFAULT_MID_SYNC_RATE_LIMIT_PER_TICK;
-    public int farSyncRateLimitPerTick = DEFAULT_FAR_SYNC_RATE_LIMIT_PER_TICK;
-    public int distantSyncRateLimitPerTick = DEFAULT_DISTANT_SYNC_RATE_LIMIT_PER_TICK;
+    public boolean enableChunkGeneration = true;
+    // Read once: missing and explicit zero have different meanings in older files.
+    private Integer nearSyncRateLimitPerTick;
+    private Integer midSyncRateLimitPerTick;
+    private Integer farSyncRateLimitPerTick;
+    private Integer distantSyncRateLimitPerTick;
+    private Integer legacyDisabledSyncBands;
     /** Integrated-server real chunk generation; prediction keeps its own budget. */
     public int singleplayerGenerationConcurrencyLimit = 2;
     public int generationConcurrencyLimitPerPlayer = 4;
@@ -134,19 +132,21 @@ public class VSSServerConfig extends JsonConfig {
     public int columnCacheMaxBytes = 32 * BYTES_PER_MIB;
     public int preloadCacheMaxPercent = 25;
     public boolean enablePersistentColumnCache = true;
-    public boolean enablePersistentColumnCompression = true;
     public boolean enableNetworkColumnCompression = true;
     /** Send the VSS worldgen profile used by the client-side prediction sampler. */
     @SerializedName("enablePredictionSync")
     public boolean enablePredictionSync = true;
+    public boolean enableTerrainHints = true;
+    public boolean enableMissingTerrainHints = true;
     public int persistentColumnCacheMaxMiB = 10240;
     public int persistentColumnCacheRetentionDays = 7;
-    private boolean pregenCacheDefaultsApplied;
+    // Read only during migration. The schema version now records completion.
+    private Boolean pregenCacheDefaultsApplied;
+    private transient boolean generationNotice;
+
     public int persistentColumnCacheMaxEntries = 2500000;
     public int persistentColumnCacheWriteQueueLimit = 128;
     public int persistentColumnInvalidationBatchSize = 2048;
-    public boolean ftbChunksSafeForceLoad = true;
-    public int ftbChunksForceLoadTicketsPerTick = 4;
 
     @Override
     protected String getFileName() {
@@ -155,7 +155,10 @@ public class VSSServerConfig extends JsonConfig {
 
     @Override
     protected Map<String, String> getConfigHelp() {
-        return CONFIG_HELP;
+        if (disabledSyncBands() == 0) return CONFIG_HELP;
+        var help = new LinkedHashMap<>(CONFIG_HELP);
+        help.put("legacyDisabledSyncBands", DISABLED_BANDS_HELP);
+        return help;
     }
 
     private static Map<String, String> createConfigHelp() {
@@ -177,11 +180,7 @@ public class VSSServerConfig extends JsonConfig {
         help.put("maxConcurrentNbtReads", "昂贵区块 NBT 读取/转码的最大并发；默认 2；范围 1-16。");
         help.put("nbtReadQueueLimit", "昂贵区块 NBT 读取的有界等待队列；默认 256；范围 0-4096。");
         help.put("enableChunkNbtColumnSync", "是否允许从区块 NBT 读取 LOD；默认 true。");
-        help.put("enableChunkGeneration", "允许生成真实区块 LOD：缺少远景数据时生成新的真实区块并制作 LOD，单人和开放局域网默认 false，专用服务器默认 true。关闭后仍同步已有真实区块及其脏区块刷新，不影响预测 LOD；手动预生成也需开启。");
-        help.put("nearSyncRateLimitPerTick", "0-32 区块已有 LOD 请求数；默认 0；手动范围 0-" + MAX_SYNC_RATE_LIMIT_PER_TICK + "，0 表示不限速。");
-        help.put("midSyncRateLimitPerTick", "33-64 区块已有 LOD 请求数；默认 8；范围 0-" + MAX_SYNC_RATE_LIMIT_PER_TICK + "，0 表示关闭此档。");
-        help.put("farSyncRateLimitPerTick", "65-128 区块已有 LOD 请求数；默认 4；范围 0-" + MAX_SYNC_RATE_LIMIT_PER_TICK + "，0 表示关闭此档。");
-        help.put("distantSyncRateLimitPerTick", "129 区块外已有 LOD 请求数；默认 2；范围 0-" + MAX_SYNC_RATE_LIMIT_PER_TICK + "，0 表示关闭此档。");
+        help.put("enableChunkGeneration", "默认开启。允许生成缺失的真实区块并制作 LOD。关闭后，近场只同步已有区块及其变更，无法生成缺失区块或手动预生成。预测 LOD 仍可用。");
         help.put("singleplayerGenerationConcurrencyLimit", "单人游戏（含开放局域网）每名玩家在途真实区块生成任务数，不是预测线程数；默认 2；范围 1-" + MAX_GENERATION_CONCURRENCY_LIMIT_PER_PLAYER + "。不影响独立服务器或 /vss chunky。");
         help.put("generationConcurrencyLimitPerPlayer", "独立服务器每名玩家在途真实区块生成任务数，不是线程数；默认 4；范围 1-" + MAX_GENERATION_CONCURRENCY_LIMIT_PER_PLAYER + "。");
         help.put("generationConcurrencyLimitGlobal", "全服在途生成任务数，不是线程数，也是自动后台调度的上界；默认 32；范围 1-" + MAX_GENERATION_CONCURRENCY_LIMIT_GLOBAL + "。");
@@ -204,16 +203,15 @@ public class VSSServerConfig extends JsonConfig {
         help.put("columnCacheMaxBytes", "内存列缓存最大字节数；默认 32 MiB；范围 1-512 MiB。");
         help.put("preloadCacheMaxPercent", "未被实时请求使用的预加载项最多占缓存比例；默认 25%；范围 0-50。");
         help.put("enablePersistentColumnCache", "是否启用世界持久化 .vcl 缓存；默认 true。");
-        help.put("enablePersistentColumnCompression", "是否压缩持久化 .vcl 数据；默认 true。");
         help.put("enableNetworkColumnCompression", "是否压缩网络 LOD 数据；默认 true。");
+        help.put("enableTerrainHints", "按客户端缺失网格共享主世界粗预览提示；不替代真实区块，启用列过滤时关闭。");
+        help.put("enableMissingTerrainHints", "空闲时为缺少真实数据的远处主世界预览网格估算高度、水面和生物群系；不读取未知存档、不生成区块。");
         help.put("enablePredictionSync", "是否同步种子和维度生成元数据，让客户端生成远处预测地形；默认 true。");
         help.put("persistentColumnCacheMaxMiB", "持久化列缓存大小，单位 MiB；默认 10240（10 GiB）；范围 64-65536。");
         help.put("persistentColumnCacheRetentionDays", "持久化列缓存自写入起最长保留天数，读取不续期；默认 7；范围 1-7。到期不再读取，后台定期删除。");
         help.put("persistentColumnCacheMaxEntries", "持久化列缓存最大条目数；默认 2500000；范围 1024-10000000。");
         help.put("persistentColumnCacheWriteQueueLimit", "持久化缓存写入队列上限；默认 128；范围 1-10000。");
         help.put("persistentColumnInvalidationBatchSize", "持久化缓存失效处理批量大小；默认 2048；范围 1-" + VSSConstants.MAX_DIRTY_COLUMN_POSITIONS + "。");
-        help.put("ftbChunksSafeForceLoad", "是否启用 FTB Chunks 安全强制加载兼容；默认 true。");
-        help.put("ftbChunksForceLoadTicketsPerTick", "FTB Chunks 每 tick 强制加载票据数；默认 4；范围 1-64。");
         help.put("serverIdentity", "Stable 8-character server code. Copy the same value to every node that shares one world.");
         help.put("sharedWorld", "When true, nodes with the same serverIdentity share one client Voxy cache. Default: true.");
         help.put("nodeIdentity", "Node code used only when sharedWorld is false. Leave empty to generate one automatically.");
@@ -270,10 +268,7 @@ public class VSSServerConfig extends JsonConfig {
         diskReadTimeoutMillis = clamp(diskReadTimeoutMillis, 100, 60000);
         maxConcurrentNbtReads = clamp(maxConcurrentNbtReads, 1, MAX_DISK_READER_THREADS);
         nbtReadQueueLimit = clamp(nbtReadQueueLimit, 0, 4096);
-        nearSyncRateLimitPerTick = clamp(nearSyncRateLimitPerTick, MIN_SYNC_RATE_LIMIT_PER_TICK, MAX_SYNC_RATE_LIMIT_PER_TICK);
-        midSyncRateLimitPerTick = clamp(midSyncRateLimitPerTick, MIN_SYNC_RATE_LIMIT_PER_TICK, MAX_SYNC_RATE_LIMIT_PER_TICK);
-        farSyncRateLimitPerTick = clamp(farSyncRateLimitPerTick, MIN_SYNC_RATE_LIMIT_PER_TICK, MAX_SYNC_RATE_LIMIT_PER_TICK);
-        distantSyncRateLimitPerTick = clamp(distantSyncRateLimitPerTick, MIN_SYNC_RATE_LIMIT_PER_TICK, MAX_SYNC_RATE_LIMIT_PER_TICK);
+        migrateSyncRateLimits();
         singleplayerGenerationConcurrencyLimit = clamp(singleplayerGenerationConcurrencyLimit, MIN_GENERATION_LIMIT, MAX_GENERATION_CONCURRENCY_LIMIT_PER_PLAYER);
         generationConcurrencyLimitPerPlayer = clamp(generationConcurrencyLimitPerPlayer, MIN_GENERATION_LIMIT, MAX_GENERATION_CONCURRENCY_LIMIT_PER_PLAYER);
         generationConcurrencyLimitGlobal = clamp(generationConcurrencyLimitGlobal, MIN_GENERATION_LIMIT, MAX_GENERATION_CONCURRENCY_LIMIT_GLOBAL);
@@ -296,7 +291,6 @@ public class VSSServerConfig extends JsonConfig {
         persistentColumnCacheMaxEntries = clamp(persistentColumnCacheMaxEntries, 1024, 10000000);
         persistentColumnCacheWriteQueueLimit = clamp(persistentColumnCacheWriteQueueLimit, 1, 10000);
         persistentColumnInvalidationBatchSize = clamp(persistentColumnInvalidationBatchSize, 1, VSSConstants.MAX_DIRTY_COLUMN_POSITIONS);
-        ftbChunksForceLoadTicketsPerTick = clamp(ftbChunksForceLoadTicketsPerTick, 1, 64);
     }
 
     public String storageIdentity() {
@@ -316,8 +310,48 @@ public class VSSServerConfig extends JsonConfig {
         }
     }
 
+    public boolean takeGenerationNotice() {
+        boolean show = generationNotice && !enableChunkGeneration;
+        generationNotice = false;
+        return show;
+    }
+
+    /** Disabled existing-LOD bands: mid=1, far=2, distant=4. Near zero meant unlimited. */
+    public int disabledSyncBands() {
+        if (legacyDisabledSyncBands == null || legacyDisabledSyncBands < 0) return 0;
+        return legacyDisabledSyncBands & (MID | FAR | DISTANT);
+    }
+
+    // Detect by field presence, independently of the versioned bandwidth and cache migrations.
+    private void migrateSyncRateLimits() {
+        int migrated = 0;
+        if (midSyncRateLimitPerTick != null && midSyncRateLimitPerTick == 0) migrated |= MID;
+        if (farSyncRateLimitPerTick != null && farSyncRateLimitPerTick == 0) migrated |= FAR;
+        if (distantSyncRateLimitPerTick != null && distantSyncRateLimitPerTick == 0) migrated |= DISTANT;
+        int disabled = disabledSyncBands() | migrated;
+        legacyDisabledSyncBands = disabled == 0 ? null : disabled;
+        if (migrated != 0) {
+            VSSLogger.warn(FILE_NAME + ": legacyDisabledSyncBands=" + disabled + "。" + DISABLED_BANDS_HELP);
+        }
+        if (positive(nearSyncRateLimitPerTick) || positive(midSyncRateLimitPerTick)
+                || positive(farSyncRateLimitPerTick) || positive(distantSyncRateLimitPerTick)) {
+            VSSLogger.info(FILE_NAME + ": 已移除分档请求限速，旧的正数 SyncRateLimitPerTick 不再生效，改由系统自动调度。"
+                    + "如需限制全服发送带宽，请设置 totalBandwidthBytesPerSecond。");
+        }
+        nearSyncRateLimitPerTick = midSyncRateLimitPerTick = farSyncRateLimitPerTick = distantSyncRateLimitPerTick = null;
+    }
+
+    private static boolean positive(Integer value) {
+        return value != null && value > 0;
+    }
+
     private void migrateConfigVersion() {
-        if (!CURRENT_CONFIG_VERSION.equals(configVersion)) {
+        if (!CURRENT_CONFIG_VERSION.equals(configVersion) && !enableChunkGeneration) {
+            generationNotice = true;
+            VSSLogger.info("VSS retained enableChunkGeneration=false. To generate missing chunks, use /vss generation enable.");
+        }
+        // v0.2.13 already applied the bandwidth and worker migrations.
+        if (!CURRENT_CONFIG_VERSION.equals(configVersion) && !"v0.2.13".equals(configVersion)) {
             applyMemorySafeDefaultMigration();
             applyGenerationThroughputDefaultMigration();
             applyBandwidthAndGlobalGenerationDefaultMigration();
@@ -325,14 +359,13 @@ public class VSSServerConfig extends JsonConfig {
             applyLowBandwidthDefaults();
             applyStorageThroughputDefaults();
             applyBandwidthDecoupledDefaults();
-            configVersion = CURRENT_CONFIG_VERSION;
         }
-        // A separate marker avoids replaying unrelated legacy tuning migrations.
-        if (!pregenCacheDefaultsApplied) {
+        if (!CURRENT_CONFIG_VERSION.equals(configVersion) && !Boolean.TRUE.equals(pregenCacheDefaultsApplied)) {
             if (persistentColumnCacheMaxMiB == 1024) persistentColumnCacheMaxMiB = 10240;
             if (persistentColumnCacheMaxEntries == 250000) persistentColumnCacheMaxEntries = 2500000;
-            pregenCacheDefaultsApplied = true;
         }
+        configVersion = CURRENT_CONFIG_VERSION;
+        pregenCacheDefaultsApplied = null;
         clearLegacyMigrationState();
     }
 
@@ -486,7 +519,7 @@ public class VSSServerConfig extends JsonConfig {
         if (gib < 1 || gib > 64) throw new IllegalArgumentException("Disk cache must be 1-64 GiB");
         persistentColumnCacheMaxMiB = gib * 1024;
         persistentColumnCacheMaxEntries = Math.min(10000000, Math.max(persistentColumnCacheMaxEntries, gib * 250000));
-        pregenCacheDefaultsApplied = true;
+        if (!CURRENT_CONFIG_VERSION.equals(configVersion)) pregenCacheDefaultsApplied = true;
         save();
     }
 

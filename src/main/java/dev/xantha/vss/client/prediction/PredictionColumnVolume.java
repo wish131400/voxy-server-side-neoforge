@@ -10,6 +10,8 @@ public final class PredictionColumnVolume {
     private static final PredictionColumnVolume EMPTY = new PredictionColumnVolume(EMPTY_RUNS, true);
     private static final ThreadLocal<RunBuffer> BUFFERS = ThreadLocal.withInitial(RunBuffer::new);
     private final int[] runs;
+    // Immutable contents: racing readers may compute the same hash, never a different one.
+    private int cachedHash;
 
     private static final class RunBuffer {
         int[] values = new int[64];
@@ -47,6 +49,11 @@ public final class PredictionColumnVolume {
     }
 
     static PredictionColumnVolume sample(int minY, int height, IntUnaryOperator blockAt, IntUnaryOperator fluidOf) {
+        return sample(minY, height, blockAt, fluidOf, null);
+    }
+
+    static PredictionColumnVolume sample(int minY, int height, IntUnaryOperator blockAt,
+                                         IntUnaryOperator fluidOf, PredictionColumnVolume adjacent) {
         if (height < 1 || height > MAX_RUNS || (long) minY + height > Integer.MAX_VALUE)
             throw new IllegalArgumentException("Unsupported column height");
         RunBuffer buffer = BUFFERS.get();
@@ -72,7 +79,11 @@ public final class PredictionColumnVolume {
                 }
                 start = y; previous = block;
             }
-            return size == 0 ? EMPTY : new PredictionColumnVolume(Arrays.copyOf(result, size), true);
+            if (size == 0) return EMPTY;
+            // Compare the complete run stream, including caves, overhangs, materials and fluid kinds.
+            if (adjacent != null && adjacent.runs.length == size
+                    && Arrays.equals(result, 0, size, adjacent.runs, 0, size)) return adjacent;
+            return new PredictionColumnVolume(Arrays.copyOf(result, size), true);
         } finally {
             buffer.inUse = false;
         }
@@ -103,9 +114,17 @@ public final class PredictionColumnVolume {
         return false;
     }
 
+    static PredictionColumnVolume empty() { return EMPTY; }
+
+    int highestSolid() {
+        for (int i = size() - 1; i >= 0; i--) if (fluid(i) == 0) return i;
+        return -1;
+    }
+
     ClientColumnSample asSample() {
-        int solidTop = minY(), block = ClientColumnSample.NO_BLOCK;
-        for (int i = 0; i < size(); i++) if (fluid(i) == 0) { solidTop = top(i); block = block(i); }
+        int solid = highestSolid();
+        int solidTop = solid < 0 ? minY() : top(solid);
+        int block = solid < 0 ? ClientColumnSample.NO_BLOCK : block(solid);
         return new ClientColumnSample(solidTop, solidTop, -1, block, 0, 0, 0, 0, 0,
                 block == ClientColumnSample.NO_BLOCK ? ClientColumnSample.FLAG_NO_SURFACE : 0,
                 0, block, block, ClientColumnSample.NO_SPAN, ClientColumnSample.NO_SPAN,
@@ -115,5 +134,9 @@ public final class PredictionColumnVolume {
     @Override public boolean equals(Object other) {
         return other instanceof PredictionColumnVolume v && Arrays.equals(runs, v.runs);
     }
-    @Override public int hashCode() { return Arrays.hashCode(runs); }
+    @Override public int hashCode() {
+        int hash = cachedHash;
+        if (hash == 0) cachedHash = hash = Arrays.hashCode(runs);
+        return hash;
+    }
 }

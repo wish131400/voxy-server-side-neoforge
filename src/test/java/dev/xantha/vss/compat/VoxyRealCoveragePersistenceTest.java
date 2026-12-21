@@ -143,6 +143,8 @@ class VoxyRealCoveragePersistenceTest {
             assertFalse(VoxyRealCoveragePersistence.contains(b.engine, -3, 2, 5, lod));
             image(b, lod, -3, 2, 5, image(lod), false, true);
             assertTrue(VoxyRealCoveragePersistence.contains(b.engine, -3, 2, 5, lod));
+            int shift = lod + 1;
+            assertTrue(VoxyRealCoveragePersistence.binding(b.engine).hasRestoredNode(-3>>shift,2>>shift,5>>shift,lod));
             assertFalse(VoxyRealCoveragePersistence.contains(b.engine, -3, 3, 5, lod));
             assertFalse(VoxyRealCoveragePersistence.contains(b.engine, -2, 2, 5, lod));
             assertEquals(1 << 3, VoxyRealCoveragePersistence.coverageMask(b.engine, -3, -1, 5, 8, lod));

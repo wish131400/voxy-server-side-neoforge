@@ -1,5 +1,9 @@
 package dev.xantha.vss.networking.client;
 
+import dev.xantha.vss.networking.payloads.TerrainDemandC2SPayload;
+import dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload;
+import dev.xantha.vss.client.prediction.PredictionTerrainHints;
+
 import dev.xantha.vss.api.VSSApi;
 import dev.xantha.vss.api.VoxelColumnData;
 import dev.xantha.vss.client.prediction.ClientPredictionState;
@@ -12,6 +16,7 @@ import dev.xantha.vss.common.processing.LodByteCompression;
 import dev.xantha.vss.compat.ModCompat;
 import dev.xantha.vss.config.VSSClientConfig;
 import dev.xantha.vss.networking.VSSNetworking;
+import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.BandwidthUpdateC2SPayload;
 import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
 import dev.xantha.vss.networking.payloads.BatchChunkRequestC2SPayload;
@@ -57,6 +62,8 @@ public final class VSSClientNetworking {
     private static final ClientColumnProcessor COLUMN_PROCESSOR = new ClientColumnProcessor();
     private static final AtomicLong columnsReceived = new AtomicLong();
     private static final AtomicLong bytesReceived = new AtomicLong();
+    private static final AtomicLong encodedBodyBytes = new AtomicLong();
+    private static final AtomicLong rawBodyBytes = new AtomicLong();
     private static final int HANDSHAKE_RETRY_INTERVAL_TICKS = 5;
     private static final int HANDSHAKE_FAILED_RETRY_INTERVAL_TICKS = 5;
     private static final long COLUMN_RECEIVE_DIAGNOSTIC_INTERVAL_NANOS = 5_000_000_000L;
@@ -91,6 +98,12 @@ public final class VSSClientNetworking {
 
     public static boolean isClientLodSessionActive() {
         return serverEnabled && COLUMN_PROCESSOR.isActive() && isClientWorldReady();
+    }
+
+    static int nearPreloadRadiusChunks() {
+        LodRequestManager manager = requestManager;
+        return manager != null && VSSClientConfig.CONFIG.receiveServerLods && isClientLodSessionActive()
+                ? manager.nearPreloadRadiusChunks() : 0;
     }
 
     public static int getServerLodDistance() {
@@ -143,18 +156,52 @@ public final class VSSClientNetworking {
         return COLUMN_PROCESSOR.getColumnsDropped();
     }
 
+    public static java.util.Map<String, Object> nearColumnMetrics() {
+        LodRequestManager manager = requestManager;
+        if (manager == null) return java.util.Map.of();
+        var metrics = new java.util.LinkedHashMap<>(manager.nearColumnMetrics());
+        metrics.put("terrainHints", PredictionTerrainHints.metrics());
+        return java.util.Collections.unmodifiableMap(metrics);
+    }
+
     public static String diagnostics() {
+        LodRequestManager manager = requestManager;
         return "session=" + isClientLodSessionActive()
                 + ",serverDistance=" + serverLodDistance
                 + ",effectiveDistance=" + getEffectiveLodDistanceChunks()
                 + ",predictionCapability=" + ((serverCapabilities & VSSConstants.CAPABILITY_PREDICTIVE_WORLDGEN) != 0)
+                + "," + (manager == null ? "near=inactive" : manager.nearDiagnostics())
+                + ",encodedBodyBytes=" + encodedBodyBytes.get() + ",rawBodyBytes=" + rawBodyBytes.get()
                 + ",prediction=" + ClientPredictionState.diagnostics()
+                + ",hintPreviewPoints=" + dev.xantha.vss.client.prediction.PredictionTerrainHints.hits()
                 + ",columns=" + columnsReceived.get()
                 + ",columnBytes=" + bytesReceived.get()
                 + ",queuedColumns=" + COLUMN_PROCESSOR.getQueuedCount();
     }
 
+    private static boolean terrainBatchesEnabled() {
+        var connection = Minecraft.getInstance().getConnection();
+        return (serverCapabilities & VSSConstants.CAPABILITY_TERRAIN_BATCHES) != 0
+                && isClientLodSessionActive() && isPredictionActive() && VSSClientConfig.CONFIG.receiveServerLods
+                && connection != null && connection.hasChannel(TerrainBatchS2CPayload.TYPE)
+                && connection.hasChannel(TerrainDemandC2SPayload.TYPE) && ClientConnectionIdentity.columnFilterKey().isEmpty();
+    }
+
+    public static void handleTerrainBatch(TerrainBatchS2CPayload payload) {
+        var level = Minecraft.getInstance().level;
+        if (level != null && terrainBatchesEnabled() && level.dimension().location().equals(payload.dimension()))
+            PredictionTerrainHints.accept(payload);
+    }
+
+    public static void handleTerrainHint(dev.xantha.vss.networking.payloads.TerrainHintS2CPayload payload) {
+        var level = Minecraft.getInstance().level;
+        if (level != null && isClientLodSessionActive() && isPredictionActive() && VSSClientConfig.CONFIG.receiveServerLods
+                && ClientConnectionIdentity.columnFilterKey().isEmpty() && level.dimension().location().equals(payload.dimension()))
+            dev.xantha.vss.client.prediction.PredictionTerrainHints.accept(payload);
+    }
+
     public static void handleSessionConfig(SessionConfigS2CPayload payload) {
+        dev.xantha.vss.client.prediction.PredictionTerrainHints.clear();
         if (!isClientWorldReady()) {
             discardSession();
             return;
@@ -196,6 +243,9 @@ public final class VSSClientNetworking {
                         !ClientConnectionIdentity.columnFilterKey().isEmpty());
             }
             boolean requestStateReset = manager.onSessionConfig(payload);
+            var connection = Minecraft.getInstance().getConnection();
+            manager.requireServerAnchor(connection != null && connection.hasChannel(LodAnchorS2CPayload.TYPE)
+                    && (serverCapabilities & VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY) != 0);
             if (requestStateReset && !newSession) {
                 COLUMN_PROCESSOR.beginSession();
             }
@@ -214,6 +264,12 @@ public final class VSSClientNetworking {
                 VSSLogger.warn("Make sure Voxy mod is loaded or register a custom consumer via VSSApi.registerColumnConsumer()");
             }
 
+            var localClient = Minecraft.getInstance();
+            if (localClient != null && localClient.player != null && localClient.getSingleplayerServer() != null
+                    && dev.xantha.vss.config.VSSServerConfig.CONFIG.takeGenerationNotice()) {
+                localClient.gui.getChat().addMessage(net.minecraft.network.chat.Component.translatable(
+                        "vss.config.generation_migration"));
+            }
             VSSLogger.info("VSS LOD session ready: distance=" + payload.lodDistanceChunks()
                     + " chunks, generation=" + (payload.generationEnabled() ? "enabled" : "disabled")
                     + ", revision=" + payload.configRevision()
@@ -240,6 +296,13 @@ public final class VSSClientNetworking {
         waitingForHandshake = true;
         handshakeSent = false;
         handshakeRetryTicks = 0;
+    }
+
+    static void handleLodAnchor(LodAnchorS2CPayload payload) {
+        LodRequestManager manager = requestManager;
+        if (!serverEnabled || manager == null || !isClientWorldReady()) return;
+        var dimension = Minecraft.getInstance().level.dimension();
+        if (dimension.location().equals(payload.dimension())) manager.onServerAnchor(payload);
     }
 
     public static void handleBatchResponse(BatchResponseS2CPayload payload) {
@@ -288,6 +351,7 @@ public final class VSSClientNetworking {
     }
 
     public static void handleDirtyColumns(DirtyColumnsS2CPayload payload) {
+        for (long packed : payload.dirtyPositions()) dev.xantha.vss.client.prediction.PredictionTerrainHints.invalidate(packed);
         if (!serverEnabled || !isClientWorldReady()) {
             return;
         }
@@ -316,8 +380,12 @@ public final class VSSClientNetworking {
         if (!isClientLodSessionActive()) {
             return;
         }
+        dev.xantha.vss.client.prediction.PredictionTerrainHints.invalidate(
+                dev.xantha.vss.common.PositionUtil.packPosition(payload.chunkX(), payload.chunkZ()));
         columnsReceived.incrementAndGet();
         bytesReceived.addAndGet(payload.estimatedBytes());
+        encodedBodyBytes.addAndGet(payload.encodedSectionBytesLength());
+        rawBodyBytes.addAndGet(payload.rawSectionBytesLength());
         logColumnReceive(payload);
         LodRequestManager manager = requestManager;
         if (manager == null) {
@@ -432,7 +500,6 @@ public final class VSSClientNetworking {
             return;
         }
         LodRequestManager manager = requestManager;
-        ClientPredictionState.releaseRequested(dimension, cx, cz);
         if (manager != null) {
             manager.onColumnTransferFailed(requestId, transferId, dimension, cx, cz);
         }
@@ -521,7 +588,10 @@ public final class VSSClientNetworking {
 
     @SubscribeEvent(priority = EventPriority.HIGHEST)
     public static void onClientLevelUnload(net.neoforged.neoforge.event.level.LevelEvent.Unload event) {
-        if (event.getLevel() instanceof ClientLevel level) ClientPredictionState.onLevelUnload(level);
+        if (event.getLevel() instanceof ClientLevel level) {
+            dev.xantha.vss.client.prediction.PredictionTerrainHints.clear();
+            ClientPredictionState.onLevelUnload(level);
+        }
     }
 
     @SubscribeEvent
@@ -548,6 +618,9 @@ public final class VSSClientNetworking {
             syncPredictionOption(manager);
             manager.tick();
         }
+        var anchor = manager != null && serverEnabled && terrainBatchesEnabled() ? manager.terrainAnchor() : null;
+        if (anchor == null) PredictionTerrainHints.tick(false, 0, 0, 0);
+        else PredictionTerrainHints.tick(true, anchor.cx(), anchor.cz(), manager.serverReadRadius());
         ClientPredictionState.tick();
         COLUMN_PROCESSOR.scheduleProcessing(serverEnabled);
         ModCompat.clientTick();
@@ -669,6 +742,7 @@ public final class VSSClientNetworking {
         if (ModCompat.isVoxyLoaded()) clientCaps |= VSSConstants.CAPABILITY_STRICT_LOD_ORDER;
         if (VSSClientConfig.CONFIG.enablePrediction) {
             clientCaps |= VSSConstants.CAPABILITY_PREDICTIVE_WORLDGEN;
+            if (VSSClientConfig.CONFIG.receiveServerLods) clientCaps |= VSSConstants.CAPABILITY_TERRAIN_HINTS | VSSConstants.CAPABILITY_TERRAIN_BATCHES;
         }
         if (LodByteCompression.isZstdAvailable()) {
             clientCaps |= VSSConstants.CAPABILITY_ZSTD_COLUMNS;
@@ -701,6 +775,7 @@ public final class VSSClientNetworking {
     }
 
     private static void stopClientSession(boolean resetStats) {
+        dev.xantha.vss.client.prediction.PredictionTerrainHints.clear();
         dev.xantha.vss.client.prediction.PredictionTemplateRepository.reset();
         WORLDGEN_ASSEMBLY.clear();
         PREDICTION_CAPABILITY_SYNC.reset();
@@ -728,6 +803,8 @@ public final class VSSClientNetworking {
             COLUMN_PROCESSOR.resetStats();
             columnsReceived.set(0);
             bytesReceived.set(0);
+            encodedBodyBytes.set(0);
+            rawBodyBytes.set(0);
             lastColumnReceiveDiagnosticNanos = 0L;
         }
     }

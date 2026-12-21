@@ -63,13 +63,20 @@ class RustDecorationHeightTest {
         var slotMethod = PredictionDecorationLevel.class.getDeclaredMethod("columnSlot", int.class, int.class);
         slotMethod.setAccessible(true);
         int slot = (int) slotMethod.invoke(level, -16, -16);
-        for (String name : new String[]{"nativeColumns", "displayColumns"}) {
-            var records = new int[80 * 80][];
-            records[slot] = row(sampler, name.equals("nativeColumns") ? 70 : 80, 75);
-            var field = PredictionDecorationLevel.class.getDeclaredField(name);
-            field.setAccessible(true);
-            field.set(level, records);
-        }
+        // Seed raw records only: height-only reads must still leave both sample caches cold.
+        int axis = (int) field(level, "COLUMN_CACHE_AXIS");
+        int page = (slot / axis / 4) * (axis / 4) + (slot % axis) / 4;
+        var pages = new int[axis * axis / 16][][];
+        pages[page] = new int[16][];
+        pages[page][0] = row(sampler, 70, 75); // (-16, -16) is the aligned page origin.
+        var display = new int[axis * axis][];
+        display[slot] = row(sampler, 80, 75);
+        var exactField = PredictionDecorationLevel.class.getDeclaredField("exactPages");
+        exactField.setAccessible(true);
+        exactField.set(level, pages);
+        var displayField = PredictionDecorationLevel.class.getDeclaredField("displayColumns");
+        displayField.setAccessible(true);
+        displayField.set(level, display);
         return level;
     }
 

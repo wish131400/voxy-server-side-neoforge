@@ -7,7 +7,7 @@ import dev.xantha.vss.client.prediction.PredictionTileManager.PredictionTileKey;
 final class PredictionSchedulePreparation {
     record Request(PredictionTileKey key, boolean surface, int priority, double distance) { }
     record Hint(int terrain, int surface, double distance) { }
-    record Input(VssLodLayout layout, VssLodFocus focus, PredictionWorkView view, double x, double y, double z,
+    record Input(PredictionNearPreload preload, VssLodLayout layout, VssLodFocus focus, PredictionWorkView view, double x, double y, double z,
                  double pixels, double minY, double maxY, long revision, List<PredictionTileKey> plan,
                  PredictionTileManager.RenderSnapshot residents, Set<PredictionTileKey> desired,
                  Set<PredictionTileKey> surfaceDesired, Set<PredictionTileKey> surfaceReady,
@@ -23,7 +23,10 @@ final class PredictionSchedulePreparation {
         int axis(PredictionTileKey key){var tile=residents.tiles().get(key);return tile==null?0:tile.cellAxis();}
         boolean scoped(PredictionTileKey key){return PredictionWorkOrder.scoped(key,layout,focus);}
         int band(PredictionTileKey key){return facts(key).band();}
+        boolean previewOnly(PredictionTileKey key) { return preload.covers(key, layout); }
+        int goal(PredictionTileKey key, int normal) { return previewOnly(key) ? PredictionNearPreload.AXIS : normal; }
         int mediumAxis(PredictionTileKey key) {
+            if (previewOnly(key)) return PredictionNearPreload.AXIS;
             int axis=medium.frontier().contains(key)?PredictionWorkOrder.PREVIEW_CELL_AXIS:initialAxes.get(key.lod());
             return view!=null&&terrain.containsKey(key)?Math.min(axis,ordinary.getOrDefault(key,axis)):axis;
         }
@@ -96,6 +99,7 @@ final class PredictionSchedulePreparation {
             return offset(surface)+PredictionWorkOrder.coveragePriority(distance(),axis,surface,screen);
         }
         int target() {
+            if (input.previewOnly(key)) return PredictionNearPreload.AXIS;
             int target=input.terrain().getOrDefault(key,input.initialAxes().get(key.lod()));
             if(frontier)target=Math.max(mediumAxis(),target);
             if(input.mediumPending()&&!scoped&&mediumPath&&(!frontier||mediumWork()))return mediumAxis();
@@ -119,9 +123,9 @@ final class PredictionSchedulePreparation {
             var hint = new Hint(f.priority(false), f.priority(true), distance); hints.put(key, hint);
             if (i.pending().contains(key)) continue;
             boolean retry=f.retry();
-            if (retry && !f.defer(false) && (f.dirty || f.axis < f.target() || f.tile != null && PredictionSurfaceRefinement.pending(f.tile)))
+            if (retry && !f.defer(false) && (f.dirty || f.axis < f.target() || f.tile != null && !i.previewOnly(key) && PredictionSurfaceRefinement.pending(f.tile)))
                 work.add(new Request(key, false, hint.terrain(), distance));
-            if (retry && !f.defer(true) && i.surfaceDesired().contains(key)
+            if (retry && !i.previewOnly(key) && !f.defer(true) && i.surfaceDesired().contains(key)
                     && f.surfaceTerrainReady() && !f.dirty && !i.surfaceReady().contains(key))
                 work.add(new Request(key, true, hint.surface(), distance));
         }

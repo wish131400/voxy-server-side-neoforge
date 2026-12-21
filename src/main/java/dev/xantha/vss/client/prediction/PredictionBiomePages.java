@@ -30,8 +30,9 @@ final class PredictionBiomePages {
     synchronized void publish(Page page) {
         if (closed) return;
         if (page.ready) { restores.increment(); return; }
-        if (page.filled != page.ids.length || page.overflow) return;
+        if (page.filled != 16 * page.height || page.overflow) return;
         page.palette = Arrays.copyOf(page.palette, page.used);
+        page.compact();
         page.ready = true;
         if (pages.putIfAbsent(key(page.cx, page.cz), page) != null) return;
         bytes += page.bytes();
@@ -58,18 +59,54 @@ final class PredictionBiomePages {
 
     static final class Page {
         private final int cx, cz, minY, height;
-        private final byte[] ids;
+        private byte[] ids;
+        private int bits = 8;
         @SuppressWarnings("unchecked")
         private Holder<Biome>[] palette = (Holder<Biome>[]) new Holder<?>[4];
         private int used, filled;
         private boolean overflow, ready;
         Page(int cx, int cz, int minY, int height) {
             this.cx = cx; this.cz = cz; this.minY = minY; this.height = height;
-            ids = new byte[16 * height];
+            // One presence bit per quart until a second distinct holder appears.
+            ids = new byte[2 * height];
+        }
+        private void expandPresence() {
+            byte[] expanded = new byte[16 * height];
+            for (int i = 0; i < ids.length; i++) {
+                int mask = ids[i] & 255;
+                while (mask != 0) {
+                    expanded[i * 8 + Integer.numberOfTrailingZeros(mask)] = 1;
+                    mask &= mask - 1;
+                }
+            }
+            ids = expanded;
         }
         long bytes() { return 192L + ids.length + 8L * used; }
         private int index(int x,int y,int z) { return (y-minY)*16 + (z&3)*4 + (x&3); }
-        private Holder<Biome> at(int x,int y,int z) { return palette[(ids[index(x,y,z)] & 255)-1]; }
+        // Until every quart has been visited, zero is the missing sentinel. Once
+        // published the page is immutable, so compact palettes can use ID zero.
+        private void compact() {
+            if (used > 16) return; // Keep the original one-based byte IDs.
+            bits = used == 1 ? 0 : used == 2 ? 1 : used <= 4 ? 2 : 4;
+            if (bits == 0) {
+                ids = EMPTY;
+                return;
+            }
+            byte[] packed = new byte[ids.length * bits / 8]; // 16 quarts per Y
+            for (int i=0; i<ids.length; i++) {
+                int bit = i * bits;
+                packed[bit >>> 3] |= (byte)((ids[i] - 1) << (bit & 7));
+            }
+            ids = packed;
+        }
+        private static final byte[] EMPTY = new byte[0];
+        private Holder<Biome> at(int x,int y,int z) {
+            if (bits == 0) return palette[0];
+            int i = index(x,y,z);
+            if (bits == 8) return palette[(ids[i] & 255)-1];
+            int bit = i * bits;
+            return palette[(ids[bit >>> 3] >>> (bit & 7)) & ((1 << bits)-1)];
+        }
         Holder<Biome> resolve(ClientTerrainSampler context, int x, int y, int z) {
             if ((x >> 2) != cx || (z >> 2) != cz || y < minY || y >= minY + height)
                 return context.noiseBiome(x,y,z);
@@ -79,11 +116,18 @@ final class PredictionBiomePages {
             int id = 0;
             while (id < used && palette[id] != biome) id++;
             if (id == used) {
+                if (used == 1) expandPresence();
                 if (used == 255) { overflow = true; return biome; }
                 if (used == palette.length) palette = Arrays.copyOf(palette, used * 2);
                 palette[used++] = biome;
             }
             int slot = index(x,y,z);
+            if (used == 1) {
+                int mask = 1 << (slot & 7);
+                if ((ids[slot >>> 3] & mask) == 0) filled++;
+                ids[slot >>> 3] |= (byte) mask;
+                return biome;
+            }
             if (ids[slot] == 0) filled++;
             ids[slot] = (byte)(id + 1);
             return biome;

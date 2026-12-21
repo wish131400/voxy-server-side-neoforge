@@ -64,6 +64,14 @@ class VSSServerCommandsTest {
         }
     }
 
+    @Test void removedRequestLimitAliasesAreNotRegistered() {
+        CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+        VSSServerCommands.register(dispatcher);
+        var root = dispatcher.getRoot().getChild("vss");
+        assertNull(root.getChild("request_limits"));
+        assertNull(root.getChild("请求限速"));
+    }
+
     @Test void helpAndUnknownTopicsProduceUsableFeedback() throws Exception {
         CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
         VSSServerCommands.register(dispatcher);

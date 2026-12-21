@@ -13,6 +13,7 @@ import dev.xantha.vss.config.VSSServerConfig;
 import dev.xantha.vss.networking.server.generation.GenerationTickBudget.SnapshotSource;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -64,6 +65,9 @@ public final class ChunkGenerationService {
     private final AtomicLong packingSnapshotHighWaterBytes = new AtomicLong();
     private final VSSServerConfig config;
     private ThreadPoolExecutor packingExecutor;
+    private long totalQueuedAnchorDrops;
+    private long liveTicketsStarted;
+    private long liveGeneratedReady;
     private long totalSubmitted;
     private long totalCompleted;
     private long totalQueued;
@@ -199,7 +203,7 @@ public final class ChunkGenerationService {
         ChunkPos pos = new ChunkPos(cx, cz);
         PendingGeneration generation = new PendingGeneration(pos, level, minimumTimestamp);
         generation.callbacks.add(callback);
-        if (queued.isEmpty() && canStart(generation) && tryStartThisTick(generation)) {
+        if (queued.isEmpty() && level.getServer().isSameThread() && canStart(generation) && tryStartThisTick(generation)) {
             startGeneration(key, generation);
         } else {
             if (!ensureQueueCapacityFor(playerUuid, generation)) {
@@ -293,6 +297,7 @@ public final class ChunkGenerationService {
     }
 
     public synchronized List<GenerationResult> tick(MinecraftServer server) {
+        if (!server.isSameThread()) return List.of();
         refreshTickBudget(server);
         List<GenerationResult> results = new ArrayList<>();
         long automaticCompletionDeadlineNanos = System.nanoTime()
@@ -301,7 +306,7 @@ public final class ChunkGenerationService {
         drainPackingResults(results, completionDeadlineNanos);
         drainDeferredGenerationResults(results, completionDeadlineNanos);
         pruneStalePlayerRequests(server, results);
-        promoteQueued();
+        promoteQueued(results);
         if (active.isEmpty()) {
             logTicketDiagnostics(server);
             return results.isEmpty() ? List.of() : results;
@@ -393,7 +398,7 @@ public final class ChunkGenerationService {
             removeTicket(generation);
             iterator.remove();
         }
-        promoteQueued();
+        promoteQueued(results);
         logTicketDiagnostics(server);
         return results;
     }
@@ -472,7 +477,7 @@ public final class ChunkGenerationService {
         playerRequestIndex.remove(playerUuid);
         perPlayerActiveCount.remove(playerUuid);
         perPlayerQueuedCount.remove(playerUuid);
-        promoteQueued();
+        promoteQueued(deferredGenerationResults);
     }
 
     public synchronized void releaseIdleMemory() {
@@ -552,7 +557,12 @@ public final class ChunkGenerationService {
                 maxPackingWaitNanos / 1_000_000.0D,
                 startsThisTick)
                 + String.format(", livePackingSubmitted=%d, livePackingCompleted=%d", totalLivePackingSubmitted, totalLivePackingCompleted)
-                + ", " + tickBudget.diagnostics();
+                + ", " + liveGenerationDiagnostics() + ", " + tickBudget.diagnostics();
+    }
+
+    private String liveGenerationDiagnostics() {
+        return "liveTicketsStarted=" + liveTicketsStarted + ", liveGeneratedReady=" + liveGeneratedReady
+                + ", queuedAnchorDrops=" + totalQueuedAnchorDrops;
     }
 
     public synchronized Component diagnosticsComponent(Component storageDiagnostics) {
@@ -599,12 +609,15 @@ public final class ChunkGenerationService {
                         String.format(java.util.Locale.ROOT, "%.1f", maxPackingWaitNanos / 1_000_000.0D)))
                 .append(Component.literal("; "))
                 .append(storageDiagnostics)
-                .append(Component.literal("; " + tickBudget.diagnostics()));
+                .append(Component.literal("; " + liveGenerationDiagnostics() + "; " + tickBudget.diagnostics()));
     }
 
-    private void promoteQueued() {
+    private void promoteQueued(Collection<GenerationResult> results) {
         if (!config.enableChunkGeneration || queued.isEmpty()) return;
-        refreshTickBudget(queued.values().iterator().next().level.getServer());
+        MinecraftServer server = queued.values().iterator().next().level.getServer();
+        // Cancellation can free a slot outside tick. Leave off-thread promotion to the next server tick.
+        if (!server.isSameThread()) return;
+        refreshTickBudget(server);
         if (!startsAvailableThisTick(false) && backgroundOwners.isEmpty()) return;
 
         ArrayList<QueuedGenerationEntry> blocked = new ArrayList<>();
@@ -616,6 +629,11 @@ public final class ChunkGenerationService {
                 }
                 PendingGeneration generation = selection.generation();
 
+                // A cancellation or logout can promote before the next movement sweep.
+                if (server.isDedicatedServer() && pruneBeforeStart(server, generation, results)) {
+                    // The last listener was removed or the shared column was requeued with fresh priority.
+                    continue;
+                }
                 if (!tryStartThisTick(generation)) {
                     refreshQueuedPriority(selection.key(), generation);
                     continue;
@@ -633,6 +651,19 @@ public final class ChunkGenerationService {
         } finally {
             queuedPriority.addAll(blocked);
         }
+    }
+
+    private boolean pruneBeforeStart(MinecraftServer server, PendingGeneration generation,
+                                     Collection<GenerationResult> results) {
+        boolean changed = false;
+        for (int i = generation.callbacks.size() - 1; i >= 0; i--) {
+            GenerationCallback callback = generation.callbacks.get(i);
+            if (backgroundOwners.contains(callback.playerUuid())) continue;
+            ServerPlayer player = server.getPlayerList().getPlayer(callback.playerUuid());
+            changed |= cancelIndexedRequestAsStale(
+                    new RequestKey(callback.playerUuid(), callback.requestId()), player, results);
+        }
+        return changed;
     }
 
     private QueuedSelection selectNearestStartableQueuedGeneration(
@@ -797,6 +828,7 @@ public final class ChunkGenerationService {
 
     private PlayerGenerationView currentGenerationView(UUID playerUuid, ServerLevel level) {
         if (backgroundOwners.contains(playerUuid)) return null;
+        if (!level.getServer().isSameThread()) return playerGenerationViews.get(playerUuid);
         ServerPlayer player = level.getServer().getPlayerList().getPlayer(playerUuid);
         if (player != null) {
             PlayerGenerationView view = PlayerGenerationView.from(player);
@@ -888,6 +920,7 @@ public final class ChunkGenerationService {
             incrementCount(callback.playerUuid());
         }
         indexGeneration(key, generation, GenerationStage.TICKET_WAIT);
+        if (hasRegularCallback(generation)) liveTicketsStarted++;
         totalSubmitted++;
     }
 
@@ -1025,7 +1058,7 @@ public final class ChunkGenerationService {
                             packing.dimension(),
                             columnData,
                             false,
-                            callback.priority()));
+                            callback.priority(), false));
                 } else {
                     results.add(GenerationResult.notGenerated(
                             callback.playerUuid(),
@@ -1067,6 +1100,14 @@ public final class ChunkGenerationService {
                 totalPackingCompleted++;
                 if (packing.generationWork()) {
                     totalCompleted++;
+                    // One packed column can satisfy several players and an explicit job.
+                    for (GenerationResult result : packingResult.results()) {
+                        if (!backgroundOwners.contains(result.playerUuid()) && result.columnData() != null
+                                && result.columnData().hasBody() && result.columnData().isDeliverable()) {
+                            liveGeneratedReady++;
+                            break;
+                        }
+                    }
                 } else {
                     totalLivePackingCompleted++;
                 }
@@ -1285,7 +1326,7 @@ public final class ChunkGenerationService {
     private boolean cancelIndexedRequestAsStale(
             RequestKey requestKey,
             ServerPlayer player,
-            List<GenerationResult> results) {
+            Collection<GenerationResult> results) {
         GenerationLocation location = requestIndex.get(requestKey);
         if (location == null) {
             unindexCallback(requestKey.playerUuid(), requestKey.requestId());
@@ -1322,8 +1363,15 @@ public final class ChunkGenerationService {
             unindexCallback(requestKey.playerUuid(), requestKey.requestId());
             return false;
         }
-        if (player != null && !isStale(player, generation)) {
-            return false;
+        boolean radiusLimited = false;
+        PendingGenerationKey key = location.key();
+        if (player != null && player.serverLevel().dimension().equals(key.dimension())) {
+            int distance = PositionUtil.chebyshevDistance(key.cx(), key.cz(),
+                    player.getBlockX() >> 4, player.getBlockZ() >> 4);
+            radiusLimited = !ticketWait && generation.level.getServer().isDedicatedServer()
+                    && !backgroundOwners.contains(requestKey.playerUuid())
+                    && distance > VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS;
+            if (!radiusLimited && distance <= maxSyncDistance()) return false;
         }
 
         GenerationCallback callback = removeCallbackEntry(
@@ -1335,12 +1383,12 @@ public final class ChunkGenerationService {
             return false;
         }
 
-        results.add(GenerationResult.notGenerated(
-                callback.playerUuid(),
-                callback.requestState(),
-                callback.requestId(),
-                generation.level.dimension(),
-                callback.priority()));
+        if (radiusLimited) {
+            totalQueuedAnchorDrops++;
+            ticketDiagnostics.record("queuedListenerOutsideGenerationRadius");
+        }
+        results.add(new GenerationResult(callback.playerUuid(), callback.requestState(), callback.requestId(),
+                location.key().dimension(), null, !radiusLimited, callback.priority(), radiusLimited));
         unindexCallback(callback.playerUuid(), callback.requestId());
         if (ticketWait) {
             decrementCount(callback.playerUuid());
@@ -1358,15 +1406,6 @@ public final class ChunkGenerationService {
         return true;
     }
 
-    private boolean isStale(ServerPlayer player, PendingGeneration generation) {
-        return isStale(
-                player,
-                new PendingGenerationKey(
-                        generation.level.dimension(),
-                        generation.pos.x,
-                        generation.pos.z));
-    }
-
     private boolean isStale(ServerPlayer player, PendingGenerationKey key) {
         if (!player.serverLevel().dimension().equals(key.dimension())) {
             return true;
@@ -1374,8 +1413,11 @@ public final class ChunkGenerationService {
 
         int playerCx = player.getBlockX() >> 4;
         int playerCz = player.getBlockZ() >> 4;
-        int maxDistance = config.effectiveColumnSyncDistanceChunks() + VSSConstants.LOD_DISTANCE_BUFFER;
-        return PositionUtil.chebyshevDistance(key.cx(), key.cz(), playerCx, playerCz) > maxDistance;
+        return PositionUtil.chebyshevDistance(key.cx(), key.cz(), playerCx, playerCz) > maxSyncDistance();
+    }
+
+    private int maxSyncDistance() {
+        return config.effectiveColumnSyncDistanceChunks() + VSSConstants.LOD_DISTANCE_BUFFER;
     }
 
     private boolean cancelIndexedRequest(RequestKey requestKey, boolean promoteAfterActiveRemoval) {
@@ -1422,7 +1464,7 @@ public final class ChunkGenerationService {
             }
             generations.remove(location.key());
             if (ticketWait && promoteAfterActiveRemoval) {
-                promoteQueued();
+                promoteQueued(deferredGenerationResults);
             }
         } else if (!ticketWait) {
             refreshQueuedPriority(location.key(), generation);
@@ -1727,9 +1769,10 @@ public final class ChunkGenerationService {
             ResourceKey<Level> dimension,
             EncodedColumnData columnData,
             boolean notGenerated,
-            boolean priority) {
+            boolean priority,
+            boolean radiusLimited) {
         private static GenerationResult notGenerated(UUID playerUuid, PlayerRequestState requestState, int requestId, ResourceKey<Level> dimension, boolean priority) {
-            return new GenerationResult(playerUuid, requestState, requestId, dimension, null, true, priority);
+            return new GenerationResult(playerUuid, requestState, requestId, dimension, null, true, priority, false);
         }
     }
 }

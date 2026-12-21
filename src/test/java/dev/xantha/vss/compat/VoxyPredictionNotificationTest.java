@@ -187,6 +187,40 @@ class VoxyPredictionNotificationTest {
         assertEquals(2,requests.size());
         VoxyPredictionBridge.meshAttemptFinished();
     }
+    public record ChildMesh(long position, byte children) {
+        public static ChildMesh emptyWithChildren(long position, byte children) {
+            return new ChildMesh(position, children);
+        }
+    }
+    private Object tryAir(Object section, Class<?> mesh, long version) throws Exception {
+        var stamps = VoxyPredictionBridge.class.getDeclaredField("SNAPSHOTS");
+        stamps.setAccessible(true);
+        var stamp = ((Map<?,?>)stamps.get(null)).get(section);
+        var method = Arrays.stream(VoxyPredictionBridge.class.getDeclaredMethods())
+                .filter(m -> m.getName().equals("airMesh")).findFirst().orElseThrow();
+        method.setAccessible(true);
+        return method.invoke(null, mesh, context, pos, version, stamp);
+    }
+    @Test void onlyCurrentMergedAirCanBypassMeshingAndMustKeepNativeDescendants() throws Exception {
+        versions().put(pos, new AtomicLong(7));
+        var real = new Section(pos);
+        real.children = (byte)0x82;
+        var air = (Section)VoxyPredictionBridge.compose(engine, pos, real);
+        try {
+            assertEquals(new ChildMesh(pos, (byte)0x82), tryAir(air, ChildMesh.class, 7));
+            assertNull(tryAir(air, ChildMesh.class, 8));
+            assertNull(tryAir(air, EmptyMesh.class, 7), "empty(long) would erase child occupancy");
+            assertNull(tryAir(real, ChildMesh.class, 7));
+        } finally { air.release(); }
+        versions().get(pos).incrementAndGet();
+        var occupied = new Section(pos);
+        occupied.data[32767] = 1L << 27;
+        var mixed = (Section)VoxyPredictionBridge.compose(engine, pos, occupied);
+        try {
+            assertEquals(1L << 27, mixed.data[32767]);
+            assertNull(tryAir(mixed, ChildMesh.class, 8));
+        } finally { mixed.release(); }
+    }
     public static final class MeshService {
         final Engine world;
         MeshService(Engine world) {this.world=world;}
@@ -256,6 +290,8 @@ class VoxyPredictionNotificationTest {
         assertEquals(0,nodes.subdivisions);assertFalse(nodes.nodeData.inFlight);
         int observed=requests.get();
         for(int retry=0;retry<1000;retry++) assertFalse(VoxyPredictionBridge.requestDetail(nodes,pos));
+        var flight = (Map<?, ?>) ((VoxyPublicationFeedback) get("feedback")).snapshot().get("inFlight");
+        assertEquals(1L, ((Map<?, ?>) flight.get("occupancy")).get("emptyNonRootWaits"));
         assertEquals(observed,requests.get(),"A known empty node must not repeatedly resubmit identical demand");
         VoxyPredictionBridge.resumeSubdivision(nodes,pos);assertEquals(0,nodes.subdivisions);
         nodes.nodeData.children=(byte)128;
@@ -376,6 +412,44 @@ class VoxyPredictionNotificationTest {
             if(snapshot!=null)snapshot.release();
         }
     }
+    @Test void missingLastHeightKeepsPredictionEvenWithAllChildrenPresent() throws Exception {
+        var coverage=VoxyRealCoverage.of(engine);
+        for(int x=0;x<8;x++)for(int z=0;z<8;z++)for(int y=0;y<8;y++)
+            if(x!=7 || y!=7 || z!=7)coverage.mark(x,y,z);
+        set("source",(VoxyPredictionBridge.Source)(position,mapper)->{
+            long[] data=new long[32768];Arrays.fill(data,3L<<27);return data;
+        });
+        var real=new Section(pos); real.children=(byte)255;
+        var snapshot=(Section)VoxyPredictionBridge.compose(engine,pos,real);
+        assertNotSame(real,snapshot);
+        assertEquals(0,real.references);
+        assertEquals(0,snapshot.data[0]);
+        assertEquals(3L<<27,snapshot.data[32767]);
+        snapshot.release();
+    }
+
+    @Test void completeCoverageStillRepairsMissingNativeChildBits() {
+        var coverage=VoxyRealCoverage.of(engine);
+        for(int x=0;x<8;x++)for(int z=0;z<8;z++)for(int y=0;y<8;y++)coverage.mark(x,y,z);
+        var real=new Section(pos); real.children=127; real.data[32767]=2L<<27;
+        var snapshot=(Section)VoxyPredictionBridge.compose(engine,pos,real);
+        assertNotSame(real,snapshot);
+        assertEquals(0,real.references);
+        assertEquals((byte)255,snapshot.children);
+        snapshot.release();
+    }
+
+    @Test void fullyCoveredNativeSectionSkipsPredictionAndHandsBackItsReference() {
+        var coverage=VoxyRealCoverage.of(engine);
+        for(int x=0;x<8;x++)for(int z=0;z<8;z++)for(int y=0;y<8;y++)coverage.mark(x,y,z);
+        var real=new Section(pos);
+        real.children=(byte)255;
+        assertSame(real,VoxyPredictionBridge.compose(engine,pos,real));
+        assertEquals(0,reads.get());
+        assertEquals(1,real.references);
+        real.release();
+    }
+
     @Test void mixedNativeGeometryAndDisabledPredictionNeverWaitForSyntheticDetail() throws Exception {
         var nodes=new Nodes(pos); set("refinementNodes",nodes);
         var requests=new AtomicInteger();set("source",detailSource(new AtomicBoolean(),requests));
@@ -668,6 +742,54 @@ class VoxyPredictionNotificationTest {
         assertFalse(feedback.due(Long.MAX_VALUE));
     }
 
+    @Test void editBetweenClaimAndDispatchDoesNotCreatePhantomTimeoutRemesh() throws Exception {
+        set("keyPublication", true);
+        set("dirty", new VoxyPendingSections());
+        var source = (VoxyPredictionBridge.Source) get("source");
+        versions().put(pos, new AtomicLong(1));
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        // First interest read is invalidateUnwatched, after poll but before publishByKey.
+        engine.router.beforeInterest = () -> VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        flush(); drainUpdates();
+        var feedback = (VoxyPublicationFeedback) get("feedback");
+        assertEquals(List.of(pos), engine.router.remeshes);
+        assertEquals(List.of(pos), engine.geometryCache.cleared);
+        assertFalse(feedback.pending(0, 0, 1, 1));
+        var expired = new VoxyPendingSections();
+        feedback.expire(System.nanoTime() + VoxyPublicationFeedback.REMESH_TIMEOUT, expired);
+        assertTrue(expired.isEmpty(), "A covered edit must not force a second native build");
+    }
+
+    @Test void claimedEditStillRetriesWhenNativeCacheInvalidationFails() throws Exception {
+        set("keyPublication", true);
+        set("dirty", new VoxyPendingSections());
+        var source = (VoxyPredictionBridge.Source) get("source");
+        versions().put(pos, new AtomicLong(1));
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        engine.geometryCache.failOnce = true;
+        engine.router.beforeInterest = () -> VoxyPredictionBridge.realSectionCommitted(engine, 0, 0, 0);
+        flush(); drainUpdates();
+        assertEquals(List.of(pos), engine.router.remeshes);
+        assertEquals(List.of(pos), engine.geometryCache.cleared);
+        assertEquals(1L, ((VoxyPublicationFeedback) get("feedback")).snapshot().get("retries"));
+    }
+
+    @Test void editsDuringNativeDispatchStillHaveAFinalRefreshAndRealEditsBypassIt() throws Exception {
+        set("keyPublication", true);
+        set("dirty", new VoxyPendingSections());
+        var source = (VoxyPredictionBridge.Source) get("source");
+        versions().put(pos, new AtomicLong(1));
+        VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        engine.router.afterRemesh = () -> VoxyPredictionBridge.changed(source, -16, -16, 48, 48);
+        flush(); drainUpdates();
+        var feedback = (VoxyPublicationFeedback) get("feedback");
+        assertTrue(feedback.pending(0, 0, 1, 1));
+        VoxyPredictionBridge.realSectionCommitted(engine, 0, 0, 0);
+        flush(); drainUpdates();
+        assertEquals(List.of(pos, pos), engine.router.remeshes);
+        assertFalse(feedback.pending(0, 0, 1, 1));
+    }
+
     @Test void failedCacheInvalidationDoesNotMergeAwayTheRetry() throws Exception {
         set("keyPublication", true);
         var source = (VoxyPredictionBridge.Source) get("source");
@@ -710,6 +832,125 @@ class VoxyPredictionNotificationTest {
         feedback.expire(6 * deadline, dirty);
         assertTrue(dirty.isEmpty());
         assertFalse(feedback.pending(0, 0, 1, 1));
+    }
+
+    private void commitRequest(VoxyPredictionBridge.NodeCommit node, byte mask, Runnable nativeCommit) throws Exception {
+        set("refinementNodes", node);
+        set("keyPublication", true);
+        versions().put(pos, new AtomicLong(1));
+        var service = new QueueService(engine);
+        var consumer = VoxyPredictionBridge.meshConsumer(service,
+                mesh -> VoxyPredictionBridge.commitMesh(node, mesh, nativeCommit));
+        try {
+            var section = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+            try { consumer.accept(new LazyMesh(mask)); }
+            finally { section.release(); }
+        } finally { VoxyPredictionBridge.meshAttemptFinished(); }
+    }
+
+    @Test void pendingRequestConsumingEmptyMaskNeedsNoDuplicateNotification() throws Exception {
+        var node = new RequestNode();
+        commitRequest(node, (byte) 0, () -> {
+            assertNull(node.mask);
+            node.mask = (byte) 0; // Native copies an unset slot while waiting for siblings.
+        });
+        assertEquals(Byte.valueOf((byte) 0), node.mask);
+        assertTrue(node.masks.isEmpty());
+    }
+
+    @Test void finalSiblingUsesCorrectedMaskBeforeNativeFinish() throws Exception {
+        var node = new RequestNode();
+        node.mask = (byte) 0;
+        commitRequest(node, (byte) 128, () -> {
+            node.nodeData.children = node.mask;
+            node.activeSectionMap.put(pos, 0);
+        });
+        assertEquals(0, node.activeSectionMap.get(pos));
+        assertEquals((byte) 128, node.nodeData.children);
+        assertEquals(List.of((byte) 128), node.masks);
+    }
+
+    @Test void pendingRequestPreservesRealClearExactlyOnce() throws Exception {
+        var node = new RequestNode();
+        node.mask = (byte) 1;
+        commitRequest(node, (byte) 0, () -> assertEquals(Byte.valueOf((byte) 0), node.mask));
+        assertEquals(List.of((byte) 0), node.masks);
+    }
+
+    @Test void unknownRequestLayoutKeepsPostMeshNotification() throws Exception {
+        var node = new LazyNode();
+        node.activeSectionMap.put(pos, 0xa0000007);
+        var uploads = new AtomicInteger();
+        commitRequest(node, (byte) 0, () -> {
+            assertTrue(node.masks.isEmpty());
+            uploads.incrementAndGet();
+        });
+        assertEquals(1, uploads.get());
+        assertEquals(List.of((byte) 0), node.masks);
+    }
+
+    @Test void pendingMaskRejectsReusedSatisfiedAndSingleRequests() {
+        var node = new RequestNode();
+        node.mask = (byte) 1;
+        assertNull(VoxyNodeChildren.pendingMask(node, 0x80000007, pos));
+        assertNull(VoxyNodeChildren.pendingMask(node, 0xa0000007, VoxyPredictionBridge.position(2, 2, 0, 0)));
+        node.satisfied = true;
+        assertNull(VoxyNodeChildren.pendingMask(node, 0xa0000007, pos));
+    }
+
+    private static final class RequestNode implements VoxyPredictionBridge.NodeCommit {
+        private static final int NODE_TYPE_MSK = 0xc0000000, REQUEST_TYPE_MSK = 0x20000000,
+                NODE_TYPE_REQUEST = 0x80000000, REQUEST_TYPE_CHILD = 0x20000000, NODE_ID_MSK = 0xffffff;
+        private final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap activeSectionMap =
+                new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap();
+        private final LazyNodeStore nodeData = new LazyNodeStore();
+        private final RequestNode childRequests = this;
+        private final List<Byte> masks = new ArrayList<>();
+        private Byte mask;
+        private boolean satisfied;
+        RequestNode() {
+            activeSectionMap.defaultReturnValue(-1);
+            activeSectionMap.put(VoxyPredictionBridge.position(2, 0, 0, 0), 0xa0000007);
+        }
+        public RequestNode get(int id) { return id == 7 ? this : null; }
+        public long getPosition() { return VoxyPredictionBridge.position(3, 0, 0, 0); }
+        public boolean isSatisfied() { return satisfied; }
+        private static int getChildIdx(long pos) { return VoxyPredictionBridge.x(pos) & 1; }
+        private static long makeChildPos(long parent, int index) {
+            return VoxyPredictionBridge.position(2, 2 * VoxyPredictionBridge.x(parent) + index, 0, 0);
+        }
+        public boolean hasChildChildExistence(int index) { return index == 0 && mask != null; }
+        public byte getChildChildExistence(int index) { return mask; }
+        public void processChildChange(long position, byte children) {
+            masks.add(children);
+            mask = children;
+        }
+    }
+
+    @Test void repeatedEmptyParentMeshesStillReachNativeWithoutRepeatingChildChange() throws Exception {
+        var node = new LazyNode();
+        node.activeSectionMap.put(pos, 0x40000000); // Inner node with a real last-child removal.
+        node.nodeData.children = (byte) 128;
+        set("refinementNodes", node);
+        set("keyPublication", true);
+        versions().put(pos, new AtomicLong(1));
+        var service = new QueueService(engine);
+        var uploads = new AtomicInteger();
+        var consumer = VoxyPredictionBridge.meshConsumer(service,
+                mesh -> VoxyPredictionBridge.commitMesh(node, mesh, uploads::incrementAndGet));
+        for (int i = 0; i < 2; i++) {
+            try {
+                var section = (Section) VoxyPredictionBridge.meshSection(service, pos, null);
+                try { consumer.accept(new LazyMesh(section.children)); }
+                finally { section.release(); }
+            } finally { VoxyPredictionBridge.meshAttemptFinished(); }
+        }
+        assertEquals(2, uploads.get());
+        assertEquals(List.of((byte) 0), node.masks);
+        var flight = (Map<?, ?>) ((VoxyPublicationFeedback) get("feedback")).snapshot().get("inFlight");
+        var occupancy = (Map<?, ?>) flight.get("occupancy");
+        assertEquals(2L, occupancy.get("emptyMasks"));
+        assertEquals(1L, occupancy.get("sameVersionSameMask"));
     }
 
     @Test void keyPublicationCommitsGeometryAndOccupancyTogetherAndRejectsStaleQueuedMeshes() throws Exception {
@@ -1460,8 +1701,18 @@ class VoxyPredictionNotificationTest {
         Section received;
         final List<Long> remeshes = new CopyOnWriteArrayList<>();
         Router(int watched) { this.watched=watched; }
-        public int get(long position) { return watched; }
-        public void triggerRemesh(long position) { if ((watched & 1) != 0) remeshes.add(position); }
+        volatile Runnable beforeInterest, afterRemesh;
+        public int get(long position) {
+            var callback = beforeInterest; beforeInterest = null;
+            if (callback != null) callback.run();
+            return watched;
+        }
+        public void triggerRemesh(long position) {
+            if ((watched & 1) == 0) return;
+            remeshes.add(position);
+            var callback = afterRemesh; afterRemesh = null;
+            if (callback != null) callback.run();
+        }
         public void forwardEvent(Section section,int flags) { received=section; }
     }
     public static final class GeometryCache {

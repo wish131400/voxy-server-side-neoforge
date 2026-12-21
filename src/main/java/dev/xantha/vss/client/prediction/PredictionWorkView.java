@@ -8,7 +8,7 @@ import dev.xantha.vss.client.prediction.PredictionTileManager.PredictionTileKey;
 final class PredictionWorkView {
     static final int VISIBLE = 0, BUFFER = 1, RECENT = 2, BACKGROUND = 3;
     private final double x, y, z, dx, dy, dz;
-    private final double[] planes, bufferedPlanes;
+    private final double[] planes, bufferedPlanes, refinementPlanes;
     private final boolean rendered;
     private final long observedAt;
     private final double pixelScale;
@@ -19,6 +19,7 @@ final class PredictionWorkView {
         this.dx = direction.x; this.dy = direction.y; this.dz = direction.z;
         this.planes = planes(clip, 1);
         this.bufferedPlanes = planes(clip, 1 / 1.2);
+        this.refinementPlanes = rendered && pixelScale > 0 ? planes(clip, 2) : planes;
         this.rendered = rendered;
         this.pixelScale = pixelScale;
         this.observedAt = System.nanoTime();
@@ -102,6 +103,21 @@ final class PredictionWorkView {
         return previous != null && (Math.hypot(x - previous.x, z - previous.z) > 256
                 || Math.abs(y - previous.y) > 256
                 || dx * previous.dx + dy * previous.dy + dz * previous.dz < 0);
+    }
+
+    // Look-ahead does not admit buffered tiles, so avoid testing a second frustum on misses.
+    boolean visible(PredictionTileKey key, VssLodLayout layout, double minY, double maxY) {
+        double span = layout.tileBlocks(key.lod());
+        return intersects(planes, key.tileX() * span - x - 8, minY - y - 8, key.tileZ() * span - z - 8,
+                (key.tileX() + 1D) * span - x + 8, maxY - y + 8, (key.tileZ() + 1D) * span - z + 8);
+    }
+
+    // Only speculative refinement uses the central half of the projection.
+    // Visibility, native requests and ordinary coverage continue to use the entire frustum.
+    boolean refinementFocus(PredictionTileKey key, VssLodLayout layout, double minY, double maxY) {
+        double span = layout.tileBlocks(key.lod());
+        return intersects(refinementPlanes, key.tileX() * span - x, minY - y, key.tileZ() * span - z,
+                (key.tileX() + 1D) * span - x, maxY - y, (key.tileZ() + 1D) * span - z);
     }
 
     boolean foreground(PredictionTileKey key, VssLodLayout layout, VssLodFocus focus,

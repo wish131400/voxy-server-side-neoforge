@@ -23,6 +23,14 @@ class LocalPregenTasksTest {
         } finally { release.countDown(); }
         assertTrue(done.await(5, TimeUnit.SECONDS)); assertTrue(acknowledged.get()); assertEquals(0, tasks.retainedBytes());
     }
+    @Test void impossibleReservationReportsFailureInsteadOfRetryingForever() {
+        var tasks = new LocalPregenTasks(1, 100);
+        var results = new java.util.ArrayList<Boolean>();
+        assertTrue(tasks.offer(101, () -> fail("oversize work must not run"), results::add));
+        assertEquals(java.util.List.of(false), results);
+        assertEquals(0, tasks.retainedBytes());
+    }
+
     @Test void cancelledSessionWorkReportsFailureAndReleasesItsReservation() throws Exception {
         var tasks = new LocalPregenTasks(1, 100); var done = new CountDownLatch(1);
         var accepted = new AtomicBoolean(true);

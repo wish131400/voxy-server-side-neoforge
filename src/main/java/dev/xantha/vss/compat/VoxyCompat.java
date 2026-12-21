@@ -57,6 +57,12 @@ final class VoxyCompat {
         return index != null && index.hasSettled(x, z);
     }
 
+    // Native writes may complete every height without a VSS column reply. Do not
+    // use this broader test for the separate column settlement notification.
+    static boolean coveredForRefinement(Object engine, VoxyRealCoverage live, int x, int z) {
+        return confirmedPredictionColumn(engine, x, z) || live != null && live.contains(x, z);
+    }
+
     /** Resolve the world index once per composition, rather than once per voxel column. */
     static VoxyPredictionBridge.RealColumn confirmedPredictionColumns(Object engine) {
         LocalSectionIndex index = localIndexes.get(engine);
@@ -64,6 +70,13 @@ final class VoxyCompat {
         VoxyRealCoverage sections=VoxyRealCoverage.of(engine);
         var restored = VoxyRealCoveragePersistence.binding(engine);
         return new VoxyPredictionBridge.RealColumn() {
+            public boolean mayHaveCoverage(int sx,int sy,int sz,int lod) {
+                if (lod < 0 || lod > 4) return true;
+                int shift = 4-lod;
+                return index != null && index.settledRegions.containsKey(regionKey(sx >> shift, sz >> shift))
+                        || sections.mayHaveCoverage(sx,sy,sz,lod)
+                        || restored != null && restored.hasRestoredNode(sx,sy,sz,lod);
+            }
             public boolean contains(int x,int z) { return index!=null && index.hasSettled(x,z) || sections.contains(x,z); }
             public boolean containsSection(int x,int y,int z) { return contains(x,z) || sections.containsSection(x,y,z); }
             public boolean containsSectionAtLod(int x,int y,int z,int lod) {

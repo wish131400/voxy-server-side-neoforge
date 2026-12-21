@@ -128,6 +128,31 @@ public final class VoxyRenderAccess {
         }
     }
 
+    // Optional ABI: a fork without the child-preserving factory must run its own mesher.
+    private static final ClassValue<java.util.Optional<MethodHandle>> EMPTY_WITH_CHILDREN = new ClassValue<>() {
+        @Override protected java.util.Optional<MethodHandle> computeValue(Class<?> mesh) {
+            try {
+                var handle = MethodHandles.publicLookup().findStatic(mesh, "emptyWithChildren",
+                        MethodType.methodType(mesh, long.class, byte.class));
+                return java.util.Optional.of(handle.asType(MethodType.methodType(Object.class, long.class, byte.class)));
+            } catch (ReflectiveOperationException | RuntimeException | LinkageError unavailable) {
+                return java.util.Optional.empty();
+            }
+        }
+    };
+
+    static Object emptyMesh(Class<?> mesh, long position, byte children) {
+        var factory = EMPTY_WITH_CHILDREN.get(mesh);
+        if (factory.isEmpty()) return null;
+        try {
+            return (Object) factory.get().invokeExact(position, children);
+        } catch (Throwable failure) {
+            if (failure instanceof Error fatal && !(fatal instanceof LinkageError)) throw fatal;
+            EMPTY_WITH_CHILDREN.remove(mesh);
+            return null;
+        }
+    }
+
     private record Withdrawal(Method empty, Method submit) { }
     private static final ClassValue<Withdrawal> WITHDRAWALS = new ClassValue<>() {
         @Override protected Withdrawal computeValue(Class<?> nodes) {

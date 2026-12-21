@@ -45,7 +45,7 @@ final class PredictionFarDecorations {
     PredictionVoxySource.Tile build(PredictionVoxySource.Tile base,
             dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities,boolean trees,
             LongPredicate captured,BooleanSupplier current) {
-        return build(base,cities,trees,captured,current,true,null);
+        return build(base,cities,trees,captured,current,true,null,false);
     }
     /** Publish template coverage without executing the remaining exact placement graph. */
     PredictionVoxySource.Tile preview(PredictionVoxySource.Tile base,
@@ -56,11 +56,16 @@ final class PredictionFarDecorations {
     PredictionVoxySource.Tile preview(PredictionVoxySource.Tile base, ClientColumnSample[] ground,
             dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities,boolean trees,
             LongPredicate captured,BooleanSupplier current) {
-        return build(base,cities,trees,captured,current,false,ground);
+        return build(base,cities,trees,captured,current,false,ground,false);
+    }
+    PredictionVoxySource.Tile templatesOnly(PredictionVoxySource.Tile base,
+            dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities, boolean trees,
+            LongPredicate captured, BooleanSupplier current) {
+        return build(base,cities,trees,captured,current,true,null,true);
     }
     private PredictionVoxySource.Tile build(PredictionVoxySource.Tile base,
             dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities,boolean trees,
-            LongPredicate captured,BooleanSupplier current,boolean complete,ClientColumnSample[] ground) {
+            LongPredicate captured,BooleanSupplier current,boolean complete,ClientColumnSample[] ground,boolean templatesOnly) {
         long start=System.nanoTime();
         var session=models(current).session();
         try(var scope=session.enter(current,captured,base)) {
@@ -69,9 +74,9 @@ final class PredictionFarDecorations {
                     || complete && !base.surfaceComplete() && base.decorationStep() >= 4
                     || PredictionDecorationRange.partial(base);
             // A busy neighbouring chunk can defer the entire build. Resolve it before projecting crowns.
-            var fallback=complete && !base.surfaceComplete() ? vegetation().tileForRendering(base.baseX(),base.baseZ(),base.span(),1,trees,captured,current)
+            var fallback=complete && !templatesOnly && !base.surfaceComplete() ? vegetation().tileForRendering(base.baseX(),base.baseZ(),base.span(),1,trees,captured,current)
                     : PredictionVegetation.Tile.EMPTY;
-            if (trees && regenerate && !complete && base.step()>=4) session.usePreviewGround();
+            if (trees && regenerate && (templatesOnly || !complete && base.step()>=4)) session.usePreviewGround();
             else if (trees && regenerate && !complete && ground != null && terrain instanceof RustTerrainSampler rust)
                 session.useAnchorGrid(rust, ground);
             var scattered=trees && regenerate ? session.generateForDisplay(base.baseX(),base.baseZ(),base.span(),Math.min(16,base.step())) : null;

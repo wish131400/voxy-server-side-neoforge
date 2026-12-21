@@ -7,6 +7,30 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import org.junit.jupiter.api.Test;
 
 class PlayerRequestStateTest {
+    @Test void disjointLandingDropsOldPreloadsWithoutRetiringNewScans() {
+        var state = new PlayerRequestState();
+        var level = net.minecraft.world.level.Level.OVERWORLD;
+        state.resetPreloadRegions(level, 0, 0, 4);
+        long old = state.beginPreloadRegionScan(0);
+        state.addPreloadColumn(new PlayerRequestState.PreloadColumn(1,1,1));
+        state.updatePreloadRegions(level, 1, 0, 4);
+        assertTrue(state.currentPreload(old));
+        assertEquals(1,state.preloadColumnCount());
+        state.updatePreloadRegions(level, 20, 0, 4);
+        assertFalse(state.currentPreload(old));
+        long landed = state.beginPreloadRegionScan(0);
+        state.addPreloadColumns(old, new java.util.ArrayList<>(java.util.List.of(
+                new dev.xantha.vss.networking.server.storage.PersistentColumnLodStore.ExistingColumn(1,1,1,1,2))));
+        assertEquals(0,state.preloadColumnCount());
+        state.finishPreloadRegionScan(old,0);
+        state.addPreloadColumn(new PlayerRequestState.PreloadColumn(650,0,1));
+        assertEquals(null,state.pollFrontierPreloadColumn(640,0,0));
+        state.finishPreloadRegionScan(landed,0);
+        assertEquals(650,state.pollFrontierPreloadColumn(640,0,0).chunkX());
+        state.updatePreloadRegions(net.minecraft.world.level.Level.NETHER,20,0,4);
+        assertFalse(state.currentPreload(landed));
+    }
+
     @Test
     void oldClientsGetNoUnknownQueueResponsesAndNewClientsGetPacedMetadata() {
         PlayerRequestState state = new PlayerRequestState();

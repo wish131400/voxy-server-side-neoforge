@@ -66,7 +66,7 @@ class PredictionVoxelCacheIntegrationTest {
             assertEquals(original.data().voxyTile.features().subList(1,2),refined.data().voxyTile.features(),
                     "terrain-only refinement retains existing vegetation");
             try(var lease=cache.lease(PredictionDiskCache.Key.voxels(-1,-1,1))) {
-                var saved=cache.readVoxels(lease,key,value,PredictionVoxelCache.identity(sampler));assertNotNull(saved);
+                var saved=cache.readVoxels(lease,key,value | PredictionVoxelCache.SURFACE_PREVIEW_VERSION,PredictionVoxelCache.identity(sampler));assertNotNull(saved);
                 assertEquals(32,saved.voxels().axis());assertEquals(refined.data().voxyTile.features(),saved.voxels().features());
             }
         }

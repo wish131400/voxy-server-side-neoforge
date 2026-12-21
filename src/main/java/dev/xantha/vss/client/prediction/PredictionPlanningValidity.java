@@ -71,6 +71,7 @@ final class PredictionPlanningValidity {
                            PredictionLoadingPreparation.Input live) {
         var request=result.input();var before=request.scheduling();var after=live.scheduling();
         if(!loadingDisplay(request,current,after.plan(),after.now())
+                || !before.preload().equals(after.preload())
                 || !before.residents().dimension().equals(after.residents().dimension())
                 || request.settings()!=live.settings() || request.surfaceRadius()!=live.surfaceRadius()
                 || before.minY()!=after.minY() || before.maxY()!=after.maxY()

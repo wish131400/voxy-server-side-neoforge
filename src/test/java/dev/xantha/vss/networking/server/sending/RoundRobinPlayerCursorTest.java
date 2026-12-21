@@ -2,6 +2,7 @@ package dev.xantha.vss.networking.server.sending;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
@@ -26,10 +27,25 @@ class RoundRobinPlayerCursorTest {
     }
 
     @Test
-    void departedNextPlayerFallsBackToStartOfCurrentOrder() {
+    void onePacketPerFlushStillReachesLastPlayerWhenMiddlePlayersAlternate() {
         RoundRobinPlayerCursor cursor = new RoundRobinPlayerCursor();
-        cursor.advance(List.of(FIRST, SECOND, THIRD), 0);
+        UUID last = new UUID(0L, 4L);
+        List<UUID> sent = new ArrayList<>();
+        for (int tick = 0; tick < 6; tick++) {
+            List<UUID> players = List.of(FIRST, tick % 2 == 0 ? SECOND : THIRD, last);
+            int index = cursor.startIndex(players);
+            sent.add(players.get(index));
+            cursor.advance(players, index);
+        }
 
-        assertEquals(0, cursor.startIndex(List.of(FIRST, THIRD)));
+        assertEquals(List.of(FIRST, THIRD, last, FIRST, last, FIRST), sent);
+    }
+
+    @Test
+    void departedNextPlayerWrapsOnlyWhenNoSuccessorRemains() {
+        RoundRobinPlayerCursor cursor = new RoundRobinPlayerCursor();
+        cursor.advance(List.of(FIRST, SECOND, THIRD), 1);
+
+        assertEquals(0, cursor.startIndex(List.of(FIRST, SECOND)));
     }
 }

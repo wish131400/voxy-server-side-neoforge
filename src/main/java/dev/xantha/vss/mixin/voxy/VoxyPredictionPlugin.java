@@ -1,5 +1,6 @@
 package dev.xantha.vss.mixin.voxy;
 
+import dev.xantha.vss.compat.transform.C2meSplineTransformer;
 import java.util.List;
 import java.util.Set;
 import org.objectweb.asm.tree.*;
@@ -62,6 +63,11 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
         return node.methods.stream().anyMatch(m -> m.name.equals(name) && m.desc.equals(desc));
     }
     @Override public boolean shouldApplyMixin(String target, String mixin) {
+        if (mixin.endsWith(".C2meSplineSupportMixin")) {
+            try {
+                return C2meSplineTransformer.supports(MixinService.getService().getBytecodeProvider().getClassNode(target));
+            } catch (Exception | LinkageError unavailable) { return false; }
+        }
         if (mixin.endsWith(".LithostitchedBiomeInjectorMixin")) {
             try {
                 var node = MixinService.getService().getBytecodeProvider().getClassNode(target);
@@ -80,6 +86,10 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
             try {
                 ClassNode render = MixinService.getService().getBytecodeProvider().getClassNode(target);
                 if (method(render, "currentFarPlane", "()F") || method(render, "getLodFarPlane", "()F")) return true;
+                if (calls(render, "setupViewport", ROOT + "client/core/VoxyRenderSystem", "computeProjectionMat",
+                        "(Lorg/joml/Matrix4fc;F)Lorg/joml/Matrix4f;")
+                        || calls(render, "setupViewport", ROOT + "client/core/VoxyRenderSystem", "computeProjectionMat",
+                        "(L" + ROOT + "client/core/RenderProperties;Lorg/joml/Matrix4fc;FF)Lorg/joml/Matrix4f;")) return true;
                 return render.methods.stream().filter(m -> m.name.equals("computeProjectionMat"))
                         .flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
                         .anyMatch(i -> i instanceof LdcInsnNode ldc && Float.valueOf(48000F).equals(ldc.cst));
@@ -180,6 +190,7 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
             "e525a19803d0589d9c2a7c03d7e797e67b0bd4489d063600801cffc8e812790e",
             "37eedd25cbbb473b74d026e99bf657688d1ba77202e69df4edb00d974cc3b039");
     @Override public void preApply(String target, ClassNode node, String mixin, IMixinInfo info) {
+        if (mixin.endsWith(".C2meSplineSupportMixin")) C2meSplineTransformer.instrument(node);
         if(mixin.endsWith(".FreeTerraForgedPredictionDecorationMixin"))
             dev.xantha.vss.compat.transform.FreeTerraForgedDecorationTransformer.instrument(node);
         if(mixin.endsWith(".PredictionVoxyNeighborSourceMixin"))

@@ -122,6 +122,35 @@ class VoxyPredictionBridgeTest {
         assertEquals((byte)128,VoxyPredictionBridge.children(data,4));
         assertEquals((byte)255,VoxyPredictionBridge.children(data,0));
     }
+    @Test void airScanIgnoresMetadataButFindsEveryLaneOnBothSidesOfOctantBoundaries() {
+        long[] data = new long[32768];
+        long metadata = ~(0xfffffL << 27);
+        Arrays.fill(data, metadata);
+        assertEquals(0, VoxyPredictionBridge.children(data, 0));
+        assertEquals(0, VoxyPredictionBridge.children(data, 4));
+        for (int y : new int[]{0, 15, 16, 31}) for (int z : new int[]{0, 15, 16, 31}) {
+            for (int x = 0; x < 32; x++) {
+                int index = y * 1024 + z * 32 + x;
+                int octant = x / 16 + 2 * (z / 16) + 4 * (y / 16);
+                data[index] = metadata | (1L << (27 + x % 20));
+                assertEquals((byte) (1 << octant), VoxyPredictionBridge.children(data, 4));
+                assertEquals((byte) 255, VoxyPredictionBridge.children(data, 0));
+                data[index] = metadata;
+            }
+        }
+    }
+
+    @Test void lastNativeBlockClaimsOnlyItsOwnLeafOctantIncludingAir() {
+        long[] target = new long[32768], real = new long[32768];
+        Arrays.fill(target, 1L << 27);
+        real[32767] = 1L << 46;
+        VoxyPredictionBridge.mergeReal(target, real, 0, 0, 0, 0, (x,z) -> false);
+        assertEquals(1L << 46, target[32767]);
+        assertEquals(0, target[16 << 10 | 16 << 5 | 16]);
+        assertEquals(1L << 27, target[16 << 10 | 16 << 5 | 15]);
+        assertEquals(1L << 27, target[0]);
+    }
+
     @Test void sparseOldCoarseDataDoesNotClaimAirAcrossAHugeOctant() {
         long[] predicted=new long[32768],real=new long[32768];Arrays.fill(predicted,1L<<27);
         real[0]=2L<<27;

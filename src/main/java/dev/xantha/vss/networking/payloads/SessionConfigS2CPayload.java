@@ -1,5 +1,6 @@
 package dev.xantha.vss.networking.payloads;
 
+import dev.xantha.vss.common.VSSConstants;
 import net.minecraft.network.FriendlyByteBuf;
 import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.codec.StreamCodec;
@@ -21,6 +22,15 @@ public record SessionConfigS2CPayload(
     public static final CustomPacketPayload.Type<SessionConfigS2CPayload> TYPE = VSSPayloadCodecs.type("session_config");
     public static final StreamCodec<RegistryFriendlyByteBuf, SessionConfigS2CPayload> STREAM_CODEC =
             VSSPayloadCodecs.codec(SessionConfigS2CPayload::encode, SessionConfigS2CPayload::decode);
+
+    public boolean sharedSyncWindow() {
+        return (serverCapabilities & VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW) != 0;
+    }
+
+    public int disabledSyncBands() {
+        return (midSyncRateLimitPerTick == 0 ? 1 : 0) | (farSyncRateLimitPerTick == 0 ? 2 : 0)
+                | (distantSyncRateLimitPerTick == 0 ? 4 : 0);
+    }
 
     @Override
     public Type<? extends CustomPacketPayload> type() {

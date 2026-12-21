@@ -17,10 +17,13 @@ final class ChunkyCapacity {
         // for its input and the shared parent levels produced during conversion.
         long backlog = Math.max(0, saves) * SECTION + Math.max(0, ingest) * (SECTION / 2);
         long column = Math.max(1, sections) * (SECTION / 2);
-        // Free heap fluctuates between collections. Never require a GC to make progress.
         long budget = Math.min(heap / 8, Math.max(column, headroom / 3));
         long available = Math.max(0, budget - backlog);
-        importSlots = (int) Math.min(Integer.MAX_VALUE, available / column) - importing;
+        // A small residual queue must not consume the last import credit.
+        // Keep the heap cap and leave the scan window unchanged.
+        long slots = available / column;
+        if (backlog <= column && backlog + column <= heap / 8) slots = Math.max(1, slots);
+        importSlots = (int) Math.min(Integer.MAX_VALUE, slots) - importing;
         // Scanning, tickets and packing have a separate allowance. Completed work can
         // drain even after the window shrinks below the current number of tickets.
         window = (int) Math.max(1, Math.min(Integer.MAX_VALUE, available / (1L << 20)));

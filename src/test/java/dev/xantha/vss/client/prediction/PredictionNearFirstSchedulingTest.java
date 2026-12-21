@@ -372,7 +372,7 @@ class PredictionNearFirstSchedulingTest {
     private static PredictionSchedulePreparation.Input input(VssLodLayout layout,List<PredictionTileKey> keys,
             Map<PredictionTileKey,PredictionTile> residents,Set<PredictionTileKey> surfaces,Map<PredictionTileKey,Integer> targets,
             PredictionMediumCoverage medium,boolean moving,PredictionDiskCache cache,Map<PredictionTileKey,Integer> bands) {
-        return new PredictionSchedulePreparation.Input(layout,null,null,0,80,0,1000,-64,320,0,keys,
+        return new PredictionSchedulePreparation.Input(PredictionNearPreload.OFF, layout,null,null,0,80,0,1000,-64,320,0,keys,
                 new RenderSnapshot(Level.OVERWORLD,layout,residents,Map.of()),Set.copyOf(keys),surfaces,Set.of(),
                 Set.of(),java.util.Set.of(),Set.of(),Set.of(),targets,targets,Map.of(),Map.of(),medium,!medium.paths().isEmpty(),true,false,moving,
                 bands,Set.of(),Set.of(),Collections.nCopies(layout.levelCount(),8),cache,Map.of(),Map.of(),Map.of(),System.nanoTime(),false);

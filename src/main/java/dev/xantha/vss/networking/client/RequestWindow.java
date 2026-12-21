@@ -3,10 +3,10 @@ package dev.xantha.vss.networking.client;
 import dev.xantha.vss.common.VSSConstants;
 
 final class RequestWindow {
-    private int nearSyncRemaining;
-    private int midSyncRemaining;
-    private int farSyncRemaining;
-    private int distantSyncRemaining;
+    // Only legacy servers impose separate per-tick limits.
+    private final int[] legacyLimits;
+    private final int disabledBands;
+    private int syncRemaining;
     private int generationRemaining;
     private int cacheProbeRemaining;
     private int dirtyRemaining;
@@ -39,10 +39,20 @@ final class RequestWindow {
             int generationRemaining,
             int cacheProbeRemaining,
             int dirtyRemaining) {
-        this.nearSyncRemaining = nearSyncRemaining;
-        this.midSyncRemaining = midSyncRemaining;
-        this.farSyncRemaining = farSyncRemaining;
-        this.distantSyncRemaining = distantSyncRemaining;
+        this(new int[]{nearSyncRemaining, midSyncRemaining, farSyncRemaining, distantSyncRemaining},
+                nearSyncRemaining + midSyncRemaining + farSyncRemaining + distantSyncRemaining,
+                0, generationRemaining, cacheProbeRemaining, dirtyRemaining);
+    }
+
+    static RequestWindow shared(int slots, int disabledBands, int generation, int probes, int dirty) {
+        return new RequestWindow(null, slots, disabledBands, generation, probes, dirty);
+    }
+
+    private RequestWindow(int[] legacyLimits, int slots, int disabledBands,
+                          int generationRemaining, int cacheProbeRemaining, int dirtyRemaining) {
+        this.legacyLimits = legacyLimits;
+        this.syncRemaining = slots;
+        this.disabledBands = disabledBands;
         this.generationRemaining = generationRemaining;
         this.cacheProbeRemaining = cacheProbeRemaining;
         this.dirtyRemaining = dirtyRemaining;
@@ -53,7 +63,7 @@ final class RequestWindow {
     }
 
     boolean hasAnySyncCapacity() {
-        return nearSyncRemaining > 0 || midSyncRemaining > 0 || farSyncRemaining > 0 || distantSyncRemaining > 0;
+        return syncRemaining > 0;
     }
 
     int generationRemaining() {
@@ -77,18 +87,18 @@ final class RequestWindow {
     }
 
     boolean hasNearSyncCapacity() {
-        return nearSyncRemaining > 0;
+        return hasSyncCapacity(0);
     }
 
     boolean hasSyncCapacity(int ring) {
-        return syncRemainingForRing(ring) > 0;
+        if (syncRemaining <= 0) return false;
+        int band = bandIndex(ring);
+        return legacyLimits != null ? legacyLimits[band] > 0
+                : band == 0 || (disabledBands & (1 << (band - 1))) == 0;
     }
 
     int remaining() {
-        return Math.max(0, nearSyncRemaining)
-                + Math.max(0, midSyncRemaining)
-                + Math.max(0, farSyncRemaining)
-                + Math.max(0, distantSyncRemaining)
+        return Math.max(0, syncRemaining)
                 + Math.max(0, generationRemaining)
                 + Math.max(0, cacheProbeRemaining)
                 + Math.max(0, dirtyRemaining);
@@ -130,7 +140,8 @@ final class RequestWindow {
         } else if (cacheProbe) {
             cacheProbeRemaining--;
         } else {
-            decrementSyncRemaining(ring);
+            syncRemaining--;
+            if (legacyLimits != null) legacyLimits[bandIndex(ring)]--;
             syncSent++;
         }
     }
@@ -151,28 +162,9 @@ final class RequestWindow {
         return dirtySent;
     }
 
-    private int syncRemainingForRing(int ring) {
-        if (ring <= VSSConstants.SYNC_NEAR_DISTANCE_CHUNKS) {
-            return nearSyncRemaining;
-        }
-        if (ring <= VSSConstants.SYNC_MID_DISTANCE_CHUNKS) {
-            return midSyncRemaining;
-        }
-        if (ring <= VSSConstants.SYNC_FAR_DISTANCE_CHUNKS) {
-            return farSyncRemaining;
-        }
-        return distantSyncRemaining;
-    }
-
-    private void decrementSyncRemaining(int ring) {
-        if (ring <= VSSConstants.SYNC_NEAR_DISTANCE_CHUNKS) {
-            nearSyncRemaining--;
-        } else if (ring <= VSSConstants.SYNC_MID_DISTANCE_CHUNKS) {
-            midSyncRemaining--;
-        } else if (ring <= VSSConstants.SYNC_FAR_DISTANCE_CHUNKS) {
-            farSyncRemaining--;
-        } else {
-            distantSyncRemaining--;
-        }
+    private static int bandIndex(int ring) {
+        if (ring <= VSSConstants.SYNC_NEAR_DISTANCE_CHUNKS) return 0;
+        if (ring <= VSSConstants.SYNC_MID_DISTANCE_CHUNKS) return 1;
+        return ring <= VSSConstants.SYNC_FAR_DISTANCE_CHUNKS ? 2 : 3;
     }
 }

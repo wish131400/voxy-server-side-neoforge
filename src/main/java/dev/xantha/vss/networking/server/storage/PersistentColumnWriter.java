@@ -32,6 +32,8 @@ public final class PersistentColumnWriter {
     private final Map<ResourceKey<Level>, Long2LongLinkedOpenHashMap> pendingInvalidations = new HashMap<>();
     private final Map<ResourceKey<Level>, Long2LongLinkedOpenHashMap> invalidationWatermarks = new HashMap<>();
     private final LinkedHashMap<WriteKey, PendingWrite> pendingWrites = new LinkedHashMap<>();
+    static final int INDEX_BATCH = 64;
+    private long nextIndexFlushNanos;
     private final AtomicBoolean indexFlushPending = new AtomicBoolean();
     private boolean writeDrainScheduled;
 
@@ -187,21 +189,30 @@ public final class PersistentColumnWriter {
         }
     }
 
+    static boolean indexFlushDue(int dirty, long now, long deadline) {
+        return dirty > 0 && (dirty >= INDEX_BATCH || deadline == 0 || now - deadline >= 0);
+    }
+
     private void flushIndexes(MinecraftServer server) {
-        if (persistentStore.dirtyIndexCount() == 0 || !indexFlushPending.compareAndSet(false, true)) {
+        long now = System.nanoTime();
+        if (!indexFlushDue(persistentStore.dirtyIndexCount(), now, nextIndexFlushNanos)
+                || !indexFlushPending.compareAndSet(false, true)) {
             return;
         }
         boolean submitted = diskRuntime.submitWrite(
                 VSSServerConfig.CONFIG.persistentColumnCacheWriteQueueLimit,
                 () -> {
                     try {
-                        persistentStore.flushDirtyIndexes(server, 64);
+                        persistentStore.flushDirtyIndexes(server, INDEX_BATCH);
                     } finally {
                         indexFlushPending.set(false);
                     }
                 },
                 error -> indexFlushPending.set(false));
-        if (!submitted) {
+        if (submitted) {
+            // Fixed deadline, not a sliding debounce: a busy region still reaches disk.
+            nextIndexFlushNanos = now + 250_000_000L;
+        } else {
             indexFlushPending.set(false);
         }
     }

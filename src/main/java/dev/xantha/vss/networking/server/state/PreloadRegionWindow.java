@@ -48,14 +48,15 @@ public final class PreloadRegionWindow {
         }
     }
 
-    public synchronized void update(Object dimension, int centerRegionX, int centerRegionZ, int maxRegionRing) {
+    /** True only for a replacement window; sliding windows share outstanding scans. */
+    public synchronized boolean update(Object dimension, int centerRegionX, int centerRegionZ, int maxRegionRing) {
         maxRegionRing = Math.max(0, maxRegionRing);
         if (!initialized
                 || this.dimension == null
                 || !this.dimension.equals(dimension)
                 || this.maxRegionRing != maxRegionRing) {
             reset(dimension, centerRegionX, centerRegionZ, maxRegionRing);
-            return;
+            return true;
         }
 
         int oldMinRegionX = minRegionX;
@@ -71,7 +72,7 @@ public final class PreloadRegionWindow {
                 && newMinRegionZ == oldMinRegionZ
                 && newMaxRegionZ == oldMaxRegionZ) {
             expireCoveredRegions();
-            return;
+            return false;
         }
 
         int overlapMinRegionX = Math.max(oldMinRegionX, newMinRegionX);
@@ -80,7 +81,7 @@ public final class PreloadRegionWindow {
         int overlapMaxRegionZ = Math.min(oldMaxRegionZ, newMaxRegionZ);
         if (overlapMinRegionX > overlapMaxRegionX || overlapMinRegionZ > overlapMaxRegionZ) {
             reset(dimension, centerRegionX, centerRegionZ, maxRegionRing);
-            return;
+            return true;
         }
 
         this.centerRegionX = centerRegionX;
@@ -98,6 +99,7 @@ public final class PreloadRegionWindow {
         collectRegionRectangle(enteredRegions, overlapMinRegionX, overlapMaxRegionX, oldMaxRegionZ + 1, newMaxRegionZ);
         addRegionsOrdered(enteredRegions, centerRegionX, centerRegionZ);
         reorderRegions(centerRegionX, centerRegionZ);
+        return false;
     }
 
     public synchronized PlayerRequestState.PreloadRegion poll() {

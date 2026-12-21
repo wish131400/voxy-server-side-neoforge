@@ -6,6 +6,14 @@ import static org.mockito.Mockito.*;
 import static dev.xantha.vss.networking.server.generation.GenerationTickBudget.SnapshotSource.*;
 
 import dev.xantha.vss.config.VSSServerConfig;
+import dev.xantha.vss.common.VSSConstants;
+import dev.xantha.vss.networking.VSSNetworking;
+import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
+import dev.xantha.vss.networking.server.runtime.ServerLifecycleGuard;
+import dev.xantha.vss.networking.server.sending.ColumnDeliveryService;
+import dev.xantha.vss.networking.server.sending.GeneratedColumnFlusher;
+import dev.xantha.vss.networking.server.state.PlayerRequestRegistry;
+import dev.xantha.vss.networking.server.state.PlayerRequestState;
 import java.lang.reflect.*;
 import java.util.*;
 import java.util.concurrent.*;
@@ -226,6 +234,106 @@ class GenerationBudgetIntegrationTest {
         }
     }
 
+    @Test
+    void dedicatedMovementDropsOnlyExpiredListenersBeforeSpendingAStart() throws Exception {
+        try (Fixture f = new Fixture()) {
+            ServerPlayer moved = f.queueLivePlayer();
+            UUID near = UUID.randomUUID();
+            f.playerAtOrigin(near);
+            assertTrue(f.service.submitGeneration(near, null, 2, f.level, 16, 16, 0));
+            assertTrue(f.service.submitGeneration(f.regular, null, 3, f.level, 16, 15, 0));
+            when(moved.getBlockX()).thenReturn(-1);
+            var results = f.service.tick(f.server);
+            assertEquals(2, results.size());
+            assertTrue(results.stream().allMatch(r -> r.radiusLimited() && !r.notGenerated()
+                    && r.playerUuid().equals(f.regular)));
+            assertEquals(List.of(1, 3), results.stream().map(r -> r.requestId()).sorted().toList());
+            assertTrue(f.queued.isEmpty());
+            assertEquals(1, f.active.size());
+            assertEquals(1, field("startsThisTick").getInt(f.service));
+            assertEquals(Map.of(), field("perPlayerQueuedCount").get(f.service));
+            assertEquals(Map.of(near, 1), field("perPlayerActiveCount").get(f.service));
+            f.service.cancelRequest(near, 2);
+            f.assertNoRequests();
+            assertTrue(f.service.tick(f.server).isEmpty());
+        }
+    }
+
+    @Test
+    void promotionBetweenTicksRechecksDistanceAndPreservesChunky() throws Exception {
+        try (Fixture f = new Fixture()) {
+            ServerPlayer moved = f.queueLivePlayer();
+            assertTrue(f.service.submitGeneration(f.chunky, null, 2, f.level, 16, 16, 0));
+            when(moved.getBlockZ()).thenReturn(-1);
+            f.service.removePlayer(UUID.randomUUID());
+            assertEquals(Map.of(f.chunky, 1), field("perPlayerActiveCount").get(f.service));
+            assertEquals(Map.of(), field("perPlayerQueuedCount").get(f.service));
+            var results = f.service.tick(f.server);
+            assertEquals(1, results.size());
+            assertTrue(results.getFirst().radiusLimited());
+            assertEquals(1, results.getFirst().requestId());
+            f.service.cancelRequest(f.chunky, 2);
+            f.assertNoRequests();
+        }
+    }
+
+    @Test
+    void offThreadPromotionWaitsForMainThreadWithoutReadingPosition() throws Exception {
+        try (Fixture f = new Fixture()) {
+            ServerPlayer moved = f.queueLivePlayer();
+            when(moved.getBlockZ()).thenReturn(-1);
+            clearInvocations(moved);
+            when(f.server.isSameThread()).thenReturn(false);
+            f.service.removePlayer(UUID.randomUUID());
+            verifyNoInteractions(moved);
+            assertEquals(1, f.queued.size());
+            when(f.server.isSameThread()).thenReturn(true);
+            assertTrue(f.service.tick(f.server).getFirst().radiusLimited());
+            assertEquals(0, field("startsThisTick").getInt(f.service));
+            f.assertNoRequests();
+        }
+    }
+
+    @Test
+    void radiusExpiryClearsRequestAndSendsOneRetryableResponse() throws Exception {
+        try (Fixture f = new Fixture(); var network = mockStatic(VSSNetworking.class)) {
+            PlayerRequestState state = new PlayerRequestState();
+            long pos = ChunkPos.asLong(16, 16);
+            assertTrue(state.beginRequest(1, Level.OVERWORLD, pos));
+            ServerPlayer moved = f.queueLivePlayer(state);
+            when(moved.getBlockX()).thenReturn(-1);
+            PlayerRequestRegistry registry = new PlayerRequestRegistry();
+            registry.put(f.regular, state);
+            var flusher = new GeneratedColumnFlusher(registry, f.service, null, null,
+                    mock(ChunkyGenerationService.class), mock(ServerLifecycleGuard.class), mock(ColumnDeliveryService.class));
+            flusher.flush(f.server);
+            flusher.flush(f.server);
+            assertTrue(f.service.diagnostics().contains("queuedAnchorDrops=1"));
+            network.verify(() -> VSSNetworking.sendToPlayer(eq(moved), argThat(payload ->
+                    payload instanceof BatchResponseS2CPayload response && response.count() == 1
+                            && response.requestIds()[0] == 1 && response.responseTypes()[0] == VSSConstants.RESPONSE_RATE_LIMITED)));
+            network.verifyNoMoreInteractions();
+            assertFalse(state.isActiveRequest(1));
+            assertTrue(state.beginRequest(2, Level.OVERWORLD, pos));
+            f.assertNoRequests();
+        }
+    }
+
+    @Test
+    void integratedQueueAndAlreadyStartedTicketsKeepSyncDistance() throws Exception {
+        try (Fixture f = new Fixture()) {
+            ServerPlayer moved = f.queueLivePlayer();
+            when(f.server.isDedicatedServer()).thenReturn(false);
+            when(moved.getBlockX()).thenReturn(-1);
+            assertTrue(f.service.tick(f.server).isEmpty());
+            assertEquals(1, f.active.size());
+            when(f.server.isDedicatedServer()).thenReturn(true);
+            when(moved.getBlockX()).thenReturn(-17);
+            assertTrue(f.service.tick(f.server).isEmpty());
+            assertEquals(1, f.active.size());
+        }
+    }
+
     private static Class<?> nested(String name) {
         return Arrays.stream(ChunkGenerationService.class.getDeclaredClasses())
                 .filter(type -> type.getSimpleName().equals(name)).findFirst().orElseThrow();
@@ -259,6 +367,7 @@ class GenerationBudgetIntegrationTest {
         Fixture() throws Exception {
             config.enableChunkGeneration = true;
             config.generationConcurrencyLimitGlobal = 32;
+            when(server.isSameThread()).thenReturn(true);
             when(server.getTickCount()).thenAnswer(ignored -> tick.get());
             when(server.getAverageTickTimeNanos()).thenReturn(10_000_000L);
             when(server.getPlayerList()).thenReturn(mock(PlayerList.class));
@@ -278,6 +387,31 @@ class GenerationBudgetIntegrationTest {
             active = (Map<Object, Object>) field("active").get(service);
             queued = (Map<Object, Object>) field("queued").get(service);
             service.registerBackgroundOwner(chunky);
+        }
+        ServerPlayer playerAtOrigin(UUID id) {
+            ServerPlayer player = mock(ServerPlayer.class);
+            when(player.serverLevel()).thenReturn(level);
+            when(server.getPlayerList().getPlayer(id)).thenReturn(player);
+            return player;
+        }
+        ServerPlayer queueLivePlayer() {
+            return queueLivePlayer(null);
+        }
+        ServerPlayer queueLivePlayer(PlayerRequestState state) {
+            when(server.isDedicatedServer()).thenReturn(true);
+            when(chunks.getChunkNow(anyInt(), anyInt())).thenReturn(null);
+            ServerPlayer player = playerAtOrigin(regular);
+            config.generationConcurrencyLimitGlobal = 0;
+            assertTrue(service.submitGeneration(regular, state, 1, level, 16, 16, 0, true));
+            assertEquals(1, queued.size());
+            config.generationConcurrencyLimitGlobal = 32;
+            return player;
+        }
+        void assertNoRequests() throws Exception {
+            assertTrue(active.isEmpty() && queued.isEmpty());
+            for (String name : List.of("perPlayerQueuedCount", "perPlayerActiveCount", "requestIndex", "playerRequestIndex")) {
+                assertEquals(Map.of(), field(name).get(service), name);
+            }
         }
         boolean live(int request, boolean priority) {
             return service.submitLoadedColumn(regular, null, request, level, chunk, 30 + request, 40, 0L, priority);

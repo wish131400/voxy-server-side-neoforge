@@ -35,6 +35,13 @@ class LostCityTimedCacheConcurrencyTest {
         assertTrue(Files.readString(Path.of("build.gradle")).contains("vss.lostcities.mixins.json"));
     }
 
+    @Test void acceptsOnlyTheCacheTargetWithoutLookingUpBytecode() {
+        var plugin = new LostCitiesMixinPlugin();
+        String mixin = TimedCacheConcurrencyMixin.class.getName();
+        assertTrue(plugin.shouldApplyMixin(CACHE, mixin));
+        assertFalse(plugin.shouldApplyMixin("net.minecraft.world.level.Level", mixin));
+    }
+
     @TestFactory Stream<DynamicTest> releasedCachesReproduceAndPreventConcurrentCleanup() throws Exception {
         String directory = System.getProperty("vss.lostCitiesMatrix");
         Assumptions.assumeTrue(directory != null, "Supply the Lost Cities release matrix");
@@ -57,11 +64,11 @@ class LostCityTimedCacheConcurrencyTest {
                 assertEquals(legacy, LostCitiesMixinPlugin.legacyCache(node));
                 if (!legacy) {
                     byte[] before = write(node);
-                    assertFalse(LostCitiesMixinPlugin.protectLegacyCache(node));
+                    new LostCitiesMixinPlugin().postApply(CACHE, node, TimedCacheConcurrencyMixin.class.getName(), null);
                     assertArrayEquals(before, write(node), "new ConcurrentMap/pinned caches must not be rewritten");
                     return;
                 }
-                assertTrue(LostCitiesMixinPlugin.protectLegacyCache(node));
+                new LostCitiesMixinPlugin().postApply(CACHE, node, TimedCacheConcurrencyMixin.class.getName(), null);
                 byte[] protectedBytes = write(node);
                 assertTrue(LostCitiesMixinPlugin.protectLegacyCache(node));
                 assertArrayEquals(protectedBytes, write(node), "protection must be idempotent");

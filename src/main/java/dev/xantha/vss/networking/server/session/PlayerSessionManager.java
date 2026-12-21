@@ -13,10 +13,14 @@ import dev.xantha.vss.networking.VSSNetworking;
 import dev.xantha.vss.networking.payloads.HandshakeC2SPayload;
 import dev.xantha.vss.networking.payloads.SessionConfigS2CPayload;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.level.Level;
 
 /**
  * 服务端线程负责握手、协商配置、重握手与维度切换时的会话刷新。
@@ -29,6 +33,10 @@ public final class PlayerSessionManager {
     private final ExistingColumnPreloader existingColumnPreloader;
     private final Runnable onSessionActive;
     private final AtomicLong configRevision = new AtomicLong(1L);
+
+    // Server thread only. A new request supersedes any pending delivery for the same player.
+    private record PendingProfile(ResourceKey<Level> dimension, PlayerRequestState session) { }
+    private final LinkedHashMap<UUID, PendingProfile> pendingProfiles = new LinkedHashMap<>();
 
     public PlayerSessionManager(
             PlayerRequestRegistry playerRegistry,
@@ -45,6 +53,7 @@ public final class PlayerSessionManager {
         if (lifecycle.isStopping()) {
             return;
         }
+        pendingProfiles.remove(player.getUUID());
         SessionConfigS2CPayload config = configurePlayerSession(
                 player,
                 payload.protocolVersion(),
@@ -68,6 +77,7 @@ public final class PlayerSessionManager {
         if (lifecycle.isStopping()) {
             return;
         }
+        pendingProfiles.clear();
         for (UUID uuid : playerRegistry.playerIds()) {
             ServerPlayer player = server.getPlayerList().getPlayer(uuid);
             if (player != null) {
@@ -130,28 +140,33 @@ public final class PlayerSessionManager {
 
     private SessionConfigS2CPayload createSessionConfig(MinecraftServer server, boolean enabled) {
         VSSServerConfig config = VSSServerConfig.CONFIG;
+        int disabled = config.disabledSyncBands();
         return new SessionConfigS2CPayload(
                 VSSConstants.PROTOCOL_VERSION,
                 enabled && !lifecycle.isStopping(),
                 config.effectiveColumnSyncDistanceChunks(),
-                serverCapabilities(),
-                config.nearSyncRateLimitPerTick,
-                config.midSyncRateLimitPerTick,
-                config.farSyncRateLimitPerTick,
-                config.distantSyncRateLimitPerTick,
+                serverCapabilities(server.isDedicatedServer()),
+                // Keep the original four VarInts for clients without shared-window support.
+                0,
+                (disabled & 1) == 0 ? 8 : 0,
+                (disabled & 2) == 0 ? 4 : 0,
+                (disabled & 4) == 0 ? 2 : 0,
                 config.effectiveGenerationConcurrencyLimitPerPlayer(!server.isDedicatedServer()),
                 config.enableChunkGeneration,
                 config.totalBandwidthBytesPerSecond(),
                 configRevision.get());
     }
 
-    private static int serverCapabilities() {
-        int capabilities = VSSConstants.CAPABILITY_VOXEL_COLUMNS;
+    private static int serverCapabilities(boolean dedicated) {
+        int capabilities = VSSConstants.CAPABILITY_VOXEL_COLUMNS | VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW;
+        if (dedicated) capabilities |= VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY;
         if (LodByteCompression.isZstdAvailable()) {
             capabilities |= VSSConstants.CAPABILITY_ZSTD_COLUMNS;
         }
         if (VSSServerConfig.CONFIG.enablePredictionSync) {
             capabilities |= VSSConstants.CAPABILITY_PREDICTIVE_WORLDGEN;
+            if (dedicated && dev.xantha.vss.networking.server.hints.TerrainHintService.enabled(VSSServerConfig.CONFIG))
+                capabilities |= VSSConstants.CAPABILITY_TERRAIN_BATCHES;
         }
         return capabilities;
     }
@@ -163,9 +178,80 @@ public final class PlayerSessionManager {
             sendWorldgenProfile(player.server, player);
     }
 
+    public void clearWorldgenProfiles() {
+        pendingProfiles.clear();
+        WorldgenProfileHolder.clear();
+    }
+
+    public void forgetWorldgenProfile(UUID playerId) {
+        pendingProfiles.remove(playerId);
+    }
+
+    private boolean predictionEnabled() {
+        return !lifecycle.isStopping() && VSSServerConfig.CONFIG.enabled && VSSServerConfig.CONFIG.enablePredictionSync;
+    }
+
+    /** After levels and resources are ready, before the first handshake. Never warm every modded dimension. */
+    public void warmWorldgenProfile(MinecraftServer server) {
+        if (!predictionEnabled() || !server.isSameThread()) return;
+        try {
+            if (server.getLevel(Level.OVERWORLD) != null) {
+                WorldgenProfileHolder.payloadFor(server, configRevision.get(), Level.OVERWORLD);
+            }
+        } catch (RuntimeException | LinkageError failure) {
+            VSSLogger.warn("VSS worldgen prewarm failed; will retry on demand", failure);
+        }
+    }
+
     private void sendWorldgenProfile(MinecraftServer server, ServerPlayer player) {
+        UUID id = player.getUUID();
+        var dimension = player.level().dimension();
+        pendingProfiles.remove(id);
         sendWorldgenProfile(player.getGameProfile().getName(),
-                () -> WorldgenProfileHolder.payloadFor(server, configRevision.get(), player.level().dimension()),
+                () -> WorldgenProfileHolder.cachedFor(server, configRevision.get(), dimension), cached -> {
+                    if (cached != null) {
+                        VSSNetworking.sendToPlayer(player, cached);
+                    } else {
+                        var session = playerRegistry.get(id);
+                        if (session != null) pendingProfiles.put(id, new PendingProfile(dimension, session));
+                    }
+                });
+    }
+
+    /** At most one cold dimension per tick. Do not hold section-cache build state across ticks. */
+    public void tickWorldgenProfiles(MinecraftServer server) {
+        if (pendingProfiles.isEmpty()) return;
+        if (!predictionEnabled()) {
+            pendingProfiles.clear();
+            return;
+        }
+        var dimension = pendingProfiles.values().iterator().next().dimension();
+        var recipients = new ArrayList<ServerPlayer>();
+        var it = pendingProfiles.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            var request = entry.getValue();
+            if (!dimension.equals(request.dimension())) continue;
+            UUID id = entry.getKey();
+            it.remove();
+            if (!playerRegistry.isCurrent(id, request.session()) || !request.session().supportsPredictiveWorldgen()) continue;
+            var player = server.getPlayerList().getPlayer(id);
+            if (player != null && dimension.equals(player.level().dimension())) recipients.add(player);
+        }
+        if (recipients.isEmpty()) return;
+        WorldgenProfileS2CPayload profile;
+        try {
+            profile = WorldgenProfileHolder.payloadFor(server, configRevision.get(), dimension);
+        } catch (RuntimeException | LinkageError failure) {
+            VSSLogger.warn("VSS could not build worldgen profile for " + dimension.location()
+                    + "; authoritative LOD sync remains active", failure);
+            return;
+        }
+        for (var player : recipients) deliver(player, profile);
+    }
+
+    private static void deliver(ServerPlayer player, WorldgenProfileS2CPayload profile) {
+        sendWorldgenProfile(player.getGameProfile().getName(), () -> profile,
                 payload -> VSSNetworking.sendToPlayer(player, payload));
     }
 

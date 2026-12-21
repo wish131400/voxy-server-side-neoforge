@@ -28,6 +28,21 @@ class QueuedColumnSenderTest {
     }
 
     @Test
+    void exhaustedCloserPriorityDoesNotBlockNormal() {
+        var priority = batch(payload(1, 1, 0, true), true);
+        var normal = batch(payload(2, 10, 0, false), false);
+        assertSame(normal, QueuedColumnSender.chooseBatch(priority, normal, 0, 0, true, 8, 8));
+    }
+
+    @Test
+    void onlyStrictlyNewerDirtyVersionsInvalidateQueuedColumns() {
+        var queued = payload(1, 1, 0, false);
+        org.junit.jupiter.api.Assertions.assertFalse(QueuedColumnSender.superseded(queued, 0L));
+        org.junit.jupiter.api.Assertions.assertFalse(QueuedColumnSender.superseded(queued, 1L));
+        org.junit.jupiter.api.Assertions.assertTrue(QueuedColumnSender.superseded(queued, 2L));
+    }
+
+    @Test
     void equalRingUsesFairPriorityToggle() {
         PlayerRequestState.QueuedPayloadBatch priority = batch(payload(1, 4, 0, true), true);
         PlayerRequestState.QueuedPayloadBatch normal = batch(payload(2, -4, 0, false), false);

@@ -371,6 +371,16 @@ class LodRequestManagerStrictOrderTest {
         assertEquals(1, calls[0]);
         assertFalse(tracker.contains(PositionUtil.packPosition(4096,4096)));
     }
+    @Test void mapRepairRequiresKnownCleanVersionInActiveDimension() {
+        long key = PositionUtil.packPosition(-346, -2551);
+        assertFalse(manager.currentMapVersion(Level.OVERWORLD, -346, -2551, 200));
+        manager.restoreKnownColumn(key, 200);
+        assertTrue(manager.currentMapVersion(Level.OVERWORLD, -346, -2551, 200));
+        assertFalse(manager.currentMapVersion(Level.NETHER, -346, -2551, 200));
+        assertFalse(manager.currentMapVersion(Level.OVERWORLD, -346, -2551, 199));
+        manager.onDirtyColumns(new long[]{key}, new long[]{201});
+        assertFalse(manager.currentMapVersion(Level.OVERWORLD, -346, -2551, 200));
+    }
     @Test void repeatedPregenReplaysOnlyTheCurrentVersionToTheOptionalMap() {
         int[] voxels = {0}, maps = {0};
         java.util.function.BooleanSupplier primary = () -> { voxels[0]++; return true; };

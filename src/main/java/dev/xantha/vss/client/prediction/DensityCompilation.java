@@ -2,6 +2,8 @@ package dev.xantha.vss.client.prediction;
 
 import dev.xantha.vss.common.VSSLogger;
 import java.lang.ref.WeakReference;
+import java.util.Arrays;
+import java.util.IdentityHashMap;
 import java.util.concurrent.ArrayBlockingQueue;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.FutureTask;
@@ -31,13 +33,31 @@ final class DensityCompilation implements AutoCloseable {
     private volatile long retryAfter;
 
     DensityCompilation(DensityFunction... source) {
-        this.source = source.clone();
-        this.roots = new DensityFunction[source.length];
+        roots = source.clone();
+        if (!enabled) {
+            this.source = roots;
+            state = "disabled";
+            return;
+        }
+        // Preserve caller order, but emit only one dispatch case per identical root.
+        // Runtime-owned roots need neither generated fallback nor memo/context setup.
+        var unique = new DensityFunction[source.length];
+        var entries = new IdentityHashMap<DensityFunction, Root>();
         var analysis = new PredictionRawDensity();
-        boolean allExternal = source.length > 0;
-        for (int i = 0; i < source.length; i++) allExternal &= analysis.inspect(source[i]).stateful();
-        for (int i = 0; i < source.length; i++) roots[i] = enabled && !allExternal ? new Root(this, i) : source[i];
-        state = !enabled ? "disabled" : allExternal ? "external" : "deferred";
+        int count = 0;
+        for (int i = 0; i < roots.length; i++) {
+            var function = roots[i];
+            var entry = entries.get(function);
+            if (entry == null) {
+                if (analysis.inspect(function).stateful()) continue;
+                unique[count] = function;
+                entry = new Root(this, count++);
+                entries.put(function, entry);
+            }
+            roots[i] = entry;
+        }
+        this.source = Arrays.copyOf(unique, count);
+        state = count == 0 ? "external" : "deferred";
     }
 
     DensityFunction[] roots() { return roots.clone(); }

@@ -76,6 +76,8 @@ public final class PredictionPerformanceMonitor {
         var row = new java.util.LinkedHashMap<String, Object>(frames.snapshot());
         row.put("captureStartedNanos", captureStartedNanos); row.put("sampleMonotonicNanos", now); row.put("time", Instant.now().toString()); row.put("epoch", epoch);
         row.put("dimension", client.level.dimension().location().toString()); row.put("label", label); row.put("mode", mode);
+        String xaero = dev.xantha.vss.compat.ModCompat.xaeroDiagnostics();
+        if (xaero != null) row.put("xaero", xaero);
         row.put("acceptance", PredictionAcceptanceSettings.metadata());
         row.put("windowActive", client.isWindowActive()); row.put("paused", client.isPaused());
         row.put("predictionEnabled", config.enablePrediction); row.put("loadingEnabled", config.isPredictionLoadingEnabled());
@@ -92,6 +94,7 @@ public final class PredictionPerformanceMonitor {
         row.put("loading", counters); row.put("rates", PredictionPerformanceAnalysis.rates(counters, previousLoading, seconds));
         row.put("stages", PredictionPerformanceAnalysis.stages(stages, previousStages)); row.put("system", system);
         row.put("renderPath","voxy");
+        row.put("nearColumns", dev.xantha.vss.api.VSSApi.clientSession().nearColumnMetrics());
         row.put("timingDroppedQueries",PredictionPerformanceAnalysis.delta(stages,previousStages,"dropped"));
         row.put("renderer", PredictionRenderer.performanceSnapshot());
         row.put("gcMsPerSecond", PredictionPerformanceAnalysis.delta(system, previousSystem, "gcMillis") / seconds);

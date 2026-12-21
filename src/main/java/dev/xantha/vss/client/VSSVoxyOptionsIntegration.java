@@ -451,62 +451,6 @@ public final class VSSVoxyOptionsIntegration {
                             VSSVoxyOptionsIntegration::saveServerConfig),
                     sodium08IntOption(
                             configBuilder,
-                            "sync_near_rate",
-                            "vss.voxy_options.sync_near_rate",
-                            "vss.voxy_options.sync_near_rate.tooltip",
-                            "MEDIUM",
-                            VSSServerConfig.DEFAULT_NEAR_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                            1,
-                            value -> VSSServerConfig.CONFIG.nearSyncRateLimitPerTick = value,
-                            () -> VSSServerConfig.CONFIG.nearSyncRateLimitPerTick,
-                            VSSVoxyOptionsIntegration::formatNearRequestsPerTick,
-                            VSSVoxyOptionsIntegration::saveServerConfig),
-                    sodium08IntOption(
-                            configBuilder,
-                            "sync_mid_rate",
-                            "vss.voxy_options.sync_mid_rate",
-                            "vss.voxy_options.sync_mid_rate.tooltip",
-                            "MEDIUM",
-                            VSSServerConfig.DEFAULT_MID_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                            1,
-                            value -> VSSServerConfig.CONFIG.midSyncRateLimitPerTick = value,
-                            () -> VSSServerConfig.CONFIG.midSyncRateLimitPerTick,
-                            VSSVoxyOptionsIntegration::formatRequestsPerTick,
-                            VSSVoxyOptionsIntegration::saveServerConfig),
-                    sodium08IntOption(
-                            configBuilder,
-                            "sync_far_rate",
-                            "vss.voxy_options.sync_far_rate",
-                            "vss.voxy_options.sync_far_rate.tooltip",
-                            "MEDIUM",
-                            VSSServerConfig.DEFAULT_FAR_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                            1,
-                            value -> VSSServerConfig.CONFIG.farSyncRateLimitPerTick = value,
-                            () -> VSSServerConfig.CONFIG.farSyncRateLimitPerTick,
-                            VSSVoxyOptionsIntegration::formatRequestsPerTick,
-                            VSSVoxyOptionsIntegration::saveServerConfig),
-                    sodium08IntOption(
-                            configBuilder,
-                            "sync_distant_rate",
-                            "vss.voxy_options.sync_distant_rate",
-                            "vss.voxy_options.sync_distant_rate.tooltip",
-                            "MEDIUM",
-                            VSSServerConfig.DEFAULT_DISTANT_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                            1,
-                            value -> VSSServerConfig.CONFIG.distantSyncRateLimitPerTick = value,
-                            () -> VSSServerConfig.CONFIG.distantSyncRateLimitPerTick,
-                            VSSVoxyOptionsIntegration::formatRequestsPerTick,
-                            VSSVoxyOptionsIntegration::saveServerConfig),
-                    sodium08IntOption(
-                            configBuilder,
                             "dirty_broadcast_interval",
                             "vss.voxy_options.dirty_broadcast_interval",
                             "vss.voxy_options.dirty_broadcast_interval.tooltip",
@@ -890,50 +834,6 @@ public final class VSSVoxyOptionsIntegration {
                             VSSVoxyOptionsIntegration::formatMiB,
                             (VSSServerConfig config, Integer value) -> config.sendQueueBytesLimitPerPlayer = Math.multiplyExact(value, VSSServerConfig.BYTES_PER_MIB),
                             VSSServerConfig::getSendQueueBytesMiBRounded),
-                    oldIntOption(
-                            serverStorage,
-                            "vss.voxy_options.sync_near_rate",
-                            "vss.voxy_options.sync_near_rate.tooltip",
-                            "MEDIUM",
-                            VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                            1,
-                            VSSVoxyOptionsIntegration::formatNearRequestsPerTick,
-                            (VSSServerConfig config, Integer value) -> config.nearSyncRateLimitPerTick = value,
-                            config -> config.nearSyncRateLimitPerTick),
-                    oldIntOption(
-                            serverStorage,
-                            "vss.voxy_options.sync_mid_rate",
-                            "vss.voxy_options.sync_mid_rate.tooltip",
-                            "MEDIUM",
-                            VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                            1,
-                            VSSVoxyOptionsIntegration::formatRequestsPerTick,
-                            (VSSServerConfig config, Integer value) -> config.midSyncRateLimitPerTick = value,
-                            config -> config.midSyncRateLimitPerTick),
-                    oldIntOption(
-                            serverStorage,
-                            "vss.voxy_options.sync_far_rate",
-                            "vss.voxy_options.sync_far_rate.tooltip",
-                            "MEDIUM",
-                            VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                            1,
-                            VSSVoxyOptionsIntegration::formatRequestsPerTick,
-                            (VSSServerConfig config, Integer value) -> config.farSyncRateLimitPerTick = value,
-                            config -> config.farSyncRateLimitPerTick),
-                    oldIntOption(
-                            serverStorage,
-                            "vss.voxy_options.sync_distant_rate",
-                            "vss.voxy_options.sync_distant_rate.tooltip",
-                            "MEDIUM",
-                            VSSServerConfig.MIN_SYNC_RATE_LIMIT_PER_TICK,
-                            VSSServerConfig.MAX_SYNC_RATE_LIMIT_PER_TICK,
-                            1,
-                            VSSVoxyOptionsIntegration::formatRequestsPerTick,
-                            (VSSServerConfig config, Integer value) -> config.distantSyncRateLimitPerTick = value,
-                            config -> config.distantSyncRateLimitPerTick),
                     oldIntOption(
                             serverStorage,
                             "vss.voxy_options.dirty_broadcast_interval",
@@ -1432,16 +1332,6 @@ public final class VSSVoxyOptionsIntegration {
 
     private static Component formatMiB(int value) {
         return Component.translatable("vss.voxy_options.mib", value);
-    }
-
-    private static Component formatNearRequestsPerTick(int value) {
-        return value <= 0
-                ? Component.translatable("vss.voxy_options.unlimited")
-                : formatRequestsPerTick(value);
-    }
-
-    private static Component formatRequestsPerTick(int value) {
-        return Component.translatable("vss.voxy_options.requests_per_tick", value);
     }
 
     private static Component formatColumns(int value) {

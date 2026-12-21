@@ -11,6 +11,17 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class PredictionColumnVolumeTest {
+    @Test void adjacentVolumeReuseRequiresIdenticalCavesMaterialsAndFluids() {
+        var base = PredictionColumnVolume.sample(-64, 128, y -> y == 0 ? -1 : 1, id -> 0);
+        var same = PredictionColumnVolume.sample(-64, 128, y -> y == 0 ? -1 : 1, id -> 0, base);
+        assertSame(base, same);
+        assertNotSame(base, PredictionColumnVolume.sample(-64, 128, y -> 1, id -> 0, base));
+        assertNotSame(base, PredictionColumnVolume.sample(-64, 128, y -> y == 0 ? -1 : 2, id -> 0, base));
+        assertNotSame(base, PredictionColumnVolume.sample(-64, 128, y -> y == 0 ? -1 : 1, id -> 1, base));
+        assertEquals(Arrays.hashCode(new int[]{-64, 0, 1, 0, 1, 64, 1, 0}), base.hashCode());
+        assertEquals(base.hashCode(), same.hashCode());
+    }
+
     @Test void samplingPreservesEveryBlockAndFluidAndQueriesEachHeightOnce() {
         var random = new Random(731);
         for (int trial = 0; trial < 48; trial++) {
@@ -106,5 +117,19 @@ class PredictionColumnVolumeTest {
                 () -> PredictionColumnVolume.sample(Integer.MAX_VALUE - 3, 4, y -> 0, id -> 0));
         var edge = PredictionColumnVolume.sample(Integer.MAX_VALUE - 4, 4, y -> 0, id -> 0);
         assertEquals(Integer.MAX_VALUE, edge.top(0));
+    }
+
+    @Test void highestSolidPreservesCavitiesWaterAndEmptyColumns() {
+        var empty = PredictionColumnVolume.empty();
+        assertEquals(-1, empty.highestSolid());
+        assertFalse(empty.asSample().hasSurface());
+        var fluid = new PredictionColumnVolume(new int[]{-32, 0, 4, 2});
+        assertFalse(fluid.asSample().hasSurface());
+        assertEquals(-32, fluid.asSample().surfaceY());
+        var mixed = new PredictionColumnVolume(new int[]{-64,-32,1,0, -32,-20,2,1, 10,12,3,0, 12,14,2,1});
+        assertEquals(2, mixed.highestSolid());
+        assertEquals(12, mixed.asSample().surfaceY());
+        assertEquals(3, mixed.asSample().topBlockIndex());
+        assertSame(mixed, mixed.asSample().volume());
     }
 }

@@ -97,7 +97,7 @@ class PredictionSurfaceRefinementTest {
         var samples=new ClientColumnSample[]{PredictionSurfaceRefinement.basic(PredictionVoxelFixtures.sample(64))};
         var tile=new PredictionTile(key,new int[0],new int[0],samples,PredictionVoxelFixtures.flat(key,64,1,64),
                 new PredictionDepthBound(64,64),0,1,64,1);
-        var input=new PredictionSchedulePreparation.Input(layout,null,null,0,80,0,1000,-64,320,0,List.of(key),
+        var input=new PredictionSchedulePreparation.Input(PredictionNearPreload.OFF, layout,null,null,0,80,0,1000,-64,320,0,List.of(key),
                 new RenderSnapshot(Level.OVERWORLD,layout,Map.of(key,tile),Map.of()),Set.of(key),Set.of(key),Set.of(),
                 Set.of(),Set.of(),Set.of(),Set.of(),Map.of(key,64),Map.of(key,64),Map.of(),Map.of(),
                 PredictionMediumCoverage.EMPTY,false,false,false,false,Map.of(),Set.of(),Set.of(),
@@ -170,6 +170,42 @@ class PredictionSurfaceRefinementTest {
             assertTrue(sampler.sampleLodGridRequest(-16,-16,4,4,samples,true,()->true));
             assertEquals(1,calls.get());assertSame(completed,samples[3]);
             assertFalse(samples[3].surfacePending());assertTrue(samples[0].surfacePending());
+        }
+    }
+
+    @Test void staleChunkNeverEntersAnUncooperativeSurfaceBackend() {
+        var profile = new DimensionProfile(Level.OVERWORLD.location(),42,-64,384,"noise","overworld",1);
+        var calls = new AtomicInteger();
+        try (var sampler = new ClientTerrainSampler(42, profile) {
+            @Override void refineSurfaceChunk(int baseX, int baseZ, int step, int grid, ClientColumnSample[] samples,
+                    int fromX, int toX, int fromZ, int toZ, java.util.function.BooleanSupplier current) {
+                calls.incrementAndGet();
+            }
+        }) {
+            assertThrows(java.util.concurrent.CancellationException.class, () -> PredictionSurfaceRefinement.completeGrid(
+                    sampler, 0, 0, 16, 4, new ClientColumnSample[16], () -> calls.get() == 0));
+            assertEquals(1, calls.get());
+        }
+    }
+
+    @Test void interruptedStridedPatchOnlyMarksNewPointsPending() {
+        var profile = new DimensionProfile(Level.OVERWORLD.location(),42,-64,384,"noise","overworld",1);
+        var complete = completeColumn(80);
+        var samples = new ClientColumnSample[36];
+        samples[7] = samples[9] = complete;
+        try (var sampler = new PredictionSurfaceTerrainSampler(new ClientTerrainSampler(42, profile) {
+            @Override boolean sampleLodGrid(int x, int z, int step, int width, int height, ClientColumnSample[] target,
+                    int offset, int stride, boolean preview) {
+                target[offset + stride + 1] = PredictionVoxelFixtures.sample(64);
+                throw new java.util.concurrent.CancellationException();
+            }
+        })) {
+            assertThrows(java.util.concurrent.CancellationException.class,
+                    () -> sampler.sampleLodGrid(0, 0, 4, 2, 2, samples, 7, 6, true));
+            assertSame(complete, samples[7]);
+            assertSame(complete, samples[9]);
+            assertTrue(samples[14].surfacePending());
+            assertNull(samples[13]);
         }
     }
 
@@ -258,5 +294,21 @@ class PredictionSurfaceRefinementTest {
         assertNull(PredictionParentLod.reduce(input),"parent must perform its own pending hooks if children cannot finish");
         input.children()[0].samples()[0]=PredictionVoxelFixtures.sample(64);
         assertNotNull(PredictionParentLod.reduce(input));
+    }
+
+    @Test void sameGridDeltaRequiresNetProgressAcrossReplacedColumns() {
+        var key = new PredictionTileKey(Level.OVERWORLD, 0, 0, 0);
+        var done = completeColumn(80);
+        var basic = PredictionSurfaceRefinement.basic(PredictionVoxelFixtures.sample(64));
+        var samples = new ClientColumnSample[]{done, basic, basic, null};
+        var before = new PredictionTile(key, new int[0], new int[0], samples,
+                PredictionVoxelFixtures.flat(key, 2, 32, 80), new PredictionDepthBound(64, 80), 0, 1, 2, 32);
+        var changed = new ClientColumnSample[]{null, basic, done, null};
+        var after = new PredictionTile(key, new int[0], new int[0], changed,
+                PredictionVoxelFixtures.flat(key, 2, 32, 80), new PredictionDepthBound(64, 80), 0, 2, 2, 32);
+        assertFalse(PredictionSurfaceRefinement.advances(before, after));
+        changed[3] = done;
+        assertTrue(PredictionSurfaceRefinement.advances(before, after));
+        assertFalse(PredictionSurfaceRefinement.advances(after, before));
     }
 }

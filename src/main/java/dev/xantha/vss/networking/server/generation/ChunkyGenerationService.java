@@ -205,7 +205,9 @@ public final class ChunkyGenerationService {
         boolean running = !current.paused && VSSServerConfig.CONFIG.enabled
                 && VSSServerConfig.CONFIG.enableChunkGeneration
                 && (store.enabled() || IntegratedPregenBridge.supports(current.level.getServer()));
-        current.scanning = running && !current.backedUp();
+        // The scan window already shrinks to one under pressure. Import credits
+        // gate the handoff only, so the first column can be prepared while waiting.
+        current.scanning = running;
         if (current.scanning && current.queue.hasCapacity()) startCacheScanners(current);
 
         // Visit all ready work once. In-flight reads/tickets/writes never require a per-frame scan.
@@ -213,7 +215,7 @@ public final class ChunkyGenerationService {
         for (int i = 0; i < ready; i++) {
             ChunkyWorkQueue.Work work = current.ready.removeFirst();
             if (work.stage == ChunkyWorkQueue.Stage.GENERATION) {
-                if (!running || current.backedUp() || !submitGeneration(current, work)) current.ready.addLast(work);
+                if (!running || !submitGeneration(current, work)) current.ready.addLast(work);
             } else if (work.stage == ChunkyWorkQueue.Stage.PERSIST) {
                 if (!persist(current, work)) current.ready.addLast(work);
             }
@@ -430,7 +432,7 @@ public final class ChunkyGenerationService {
 
     private static Component withQueues(Job current, Component message) {
         if (!current.local) return message;
-        int ingest = ChunkyVoxyQueues.ingest();
+        int ingest = Math.max(ChunkyVoxyQueues.ingest(), ChunkyVoxyQueues.tracked());
         int saves = ChunkyVoxyQueues.saves();
         return message.copy().append(Component.translatable("vss.command.chunky.voxy",
                 ingest < 0 ? "?" : Integer.toString(ingest), saves < 0 ? "?" : Integer.toString(saves)));
@@ -440,7 +442,7 @@ public final class ChunkyGenerationService {
         String state = current.capacityPending && !current.stopped ? "checking_capacity" : current.finished ? "finished" : current.stopped ? "cancelled" : current.paused
                 || !VSSServerConfig.CONFIG.enabled || !VSSServerConfig.CONFIG.enableChunkGeneration
                 || !VSSServerConfig.CONFIG.enablePersistentColumnCache && !IntegratedPregenBridge.supports(current.level.getServer())
-                ? "paused" : "running";
+                ? "paused" : current.backedUp() ? "waiting_import" : "running";
         return withQueues(current, Component.translatable("vss.command.chunky.status", current.level.dimension().location().toString(),
                 Component.translatable("vss.command.chunky.state." + state),
                 String.format(Locale.ROOT, "%.1f", current.queue.processed() * 100.0 / current.area.columnCount()),

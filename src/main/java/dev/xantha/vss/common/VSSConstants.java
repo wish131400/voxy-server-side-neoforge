@@ -12,6 +12,11 @@ public final class VSSConstants {
     public static final int CAPABILITY_PREDICTIVE_WORLDGEN = 1 << 2;
     public static final int CAPABILITY_STRICT_LOD_ORDER = 1 << 3;
     public static final int CAPABILITY_QUEUED_ACKNOWLEDGEMENTS = 1 << 4;
+    // Server advertises that only the inner 16 rings accept live generation.
+    public static final int CAPABILITY_NEAR_GENERATION_ONLY = 1 << 5;
+    public static final int CAPABILITY_TERRAIN_HINTS = 1 << 7;
+    public static final int CAPABILITY_TERRAIN_BATCHES = 1 << 8;
+    public static final int CAPABILITY_SHARED_SYNC_WINDOW = 1 << 6;
     public static final long COLUMN_QUEUE_IDLE_TIMEOUT_NANOS = 120_000_000_000L;
     /** All distinct signed-byte section heights supported by the column format. */
     public static final int MAX_COLUMN_SECTIONS = Byte.MAX_VALUE - Byte.MIN_VALUE + 1;
@@ -34,6 +39,7 @@ public final class VSSConstants {
     public static final int ESTIMATED_COLUMN_OVERHEAD_BYTES = 25;
     public static final int LOD_DISTANCE_BUFFER = 32;
     public static final int MAX_CLIENT_LOD_DISTANCE_CHUNKS = 2048;
+    public static final int NEAR_PRELOAD_RADIUS_CHUNKS = 16;
     public static final int SYNC_NEAR_DISTANCE_CHUNKS = 32;
     public static final int SYNC_MID_DISTANCE_CHUNKS = 64;
     public static final int SYNC_FAR_DISTANCE_CHUNKS = 128;

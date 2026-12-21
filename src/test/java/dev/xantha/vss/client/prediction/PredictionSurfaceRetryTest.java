@@ -159,7 +159,10 @@ class PredictionSurfaceRetryTest {
             ((Map<PredictionTileManager.PredictionTileKey, PredictionTileManager.PredictionTile>) field(manager, "ready"))
                     .put(key, new PredictionTileManager.PredictionTile(key, heights, heights, previous, PredictionVoxelFixtures.flat(key,axis,spacing,100),
                             new PredictionDepthBound(100, 100), 0, 1, axis, spacing));
-            var vegetation = (PredictionVegetation) field(manager, "vegetation");
+            // Surface contexts are lazy; reserve work in the same instance the worker will use.
+            var initialize = PredictionTileManager.class.getDeclaredMethod("vegetationForBuild", int.class);
+            initialize.setAccessible(true);
+            var vegetation = (PredictionVegetation) initialize.invoke(manager, field(manager, "surfaceSettings"));
             Map<Long, Object> reservations = new java.util.concurrent.ConcurrentHashMap<>();
             if (legacy) {
                 var field = PredictionVegetation.class.getDeclaredField("generationJobs"); field.setAccessible(true);

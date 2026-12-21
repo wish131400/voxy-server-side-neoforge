@@ -84,6 +84,26 @@ class ClientLodSessionAdapterTest {
         assertEquals(0, adapter.getEffectiveLodDistanceChunks());
     }
 
+    @Test void nearMetricsAreImmutableSnapshotsOfTheCurrentManager() throws Exception {
+        assertTrue(adapter.nearColumnMetrics().isEmpty());
+        var first = new LodRequestManager("metrics-first", new ClientRequestTracker(ignored -> {}));
+        first.requireServerAnchor(true);
+        set("requestManager", first);
+        var before = adapter.nearColumnMetrics();
+        assertEquals("waiting", before.get("anchor"));
+        assertTrue(((java.util.Map<?, ?>) before.get("terrainHints")).containsKey("previewHits"));
+        assertThrows(UnsupportedOperationException.class, () -> before.put("updates", 42L));
+        first.onServerAnchor(new dev.xantha.vss.networking.payloads.LodAnchorS2CPayload(
+                net.minecraft.world.level.Level.OVERWORLD.location(), 12, -4, -1));
+        assertEquals(0L, before.get("updates"));
+        assertEquals(1L, adapter.nearColumnMetrics().get("updates"));
+        assertEquals("active", adapter.nearColumnMetrics().get("anchor"));
+        set("requestManager", new LodRequestManager("metrics-next", new ClientRequestTracker(ignored -> {})));
+        assertEquals(0L, adapter.nearColumnMetrics().get("updates"));
+        set("requestManager", null);
+        assertTrue(adapter.nearColumnMetrics().isEmpty());
+    }
+
     @Test void replacingOrRemovingTheRequestManagerRetractsOldReadiness() throws Exception {
         LodRequestManager first = new LodRequestManager("adapter-test", new ClientRequestTracker(ignored -> {}));
         LevelChunkSection solid = mock(LevelChunkSection.class);

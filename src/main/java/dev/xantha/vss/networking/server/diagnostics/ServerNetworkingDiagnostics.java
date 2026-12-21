@@ -36,7 +36,7 @@ public final class ServerNetworkingDiagnostics {
     }
 
     public String generationDiagnostics() {
-        return generationService.diagnostics();
+        return generationService.diagnostics() + ", " + requestStats.lodDiagnostics();
     }
 
     public Component storageDiagnostics() {
@@ -90,7 +90,7 @@ public final class ServerNetworkingDiagnostics {
                 disk.nbtReadsRejected(),
                 DirtyColumnBroadcaster.diagnostics(),
                 columnCache.diagnostics() + ", " + persistentStore.diagnostics()
-                        + ", persistentWritePending=" + diskRuntime.pendingWrites());
+                        + ", persistentWritePending=" + diskRuntime.pendingWrites()) + ", " + requestStats.lodDiagnostics();
     }
 
     public Component diagnosticsComponent(MinecraftServer server) {
@@ -124,7 +124,8 @@ public final class ServerNetworkingDiagnostics {
                 stats.diskReadMisses(),
                 stats.diskReadFailures())
                 .append(Component.literal("; "))
-                .append(diskRuntimeExtra(diskRuntime.snapshot()));
+                .append(diskRuntimeExtra(diskRuntime.snapshot()))
+                .append(Component.literal("; " + requestStats.lodDiagnostics()));
     }
 
     private static Component diskRuntimeExtra(DiskTaskRuntime.Snapshot disk) {

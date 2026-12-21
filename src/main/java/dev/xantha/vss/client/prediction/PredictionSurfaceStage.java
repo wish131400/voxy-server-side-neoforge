@@ -163,6 +163,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
                 int endX = PredictionSurfaceRefinement.end(baseX, x, step, grid);
                 int firstX = baseX + (x - VssLodLayout.SAMPLE_MARGIN) * step;
                 Result result = null;
+                ClientColumnSample last = null;
                 columns: for (int zz = z; zz < endZ; zz++) for (int xx = x; xx < endX; xx++) {
                     int i = zz * grid + xx;
                     var prior = samples[i];
@@ -177,7 +178,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
                     }
                     int bx = firstX + (xx - x) * step, bz = firstZ + (zz - z) * step;
                     if (result.biomes[(bz & 15) * 16 + (bx & 15)] == UNRESOLVED_BIOME) continue;
-                    samples[i] = sample(result, bx, bz);
+                    samples[i] = last = sample(result, bx, bz, last);
                     reused++;
                 }
                 x = endX;
@@ -187,32 +188,40 @@ final class PredictionSurfaceStage implements AutoCloseable {
         if (reused != 0) reusedGridColumns.add(reused);
     }
     ClientColumnSample sample(int x,int z) {
-        return sample(chunk(x,z),x,z);
+        return sample(chunk(x,z),x,z,null);
     }
-    private ClientColumnSample sample(Result result,int x,int z) {
+    private ClientColumnSample sample(Result result,int x,int z,ClientColumnSample last) {
         int slot = (z & 15) * 16 + (x & 15);
         var volume = result.columns[slot];
-        var sample=volume.asSample();
-        int floor=sample.hasSurface()?sample.surfaceY():context.profile().minY();
+        int index = result.biomes == null ? UNRESOLVED_BIOME : result.biomes[slot];
+        // Share only identical post-hook geometry and resolved biome. Fallback is coordinate-dependent.
+        if (index != UNRESOLVED_BIOME && last != null && last.volume() == volume && last.biomeIndex() == index) {
+            biomeSampleHits.increment();
+            return last;
+        }
+        int solid = volume.highestSolid();
+        int block = solid < 0 ? ClientColumnSample.NO_BLOCK : volume.block(solid);
+        boolean bare = block == ClientColumnSample.NO_BLOCK;
+        int floor = bare ? heights.getMinBuildHeight() : volume.top(solid);
         int water=floor,fluid=0;
-        for(int i=volume.size()-1;i>=0;i--)if(volume.fluid(i)!=0 && volume.top(i)>water) {
+        for(int i=volume.size()-1;i>(bare ? -1 : solid);i--)if(volume.fluid(i)!=0 && volume.top(i)>water) {
             water=volume.top(i);fluid=volume.fluid(i);break;
         }
-        int index = result.biomes == null ? UNRESOLVED_BIOME : result.biomes[slot];
         if (index == UNRESOLVED_BIOME) {
             biomeFallbacks.increment();
             index = context.captureBiomeIndex(context.noiseBiome(x>>2,(Math.max(floor,water)-1)>>2,z>>2),-1);
         } else {
             biomeSampleHits.increment();
         }
-        return new ClientColumnSample(floor,water,index,sample.topBlockIndex(),0,0,0,0,fluid,sample.flags(),0,
-                volume.blockAt(floor-2),volume.blockAt(floor-7),sample.surfaceBottom(),sample.lowerTop(),
-                sample.lowerBottom(),sample.spanFloor(),volume);
+        return new ClientColumnSample(floor,water,index,block,0,0,0,0,fluid,bare ? ClientColumnSample.FLAG_NO_SURFACE : 0,0,
+                volume.blockAt(floor-2),volume.blockAt(floor-7),ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN,
+                ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN,volume);
     }
     /** Hold the current chunk's result across columns, even if another worker evicts its entry. */
     void refineChunk(int baseX,int baseZ,int step,int grid,ClientColumnSample[] samples,
             int fromX,int toX,int fromZ,int toZ,java.util.function.BooleanSupplier current) {
         Result result=null;
+        ClientColumnSample last=null;
         int chunkX = 0, chunkZ = 0;
         for(int z=fromZ;z<toZ;z++)for(int x=fromX;x<toX;x++) {
             int i=z*grid+x;
@@ -224,7 +233,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
                 chunkX = bx >> 4;
                 chunkZ = bz >> 4;
             }
-            samples[i]=sample(result,bx,bz);
+            samples[i]=last=sample(result,bx,bz,last);
         }
     }
     String diagnostics() {
@@ -290,12 +299,35 @@ final class PredictionSurfaceStage implements AutoCloseable {
         try { return extractColumns(chunk, fallback); }
         finally { extractNanos.add(System.nanoTime() - started); }
     }
+    // Only valid during extraction of one finished chunk. Hooks may have changed
+    // the section palettes, so read the chunk, never the pre-hook noise page.
+    static final class SurfaceBiomes {
+        private final int[] lastY = new int[16], indices = new int[16];
+        SurfaceBiomes() { java.util.Arrays.fill(lastY, Integer.MIN_VALUE); }
+
+        int capture(ClientTerrainSampler context, ProtoChunk chunk, int x, int y, int z) {
+            int slot = (z & 3) * 4 + (x & 3);
+            if (lastY[slot] != y) {
+                indices[slot] = context.captureBiomeIndex(chunk.getNoiseBiome(x, y, z), -1);
+                lastY[slot] = y;
+            }
+            return indices[slot];
+        }
+    }
+
     private Result extractColumns(ProtoChunk chunk,boolean fallback) {
         var result=new PredictionColumnVolume[256];long bytes=48+256*8;
         var unique = new HashMap<PredictionColumnVolume,PredictionColumnVolume>();
         int[] biomes = fallback ? null : new int[256];
+        var surfaceBiomes = fallback ? null : new SurfaceBiomes();
         if (biomes != null) bytes += 16 + 256 * 4;
         int minY = heights.getMinBuildHeight();
+        // ProtoChunk reads hasOnlyAir sections as air. Trim after hooks, preserving interior gaps.
+        int low = minY, high = heights.getMaxBuildHeight();
+        while (low < high && chunk.getSection(chunk.getSectionIndex(low)).hasOnlyAir())
+            low = Math.min(high, (low & ~15) + 16);
+        while (high > low && chunk.getSection(chunk.getSectionIndex(high - 1)).hasOnlyAir())
+            high = Math.max(low, (high - 1) & ~15);
         int baseX = chunk.getPos().getMinBlockX(), baseZ = chunk.getPos().getMinBlockZ();
         var cursor = new BlockPos.MutableBlockPos();
         var registry = BuiltInRegistries.BLOCK;
@@ -313,16 +345,18 @@ final class PredictionSurfaceStage implements AutoCloseable {
             active();
             int bx = baseX + x, bz = baseZ + z;
             cursor.set(bx,minY,bz);
-            var column = PredictionColumnVolume.sample(minY, heights.getHeight(), blockAt, fluidOf);
-            if (fallback && column.size() != 0) column = context.resolveInterior(column.asSample(),bx,bz,floor).volume();
             int slot = z*16+x;
-            var shared = unique.putIfAbsent(column, column);
+            var previous = fallback || slot == 0 ? null : result[slot - 1];
+            var column = low == high ? PredictionColumnVolume.empty()
+                    : PredictionColumnVolume.sample(low, high - low, blockAt, fluidOf, previous);
+            if (fallback && column.size() != 0) column = context.resolveInterior(column.asSample(),bx,bz,floor).volume();
+            var shared = column == previous ? previous : unique.putIfAbsent(column, column);
             result[slot] = shared == null ? column : shared;
             if (shared == null) bytes += column.bytes();
             if (biomes != null) {
                 int y = ((column.size() == 0 ? minY : column.top(column.size()-1)) - 1) >> 2;
                 biomes[slot] = y >= minQuartY && y <= maxQuartY
-                        ? context.captureBiomeIndex(chunk.getNoiseBiome(bx >> 2, y, bz >> 2), -1)
+                        ? surfaceBiomes.capture(context, chunk, bx >> 2, y, bz >> 2)
                         : UNRESOLVED_BIOME;
             }
         }

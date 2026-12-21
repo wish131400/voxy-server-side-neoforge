@@ -180,6 +180,33 @@ final class XaeroMapCompat {
         }
     }
 
+    private record Probe(Object world, int x, int z, Runnable missing) {}
+    private record Repair(Object world, XaeroTileExtractor.PreparedTile tile, BooleanSupplier current) {}
+    private final java.util.ArrayDeque<Probe> probes = new java.util.ArrayDeque<>(16);
+    private final java.util.concurrent.atomic.AtomicReference<Repair> repair = new java.util.concurrent.atomic.AtomicReference<>();
+    private Runnable afterProbe;
+    private long checkedTiles, missingTiles, repairedTiles;
+
+    static void audit(ClientLevel world, int x, int z, Runnable missing) {
+        var b = instance;
+        if (b != null) b.enqueueProbe(world, x, z, missing);
+    }
+
+    void enqueueProbe(Object world, int x, int z, Runnable missing) {
+        if (probes.size() < 16 && repair.get() == null) probes.add(new Probe(world, x, z, missing));
+    }
+
+    static boolean repair(ClientLevel world, int x, int z, VoxelColumnData data, BooleanSupplier current) {
+        var b = instance;
+        if (b == null || !isActive() || b.repair.get() != null) return false;
+        var tile = XaeroTileExtractor.extract(x, z, world.getMinBuildHeight(), world.getMaxBuildHeight(), data);
+        return b.stageRepair(world, tile, current);
+    }
+
+    boolean stageRepair(Object world, XaeroTileExtractor.PreparedTile tile, BooleanSupplier current) {
+        return repair.compareAndSet(null, new Repair(world, tile, current));
+    }
+
     /** End-of-client-tick body (main client thread). */
     static void clientTick() {
         var bridge = instance;
@@ -335,12 +362,25 @@ final class XaeroMapCompat {
 
     private record WaitingRegion(long regionKey, int tiles, Outcome verdict) {}
 
+    // Render-thread only. Keep retries below the session failure latch.
+    private static final class Retry {
+        int attempts;
+        long nextPump;
+        boolean schedule(long pump) {
+            if (attempts >= 3) return false;
+            nextPump = pump + (2L << attempts++);
+            return true;
+        }
+    }
+
     private static final class PendingUpdate {
+        final Retry retry = new Retry();
+        int tileX, tileZ;
         final Object processor;
         final String worldId;
         final Object dimension;
-        final Object region;
-        final Object tileChunk;
+        Object region;
+        Object tileChunk;
         final int localTcX;
         final int localTcZ;
         final long firstTouchPump;
@@ -365,6 +405,8 @@ final class XaeroMapCompat {
     }
 
     private static final class Entry {
+        final Retry retry = new Retry();
+        XaeroTileExtractor.PreparedTile failedTile;
         volatile XaeroTileExtractor.PreparedTile tile; // replaced under queueLock (latest wins)
         final Object dimension;
         int bytes; // under queueLock
@@ -432,6 +474,8 @@ final class XaeroMapCompat {
     private void settleSessionEnd() {
         this.sessionEndPending = false;
         this.droppedUpdates.addAndGet(this.pendingUpdates.size());
+        probes.clear();
+        repair.set(null);
         this.pendingUpdates.clear();
         this.consecutiveFailures = 0;
         this.frameFlushRan = false;
@@ -645,6 +689,10 @@ final class XaeroMapCompat {
     }
 
     boolean hasQueuedForTest(int chunkX, int chunkZ) {
+        return queuedReal(chunkX, chunkZ);
+    }
+
+    private boolean queuedReal(int chunkX, int chunkZ) {
         synchronized (this.queueLock) {
             return this.queue.containsKey(((long) chunkX << 32) | (chunkZ & 0xFFFFFFFFL));
         }
@@ -691,6 +739,7 @@ final class XaeroMapCompat {
                 + ", prediction_queued=" + counterForTest("prediction_queued")
                 + ", prediction_bytes=" + counterForTest("prediction_bytes")
                 + ", written=" + this.written.get()
+                + ", audit_checked=" + checkedTiles + ", audit_missing=" + missingTiles + ", audit_written=" + repairedTiles
                 + ", skipped_loaded=" + this.skippedLoaded.get()
                 + ", defer_events=" + this.deferEvents.get()
                 + ", dropped=" + dropped
@@ -724,17 +773,32 @@ final class XaeroMapCompat {
         this.framesSinceLastPump = 0;
         boolean commitsEnabled = this.enabled.getAsBoolean();
         if (!commitsEnabled) {
+            probes.clear();
+            repair.set(null);
             clearQueue(); // the live toggle: flipping off drops the backlog immediately
             XaeroPredictionBridge.reset();
         }
+        // Version validation takes the request manager lock; never nest it under Xaero locks.
+        Repair ready = repair.get();
+        if (ready != null && !ready.current.getAsBoolean()) {
+            repair.compareAndSet(ready, null);
+            ready = null;
+        }
         synchronized (this.queueLock) {
-            if (this.queue.isEmpty() && this.predictions.isEmpty() && this.pendingUpdates.isEmpty()) return;
+            if (this.queue.isEmpty() && this.predictions.isEmpty() && this.pendingUpdates.isEmpty()
+                    && probes.isEmpty() && ready == null) return;
         }
         try {
             // No blanket failure-count reset here: commit failures are contained per
             // entry inside the drain, so the ladder returning normally proves nothing —
             // only a successful COMMIT resets the death-latch count.
-            pumpLadder(commitsEnabled);
+            afterProbe = null;
+            pumpLadder(commitsEnabled, ready);
+            if (afterProbe != null) {
+                Runnable schedule = afterProbe;
+                afterProbe = null;
+                schedule.run();
+            }
         } catch (Throwable t) {
             if (t instanceof Error err && !(t instanceof AssertionError)) throw err;
             noteFailure(t);
@@ -748,7 +812,7 @@ final class XaeroMapCompat {
      * THE anti-wrong-dimension binding: like Xaero's own writer, commits pause
      * while the user browses another dimension's map.
      */
-    private void pumpLadder(boolean commitsEnabled) throws Throwable {
+    private void pumpLadder(boolean commitsEnabled, Repair ready) throws Throwable {
         Object session = this.h.getCurrentSession.invoke();
         if (session == null || !(boolean) this.h.sessionIsUsable.invoke(session)) return;
         Object mp = this.h.getMapProcessor.invoke(session);
@@ -780,7 +844,39 @@ final class XaeroMapCompat {
             }
             tickFlush(mp, worldId, dimensionId);
             if (this.dead || !commitsEnabled) return;
-            drainEntries(mp, saveLoad, world, dimensionId);
+            boolean idle;
+            synchronized (queueLock) {
+                idle = queue.isEmpty() && predictions.isEmpty();
+            }
+            if (!idle) {
+                long start = System.nanoTime();
+                drainEntries(mp, saveLoad, world, dimensionId);
+                // A parked region must not starve the entire map. Use spare time only.
+                if (dead || System.nanoTime() - start >= pumpNanosBudget) {
+                    probes.clear();
+                    return;
+                }
+            }
+            if (ready != null) {
+                repair.compareAndSet(ready, null);
+                if (world == ready.world && !queuedReal(ready.tile.chunkX(), ready.tile.chunkZ())
+                        && commitEntry(mp, dimensionId, ready.tile, null, true) == Outcome.COMMITTED) {
+                    repairedTiles++;
+                    written.incrementAndGet();
+                    consecutiveFailures = 0;
+                }
+            } else {
+                while (!probes.isEmpty()) {
+                    Probe p = probes.removeFirst();
+                    if (p.world != world || queuedReal(p.x, p.z)) continue;
+                    checkedTiles++;
+                    if (missingTile(mp, p.x, p.z)) {
+                        missingTiles++;
+                        afterProbe = p.missing;
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -836,7 +932,9 @@ final class XaeroMapCompat {
                     progressed = true;
                     continue;
                 }
-                if (nativelyWritable(world, tile.chunkX(), tile.chunkZ())
+                if (entry.failedTile == tile && pumpCount < entry.retry.nextPump) continue;
+                if (entry.failedTile != tile) entry.retry.attempts = 0;
+                if (entry.failedTile != tile && nativelyWritable(world, tile.chunkX(), tile.chunkZ())
                         && hasValidNativeMapTile(mp, tile)) {
                     predictionStore.put(predictionRoot(mp),tile.chunkX(),tile.chunkZ(),null);
                     removeIfCurrent(pending.key(), entry, tile);
@@ -846,7 +944,7 @@ final class XaeroMapCompat {
                 }
 
                 progressed = true;
-                var outcome = commitEntry(mp, dimensionId, tile,entry.prediction);
+                var outcome = commitEntry(mp, dimensionId, tile, entry.prediction, false);
                 switch (outcome) {
                     case COMMITTED -> {
                         removeIfCurrent(pending.key(), entry, tile);
@@ -869,6 +967,10 @@ final class XaeroMapCompat {
                         continue bucketLoop;
                     }
                     case FAILED -> {
+                        if (!dead && entry.prediction == null && entry.retry.schedule(pumpCount)) {
+                            entry.failedTile = tile;
+                            continue;
+                        }
                         removeIfCurrent(pending.key(), entry, tile);
                         if (this.dead) return;
                     }
@@ -925,6 +1027,29 @@ final class XaeroMapCompat {
         }
     }
 
+    // Never load or create a region during an audit. Busy tiles are unknown, not absent.
+    boolean missingTile(Object mp, int x, int z) throws Throwable {
+        Object region = h.getLeafMapRegion.invoke(mp, SURFACE_LAYER, x >> 5, z >> 5, false);
+        if (region == null) return false;
+        synchronized (h.writerThreadPauseSync.invoke(region)) {
+            if ((boolean) h.regionIsWritingPaused.invoke(region)) return false;
+            synchronized (region) {
+                return missingInRegion(region, x, z);
+            }
+        }
+    }
+
+    private boolean missingInRegion(Object region, int x, int z) throws Throwable {
+        if ((byte) h.getLoadState.invoke(region) != 2 || !(boolean) h.isResting.invoke(region)) return false;
+        Object chunk = h.regionGetChunk.invoke(region, (x >> 2) & 7, (z >> 2) & 7);
+        if (chunk == null) return true;
+        if ((int) h.tileChunkGetLoadState.invoke(chunk) != 2) return false;
+        Object texture = h.getLeafTexture.invoke(chunk);
+        if ((boolean) h.shouldDownloadFromPBO.invoke(texture) || (boolean) h.textureShouldUpload.invoke(texture)) return false;
+        Object tile = h.getTile.invoke(chunk, x & 3, z & 3);
+        return tile == null || !(boolean) h.tileWasWrittenOnce.invoke(tile);
+    }
+
     private enum Outcome {
         COMMITTED, SKIPPED, DEFERRED_REGION, DEFERRED_TILE,
         AWAITING_REQUESTABLE, AWAITING_PARKED, AWAITING_IN_FLIGHT,
@@ -940,7 +1065,7 @@ final class XaeroMapCompat {
      * then the pixel commit. Region loads are granted after all buckets are probed.
      */
     private Outcome commitEntry(Object mp, Object dimensionId,
-                                XaeroTileExtractor.PreparedTile tile, Prediction prediction) {
+                                XaeroTileExtractor.PreparedTile tile, Prediction prediction, boolean repairOnly) {
         try {
             int chunkX = tile.chunkX();
             int chunkZ = tile.chunkZ();
@@ -949,7 +1074,7 @@ final class XaeroMapCompat {
             int localTcX = tileChunkX & 7;
             int localTcZ = tileChunkZ & 7;
             Object region = this.h.getLeafMapRegion.invoke(mp, SURFACE_LAYER,
-                    tileChunkX >> 3, tileChunkZ >> 3, true);
+                    tileChunkX >> 3, tileChunkZ >> 3, !repairOnly);
             if (region == null) return Outcome.DEFERRED_REGION;
             Object writerPause = this.h.writerThreadPauseSync.invoke(region);
             synchronized (writerPause) {
@@ -960,6 +1085,7 @@ final class XaeroMapCompat {
                 boolean createdTileChunk = false;
                 Object tileChunk = null;
                 synchronized (region) {
+                    if (repairOnly && !missingInRegion(region, chunkX, chunkZ)) return Outcome.SKIPPED;
                     byte loadState = (byte) this.h.getLoadState.invoke(region);
                     boolean proper = loadState == 2;
                     if (proper) this.h.registerVisit.invoke(region);
@@ -1275,9 +1401,12 @@ final class XaeroMapCompat {
             this.pendingUpdates.put(key, existing);
         } else {
             if (existing != null) this.droppedUnloaded.incrementAndGet();
-            this.pendingUpdates.put(key, new PendingUpdate(mp, worldId, dimensionId, region,
+            var fresh = new PendingUpdate(mp, worldId, dimensionId, region,
                     tileChunk, localTcX, localTcZ, this.pumpCount,
-                    1 << ((insideZ << 2) | insideX)));
+                    1 << ((insideZ << 2) | insideX));
+            fresh.tileX = tileChunkX;
+            fresh.tileZ = tileChunkZ;
+            this.pendingUpdates.put(key, fresh);
         }
     }
 
@@ -1340,7 +1469,7 @@ final class XaeroMapCompat {
                     || this.pumpCount - update.lastTouchPump >= this.updateIdlePumps
                     || this.pumpCount - update.firstTouchPump >= this.updateMaxDeferPumps
                     || update.stalledSincePump >= 0;
-            if (!due) continue;
+            if (!due || pumpCount < update.retry.nextPump) continue;
 
             UpdateResult result;
             if (update.processor != mp || !java.util.Objects.equals(update.worldId, worldId)) {
@@ -1359,6 +1488,8 @@ final class XaeroMapCompat {
                     removed++;
                 }
                 case DROPPED -> {
+                    if (update.processor == mp && java.util.Objects.equals(update.worldId, worldId)
+                            && update.retry.schedule(pumpCount)) continue;
                     it.remove();
                     removed++;
                     if (update.processor != mp
@@ -1374,6 +1505,7 @@ final class XaeroMapCompat {
                     }
                 }
                 case FAILED -> {
+                    if (!dead && update.retry.schedule(pumpCount)) continue;
                     it.remove();
                     removed++;
                     this.droppedUpdates.incrementAndGet();
@@ -1404,6 +1536,12 @@ final class XaeroMapCompat {
         if (args.notReadyRegions.contains(update.region)) return UpdateResult.NOT_READY;
         args.probes++;
         try {
+            // Re-resolve only after a failed refresh, never mutate a detached object.
+            if (update.retry.attempts > 0) {
+                Object live = h.getLeafMapRegion.invoke(mp, SURFACE_LAYER, update.tileX >> 3, update.tileZ >> 3, true);
+                if (live == null) return UpdateResult.DROPPED;
+                update.region = live;
+            }
             Object writerPause = this.h.writerThreadPauseSync.invoke(update.region);
             synchronized (writerPause) {
                 if ((boolean) this.h.regionIsWritingPaused.invoke(update.region)) {
@@ -1411,6 +1549,11 @@ final class XaeroMapCompat {
                     return UpdateResult.NOT_READY;
                 }
                 synchronized (update.region) {
+                    if (update.retry.attempts > 0 && (byte) h.getLoadState.invoke(update.region) == 2) {
+                        Object liveChunk = h.regionGetChunk.invoke(update.region, update.localTcX, update.localTcZ);
+                        if (liveChunk == null) return UpdateResult.DROPPED;
+                        update.tileChunk = liveChunk;
+                    }
                     if ((byte) this.h.getLoadState.invoke(update.region) != 2
                             || this.h.regionGetChunk.invoke(update.region,
                                     update.localTcX, update.localTcZ) != update.tileChunk

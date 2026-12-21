@@ -1,7 +1,11 @@
 package dev.xantha.vss.networking;
 
+import dev.xantha.vss.networking.payloads.TerrainDemandC2SPayload;
+import dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload;
+import dev.xantha.vss.networking.payloads.TerrainHintS2CPayload;
 import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.common.VSSLogger;
+import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.BandwidthUpdateC2SPayload;
 import dev.xantha.vss.networking.payloads.BatchChunkRequestC2SPayload;
 import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
@@ -63,6 +67,16 @@ public final class VSSNetworking {
                 VSSServerNetworking::handleStructureTemplateRequest);
 
         registrar.playToClient(SessionConfigS2CPayload.TYPE, SessionConfigS2CPayload.STREAM_CODEC, VSSNetworking::handleSessionConfig);
+        registrar.playToServer(TerrainDemandC2SPayload.TYPE, TerrainDemandC2SPayload.STREAM_CODEC,
+                (p, context) -> {
+                    if (context.player() instanceof ServerPlayer player)
+                        dev.xantha.vss.networking.server.hints.TerrainHintService.demand(player, p);
+                });
+        registrar.playToClient(TerrainBatchS2CPayload.TYPE, TerrainBatchS2CPayload.STREAM_CODEC,
+                (p, context) -> invokeClientHandler("handleTerrainBatch", new Class<?>[] {TerrainBatchS2CPayload.class}, p));
+        registrar.playToClient(TerrainHintS2CPayload.TYPE, TerrainHintS2CPayload.STREAM_CODEC,
+                (p, context) -> invokeClientHandler("handleTerrainHint", new Class<?>[] {TerrainHintS2CPayload.class}, p));
+        registrar.playToClient(LodAnchorS2CPayload.TYPE, LodAnchorS2CPayload.STREAM_CODEC, VSSNetworking::handleLodAnchor);
         registrar.playToClient(BatchResponseS2CPayload.TYPE, BatchResponseS2CPayload.STREAM_CODEC, VSSNetworking::handleBatchResponse);
         registrar.playToClient(DirtyColumnsS2CPayload.TYPE, DirtyColumnsS2CPayload.STREAM_CODEC, VSSNetworking::handleDirtyColumns);
         registrar.playToClient(VoxelColumnS2CPayload.TYPE, VoxelColumnS2CPayload.STREAM_CODEC, VSSNetworking::handleVoxelColumn);
@@ -130,6 +144,10 @@ public final class VSSNetworking {
 
     private static void handleSessionConfig(SessionConfigS2CPayload payload, IPayloadContext context) {
         invokeClientHandler("handleSessionConfig", new Class<?>[] {SessionConfigS2CPayload.class}, payload);
+    }
+
+    private static void handleLodAnchor(LodAnchorS2CPayload payload, IPayloadContext context) {
+        invokeClientHandler("handleLodAnchor", new Class<?>[] {LodAnchorS2CPayload.class}, payload);
     }
 
     private static void handleBatchResponse(BatchResponseS2CPayload payload, IPayloadContext context) {

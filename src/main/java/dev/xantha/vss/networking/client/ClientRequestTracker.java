@@ -23,6 +23,7 @@ final class ClientRequestTracker {
     private final LongOpenHashSet dirtyRefreshInFlight = new LongOpenHashSet();
     private final IntConsumer cancelSender;
 
+    private int syncInFlight;
     private int nextRequestId;
     private int deadlineTombstones;
 
@@ -38,6 +39,15 @@ final class ClientRequestTracker {
         requestDeadlineTimes.defaultReturnValue(Long.MIN_VALUE);
     }
 
+    int syncSize() {
+        return syncInFlight;
+    }
+
+    boolean isSyncPosition(long packed) {
+        return packed != Long.MIN_VALUE && inFlight.contains(packed) && !isGenerationPosition(packed)
+                && !isCacheProbePosition(packed) && !isDirtyRefreshPosition(packed);
+    }
+
     int track(long packed, boolean generationRequest, boolean dirtyRefreshRequest, long timeoutNanos, long nowNanos) {
         return track(packed, generationRequest, false, dirtyRefreshRequest, timeoutNanos, nowNanos);
     }
@@ -51,6 +61,7 @@ final class ClientRequestTracker {
             long nowNanos) {
         int requestId = allocateRequestId();
         inFlight.add(packed);
+        if (!generationRequest && !cacheProbeRequest && !dirtyRefreshRequest) syncInFlight++;
         if (generationRequest) {
             generationInFlight.add(packed);
         }
@@ -176,6 +187,7 @@ final class ClientRequestTracker {
         if (packed == Long.MIN_VALUE || !matches(requestId, packed)) {
             return false;
         }
+        if (isSyncPosition(packed)) syncInFlight--;
         generationInFlight.add(packed);
         refreshDeadline(requestId, timeoutNanos, nowNanos);
         return true;
@@ -236,6 +248,7 @@ final class ClientRequestTracker {
     }
 
     void clear() {
+        syncInFlight = 0;
         inFlight.clear();
         positionToRequestId.clear();
         requestIdToPosition.clear();
@@ -274,6 +287,7 @@ final class ClientRequestTracker {
             requestDeadlineTimes.remove(requestId);
         }
         requestSendTimes.remove(packed);
+        if (isSyncPosition(packed)) syncInFlight--;
         if (inFlight.remove(packed)) {
             deadlineTombstones++;
         }

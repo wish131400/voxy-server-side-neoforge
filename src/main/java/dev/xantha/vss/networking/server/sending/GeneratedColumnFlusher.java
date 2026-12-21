@@ -67,6 +67,10 @@ public final class GeneratedColumnFlusher {
                 continue;
             }
 
+            if (result.radiusLimited()) {
+                sendRateLimited(player, state, result.requestId());
+                continue;
+            }
             EncodedColumnData columnData = result.columnData();
             if (result.notGenerated() || columnData == null) {
                 sendNotGenerated(player, state, result.requestId());

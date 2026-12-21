@@ -59,6 +59,17 @@ public final class ModCompat {
         return XaeroMapCompat.replayRealColumn(level, dimension, chunkX, chunkZ, data);
     }
 
+    public static String xaeroDiagnostics() { return XaeroMapCompat.diagLine(); }
+
+    public static void auditXaero(net.minecraft.client.multiplayer.ClientLevel level, int x, int z, Runnable missing) {
+        XaeroMapCompat.audit(level, x, z, missing);
+    }
+
+    public static boolean repairXaero(net.minecraft.client.multiplayer.ClientLevel level, int x, int z,
+                                      dev.xantha.vss.api.VoxelColumnData data, java.util.function.BooleanSupplier valid) {
+        return XaeroMapCompat.repair(level, x, z, data, valid);
+    }
+
     public static boolean hasPendingXaeroMapWork() {
         return XaeroMapCompat.hasPendingWork();
     }

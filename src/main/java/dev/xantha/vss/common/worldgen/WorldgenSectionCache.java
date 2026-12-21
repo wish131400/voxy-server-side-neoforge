@@ -106,7 +106,7 @@ public final class WorldgenSectionCache {
         try {
             if (!open()) return false;
             State s = state;
-            if (s == null || s.owner.get() != owner || s.access.get() != access) state = new State(owner, access);
+            if (s == null || !s.owner.refersTo(owner) || !s.access.refersTo(access)) state = new State(owner, access);
             builder = Thread.currentThread();
             sectionHits = sectionMisses = customHits = customMisses = tagHits = tagMisses = 0;
             return true;
@@ -188,7 +188,7 @@ public final class WorldgenSectionCache {
     private static State usable(RegistryAccess access, WorldgenRegistryDependencies dependencies) {
         State s = state;
         if (s == null || bypass || !WorldgenProfileCacheConfig.SECTIONS || builder != Thread.currentThread() || !open()) return null;
-        if (access == null || s.access.get() != access || dependencies == null) return null;
+        if (access == null || !s.access.refersTo(access) || dependencies == null) return null;
         if (dependencies.access() != access) return null;
         Set<ResourceKey<? extends Registry<?>>> catalog = dependencies.catalogKeys();
         if (s.catalog == null) s.catalog = Set.copyOf(catalog);

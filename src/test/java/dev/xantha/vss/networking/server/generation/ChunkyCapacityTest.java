@@ -28,6 +28,22 @@ class ChunkyCapacityTest {
         assertTrue(rounds > 1);
     }
 
+    @Test void residualBacklogCannotStarveTheFirstImportAtLowHeadroom() {
+        ChunkyCapacity c = new ChunkyCapacity();
+        c.refresh(HEAP, 0, 24, 2, 1);
+        assertFalse(c.full());
+        c.submitted();
+        assertTrue(c.full());
+        c.refresh(HEAP, 0, 24, 2, 1);
+        assertTrue(c.full());
+        c.completed();
+        c.refresh(HEAP, 0, 24, 0, 5000);
+        assertTrue(c.full());
+        assertEquals(1, c.limit(0));
+        c.refresh(HEAP, 0, 24, 2, 1);
+        assertFalse(c.full());
+    }
+
     @Test void restoresFullWindowAndHonorsManualLimits() {
         ChunkyCapacity c = new ChunkyCapacity();
         c.refresh(HEAP, HEAP, 24, 326531, 0);

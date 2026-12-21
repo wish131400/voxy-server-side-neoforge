@@ -10,6 +10,8 @@ import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.config.VSSServerConfig;
 import dev.xantha.vss.networking.VSSNetworking;
 import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
+import dev.xantha.vss.networking.server.diagnostics.ServerRequestStats;
+import dev.xantha.vss.networking.server.dirty.DirtyColumnBroadcaster;
 import dev.xantha.vss.networking.payloads.VoxelColumnS2CPayload;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -26,6 +28,7 @@ import net.minecraft.server.level.ServerPlayer;
  * 发送前通过交付服务复核范围；停止或重置时清理自身调度状态，不关闭共享服务。
  */
 public final class QueuedColumnSender {
+    private final ServerRequestStats requestStats;
     private final ServerLifecycleGuard lifecycle;
     private final ColumnDeliveryService delivery;
     private final PlayerRequestRegistry playerRegistry;
@@ -41,7 +44,9 @@ public final class QueuedColumnSender {
             int priorityColumnsPerTick,
             long diagnosticIntervalNanos,
             ServerLifecycleGuard lifecycle,
-            ColumnDeliveryService delivery) {
+            ColumnDeliveryService delivery,
+            ServerRequestStats requestStats) {
+        this.requestStats = requestStats;
         this.lifecycle = java.util.Objects.requireNonNull(lifecycle, "lifecycle");
         this.delivery = java.util.Objects.requireNonNull(delivery, "delivery");
         this.playerRegistry = playerRegistry;
@@ -55,6 +60,7 @@ public final class QueuedColumnSender {
     }
 
     public void reset() {
+        dev.xantha.vss.networking.server.hints.TerrainHintService.reset();
         totalBandwidthLimiter.reset();
         roundRobinCursor.reset();
         priorityFirstByPlayer.clear();
@@ -87,6 +93,7 @@ public final class QueuedColumnSender {
             targets.add(new PlayerTarget(entry.getKey(), player, state, playerCx, playerCz));
         }
         if (targets.isEmpty()) {
+            dev.xantha.vss.networking.server.hints.TerrainHintService.tick(server, playerRegistry, totalBandwidthLimiter);
             return;
         }
 
@@ -126,6 +133,21 @@ public final class QueuedColumnSender {
             }
             roundRobinCursor.advance(playerOrder, index);
             index = (index + 1) % targets.size();
+        }
+        // Observe the loop exit without calling canSend again (it refills credit).
+        // Hitting a limit on the last queued part did not block any further work.
+        boolean fullRound = noSendAttempts >= targets.size();
+        if (!fullRound || sentPackets == 0) {
+            for (int i = 0; i < targets.size(); i++) {
+                if (targets.get(i).state.queuedPayloadCount() == 0) continue;
+                requestStats.recordLodPressure(fullRound, sentPackets >= VSSServerConfig.CONFIG.sendPacketsPerTick,
+                        totalBandwidthLimiter.availableBytes());
+                break;
+            }
+        }
+        if (sentPackets < VSSServerConfig.CONFIG.sendPacketsPerTick
+                && targets.stream().noneMatch(t -> t.state.queuedPayloadCount() != 0)) {
+            dev.xantha.vss.networking.server.hints.TerrainHintService.tick(server, playerRegistry, totalBandwidthLimiter);
         }
     }
 
@@ -210,6 +232,8 @@ public final class QueuedColumnSender {
             return normalBatch;
         }
 
+        // A closer but exhausted priority queue must not stall a writable normal queue.
+        if (prioritySent >= priorityColumnsPerTick) return normalBatch;
         int priorityRing = ring(priorityBatch, playerCx, playerCz);
         int normalRing = ring(normalBatch, playerCx, playerCz);
         if (priorityRing < normalRing) {
@@ -218,15 +242,17 @@ public final class QueuedColumnSender {
         if (normalRing < priorityRing) {
             return normalBatch;
         }
-        if (prioritySent >= priorityColumnsPerTick) {
-            return normalBatch;
-        }
         return priorityFirst ? priorityBatch : normalBatch;
     }
 
     private static int ring(PlayerRequestState.QueuedPayloadBatch batch, int playerCx, int playerCz) {
         VoxelColumnS2CPayload payload = batch.firstPayload().payload();
         return Math.max(Math.abs(payload.chunkX() - playerCx), Math.abs(payload.chunkZ() - playerCz));
+    }
+
+    // Once the first fragment is on the wire, finish the transfer; dirty refresh handles the next version.
+    static boolean superseded(VoxelColumnS2CPayload payload, long dirtyStamp) {
+        return dirtyStamp > 0 && dirtyStamp > payload.columnTimestamp();
     }
 
     private int sendQueuedPayloadBatch(
@@ -244,7 +270,10 @@ public final class QueuedColumnSender {
             discardQueuedBatch(state, batch);
             return 0;
         }
-        if (!isPayloadStillRelevant(player, firstPayload)) {
+        if (!isPayloadStillRelevant(player, firstPayload)
+                || !batch.hasSentPayloads() && superseded(firstPayload,
+                        DirtyColumnBroadcaster.latestDirtyTimestamp(
+                                firstPayload.dimension(), firstPayload.chunkX(), firstPayload.chunkZ()))) {
             sendBackpressured(player, requestId);
             state.clearRequest(requestId);
             discardQueuedBatch(state, batch);
@@ -270,6 +299,7 @@ public final class QueuedColumnSender {
         }
         VoxelColumnS2CPayload payload = queuedPayload.payload();
         VSSNetworking.sendQueuedToPlayer(player, payload, encoded);
+        requestStats.recordSentPart(queuedPayload.wireBytes(), payload.rawSectionBytesLength(), payload.completesRequest());
         if (payload.completesRequest()) {
             state.clearRequest(requestId);
         }

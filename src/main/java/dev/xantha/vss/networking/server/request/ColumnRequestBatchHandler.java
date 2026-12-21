@@ -117,6 +117,7 @@ public final class ColumnRequestBatchHandler {
             // future clients that accidentally set both flags.
             allowGeneration = false;
         }
+        if (allowGeneration) requestStats.recordGenerationRequested();
         long dirtyTimestamp = DirtyColumnBroadcaster.latestDirtyTimestamp(level.dimension(), cx, cz);
         boolean priorityRefresh = clientTimestamp > 0L;
         if (!priorityRefresh && state.shouldBackpressureNormalRequests()) {
@@ -248,7 +249,12 @@ public final class ColumnRequestBatchHandler {
         int playerCx = player.getBlockX() >> 4;
         int playerCz = player.getBlockZ() >> 4;
         int maxDistance = VSSServerConfig.CONFIG.effectiveColumnSyncDistanceChunks() + VSSConstants.LOD_DISTANCE_BUFFER;
-        return PositionUtil.chebyshevDistance(cx, cz, playerCx, playerCz) <= maxDistance;
+        return withinDistance(playerCx, playerCz, cx, cz, maxDistance);
+    }
+
+    static boolean withinDistance(int playerCx, int playerCz, int cx, int cz, int maxDistance) {
+        // Widen before subtraction: both coordinates are untrusted signed ints.
+        return Math.abs((long) cx - playerCx) <= maxDistance && Math.abs((long) cz - playerCz) <= maxDistance;
     }
 
     private static void logFirstColumn(ServerPlayer player, int count, int index, int cx, int cz) {

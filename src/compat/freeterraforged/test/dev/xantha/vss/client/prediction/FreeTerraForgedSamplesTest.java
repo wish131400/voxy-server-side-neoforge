@@ -52,4 +52,26 @@ class FreeTerraForgedSamplesTest {
             assertTrue(cache.diagnostics().contains("evictions=2,"));
         }
     }
+
+    @Test void gridFollowerReleasesWorkerWithoutCancellingOwner() throws Exception {
+        var computing = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var workers = Executors.newSingleThreadExecutor();
+        try (var cache = new FreeTerraForgedSamples(4)) {
+            var owner = workers.submit(() -> cache.get(3, 5, () -> {
+                computing.countDown();
+                try { assertTrue(release.await(5, TimeUnit.SECONDS)); }
+                catch (InterruptedException e) { throw new CancellationException(); }
+                return PredictionVoxelFixtures.sample(64);
+            }));
+            assertTrue(computing.await(5, TimeUnit.SECONDS));
+            PredictionGridWait.enter();
+            try {
+                var yielded = assertThrows(PredictionGridWait.class,
+                        () -> cache.get(3, 5, () -> { throw new AssertionError(); }));
+                assertFalse(yielded.ready.isDone());
+            } finally { PredictionGridWait.leave(); release.countDown(); }
+            assertSame(owner.get(5, TimeUnit.SECONDS), cache.get(3, 5, () -> { throw new AssertionError(); }));
+        } finally { release.countDown(); workers.shutdownNow(); }
+    }
 }

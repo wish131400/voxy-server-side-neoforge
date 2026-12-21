@@ -2,15 +2,17 @@ package dev.xantha.vss.client.prediction;
 
 /** Whole-footprint distance test. The promotion band starts exact work before the inner boundary. */
 final class PredictionFarPolicy {
+    // Distinct from zero (templates disabled). Shared with asynchronous work snapshots.
+    static final int TEMPLATES_ONLY = -1;
     static final int PROMOTION_BLOCKS=256;
     static final int DIRECT_BLOCKS=24*16;
     private static final int COVERAGE_LEAD=12*16;
 
     static boolean preview(PredictionVoxySource.Tile tile,double cameraX,double cameraZ,int exactRadius,boolean scoped) {
         // Terrain may still be on its first 8x8 grid. Only LODs with a final step <=16 get templates.
-        if(exactRadius<=0 || tile==null || tile.span()>1024 || tile.step()>128) return false;
+        if(exactRadius==0 || tile==null || tile.span()>1024 || tile.step()>128) return false;
         double distance=distanceSquared(cameraX,cameraZ,tile.baseX(),tile.baseZ(),tile.span());
-        if(outside(distance,exactRadius)) return !tile.approximateDecorations()
+        if(exactRadius==TEMPLATES_ONLY || outside(distance,exactRadius)) return !tile.approximateDecorations()
                 ? !tile.surfaceComplete() : tile.needsDecorationRefinement();
         // In the exact band only fill bare, bounded tiles once. Never scatter over partial real plants.
         return !scoped && distance>DIRECT_BLOCKS*DIRECT_BLOCKS && tile.span()<=PredictionWorkOrder.MAX_SURFACE_TILE_BLOCKS

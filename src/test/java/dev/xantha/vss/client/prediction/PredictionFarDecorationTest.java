@@ -153,6 +153,12 @@ class PredictionFarDecorationTest {
             assertEquals(true,publish.invoke(manager,preview,memory.tryReserveBuild(),revision,0L,true,false,false,PredictionRelief.of(preview)));
             assertEquals(false,call(manager,"farTemplatePreview",key));
             assertEquals(true,call(manager,"surfaceBuildReady",key));
+            manager.setNearPreload(280,0,32);
+            assertEquals(true,call(manager,"farRegion",key));
+            assertEquals(false,call(manager,"needsExactSurface",key));
+            assertEquals(false,call(manager,"farCompletion",key));
+            manager.setNearPreload(0,0,0);
+            assertEquals(true,call(manager,"needsExactSurface",key));
             assertEquals(true,publish.invoke(manager,exact,memory.tryReserveBuild(),revision,0L,true,true,false,PredictionRelief.of(exact)));
             assertEquals(false,call(manager,"surfaceBuildReady",key));
             try(var claim=memory.tryReserveBuild()) {

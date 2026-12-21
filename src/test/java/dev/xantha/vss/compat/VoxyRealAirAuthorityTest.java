@@ -22,6 +22,21 @@ class VoxyRealAirAuthorityTest {
     }
     @AfterEach void cleanup() { VoxyCompat.onDisconnect(); VoxyIngestTracker.reset(); }
 
+    @Test void refinementSkipsOnlyCompleteLiveColumnsAndRespectsReset() {
+        var live = VoxyRealCoverage.of(engine);
+        live.verticalRange(-2, 3);
+        live.mark(-1, -2, 3);
+        live.mark(-1, 0, 3);
+        assertFalse(VoxyCompat.coveredForRefinement(engine, live, -1, 3));
+        live.mark(-1, -1, 3);
+        assertTrue(VoxyCompat.coveredForRefinement(engine, live, -1, 3));
+        assertTrue(VoxyCompat.confirmedPredictionColumns(engine).contains(-1, 3));
+        assertFalse(VoxyCompat.confirmedPredictionColumn(engine, -1, 3));
+        assertFalse(VoxyCompat.coveredForRefinement(engine, live, 0, 3));
+        VoxyRealCoverage.reset();
+        assertFalse(VoxyCompat.coveredForRefinement(engine, live, -1, 3));
+    }
+
     @Test void firstRealColumnMustFinishBeforeItsAirCanReplacePrediction() throws Exception {
         var first = VoxyIngestTracker.begin(new Object(), -2, 3);
         var last = VoxyIngestTracker.begin(new Object(), -2, 3);

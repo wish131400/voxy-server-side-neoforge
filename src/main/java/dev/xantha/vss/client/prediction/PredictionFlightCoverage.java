@@ -13,6 +13,23 @@ final class PredictionFlightCoverage {
     private long last;
     private double speed;
     private volatile Approach approach;
+    private PredictionNearPreload.Transit transit;
+    private static final long CRUISE_HOLD = 200_000_000L;
+    private long lastCruise;
+    private double cruiseX, cruiseZ, cruiseSpeed;
+
+    PredictionNearPreload.Transit transit(double x, double z, long now) {
+        if (approach != null && speed >= 192 && now - approach.time < CRUISE_HOLD) {
+            double back = Math.min(256, speed * .25), ahead = Math.min(768, speed);
+            transit = new PredictionNearPreload.Transit(snap(x - dx * back), snap(z - dz * back),
+                    snap(x + dx * ahead), snap(z + dz * ahead));
+        } else if (speed != 0 || now - lastCruise >= CRUISE_HOLD) {
+            transit = null;
+        }
+        return transit;
+    }
+
+    private static int snap(double coordinate) { return (int)Math.round(coordinate / 64) * 64; }
 
     // Publish one coherent direction to workers. Never carry a turn or teleport into a new job.
     private record Approach(double x, double z, long time) {}
@@ -28,20 +45,31 @@ final class PredictionFlightCoverage {
         double seconds = (now-last)*1e-9;
         boolean continuous = last!=0 && seconds>0 && seconds<=.25 && distance>0;
         double rate = continuous ? distance/seconds : 0;
-        boolean cruise = continuous && speed>=96 && rate>=96 && rate<=Math.max(256,speed*2.25)
-                && x*dx+z*dz >= distance*.8 && distance<=384;
+        // Duplicate camera reads clear the instantaneous lead, not the direction of an
+        // established transit. Otherwise every other tick can reopen all local upgrades.
+        boolean bridge = speed == 0 && cruiseSpeed > 0 && now > lastCruise && now-lastCruise < CRUISE_HOLD;
+        double previous = bridge ? cruiseSpeed : speed;
+        double forward = bridge ? x*cruiseX + z*cruiseZ : x*dx + z*dz;
+        boolean cruise = continuous && previous>=96 && rate>=96 && rate<=Math.max(256,previous*2.25)
+                && forward >= distance*.8 && distance<=384;
         boolean jump = distance>128 && !cruise;
         last=now;
         speed=jump ? 0 : Math.min(rate,2400);
         dx=distance>0 ? x/distance : 0;
         dz=distance>0 ? z/distance : 0;
+        if (cruise && speed >= 192) {
+            cruiseX = dx; cruiseZ = dz; cruiseSpeed = speed; lastCruise = now;
+        } else if (distance > 0 || now-lastCruise >= CRUISE_HOLD || now < lastCruise) {
+            cruiseSpeed = 0;
+            transit = null;
+        }
         // Look ahead at most half a second, bounded to three 128-block tiles.
         double lead = Math.min(384, speed * .5);
         approach = cruise ? new Approach(dx*lead,dz*lead,now) : null;
         return jump;
     }
 
-    void reset() { approach=null; last=0; speed=0; dx=dz=0; }
+    void reset() { transit=null; approach=null; last=lastCruise=0; speed=cruiseSpeed=0; dx=dz=0; }
     boolean flying() { return speed>=96; }
     int planTolerance(VssLodLayout layout) {
         return flying() ? Math.max(128,Math.min(Math.min(512,layout.maxDistanceBlocks()/4),(int)(speed*.25))) : 128;

@@ -46,12 +46,14 @@ public final class ClientPredictionState {
     private static boolean dimensionInitializing;
     private static RustWorldgenDocument.SharedInputs connectionInputs;
     private static final Set<ResourceKey<Level>> requestedDimensions = ConcurrentHashMap.newKeySet();
+    private static final Set<ResourceKey<Level>> retriedCancellations = ConcurrentHashMap.newKeySet();
     private record PreparedProfile(ClientWorldgenProfileDecoder.Session decoder, long generation,
                                    PredictionCacheStorage storage) { }
 
     /** Immutable metadata already received from the server, for explicit reference export. */
     static WorldgenProfileS2CPayload referenceProfile() { return acceptedProfile; }
     private static final Map<CellKey, CellState> cellStates = new ConcurrentHashMap<>();
+    private static final Map<CellKey, Long> incomingColumns = new ConcurrentHashMap<>();
     private static final Map<CellKey, Long> requestTimes = new ConcurrentHashMap<>();
     private static final Map<CellKey, Long> exactAcceptedTimes = new ConcurrentHashMap<>();
     /**
@@ -158,14 +160,21 @@ public final class ClientPredictionState {
                         return;
                     }
                     // Login identity may arrive during decoding; resolve only after the session check.
-                    preparedProfile = new PreparedProfile(preparedDecoder, generation, PredictionCacheStorage.current());
+                    try {
+                        preparedProfile = new PreparedProfile(preparedDecoder, generation, PredictionCacheStorage.current());
+                    } catch (RuntimeException | Error failure) {
+                        PROFILE_DECODER.execute(preparedDecoder::close);
+                        throw failure;
+                    }
                     requestCurrentDimension(minecraft, receivedNanos);
                 });
+                decoder = null; // The queued installation now owns the session.
             } catch (java.util.concurrent.CancellationException ignored) {
-                if (decoder != null) decoder.close();
+                // Superseding a profile is not a configuration change.
             } catch (Exception failure) {
-                if (decoder != null) decoder.close();
                 if (generation == DECODE_GENERATION.get()) VSSLogger.error("VSS worldgen profile decode failed", failure);
+            } finally {
+                if (decoder != null) decoder.close();
             }
         }, PROFILE_DECODER);
     }
@@ -216,7 +225,17 @@ public final class ClientPredictionState {
                         timing.finish();
                         return;
                     }
-                    if (early != null) { earlyManager.set(null); early.close(); }
+                    if (early != null) {
+                        earlyManager.set(null);
+                        // Either the pending install rejects and closes it, or the client
+                        // removes the published manager. Never close a live entry on this worker.
+                        minecraft.execute(() -> {
+                            if (MANAGERS.remove(dimension, early)) {
+                                early.close();
+                                profileReady = !MANAGERS.isEmpty();
+                            }
+                        });
+                    }
                     PredictionDiskCache cache = prepared.storage() == null ? null : prepared.storage().open(sampler);
                     PredictionTileManager manager;
                     try { manager = new PredictionTileManager(dimension, sampler, PredictionMemoryBudget.SHARED, cache); }
@@ -264,6 +283,11 @@ public final class ClientPredictionState {
                     });
                 });
             } catch (java.util.concurrent.CancellationException ignored) {
+                // Allow one retry per level, not an unbounded decode loop on each tick.
+                minecraft.execute(() -> {
+                    if (active.getAsBoolean() && !MANAGERS.containsKey(key) && retriedCancellations.add(key))
+                        requestedDimensions.remove(key);
+                });
             } catch (Exception failure) {
                 if (active.getAsBoolean())
                     VSSLogger.error("VSS prediction dimension initialization failed: " + key.location(), failure);
@@ -388,6 +412,8 @@ public final class ClientPredictionState {
                 Math.max(nearChunks, voxyRender));
         PredictionTileManager manager = MANAGERS.get(level.dimension());
         if (manager != null) {
+            manager.setNearPreload(player.getBlockX() >> 4, player.getBlockZ() >> 4,
+                    VSSApi.clientSession().nearPreloadRadiusChunks());
             manager.connectVoxy();
             captureLocalColumns(level, manager);
             manager.serviceCaptures();
@@ -408,7 +434,7 @@ public final class ClientPredictionState {
         requestTimes.forEach((key, started) -> {
             if (now - started > REQUEST_STATE_TIMEOUT_NANOS) {
                 cellStates.remove(key, CellState.REQUESTED);
-                requestTimes.remove(key, started);
+                if (requestTimes.remove(key, started)) incomingColumns.remove(key);
             }
         });
     }
@@ -443,11 +469,32 @@ public final class ClientPredictionState {
         }
     }
 
+    public static void noteIncomingColumn(ResourceKey<Level> dimension, long packed, long now) {
+        CellKey key = new CellKey(dimension, packed);
+        if (requestTimes.containsKey(key)) {
+            incomingColumns.putIfAbsent(key, now);
+            if (!requestTimes.containsKey(key)) incomingColumns.remove(key, now);
+        }
+    }
+
+    // This is a scheduling hint only, never render ownership. An incomplete 4x4
+    // footprint must still refine normally, even if 15 columns are on the way.
+    static boolean arrivingFootprint(ResourceKey<Level> dimension, int x, int z, long now) {
+        if (dimension == null) return false;
+        for (int dz = 0; dz < 4; dz++) for (int dx = 0; dx < 4; dx++) {
+            if (exactCoverage.contains(dimension, x + dx, z + dz)) continue;
+            Long start = incomingColumns.get(new CellKey(dimension, PositionUtil.packPosition(x + dx, z + dz)));
+            if (start == null || now - start >= 450_000_000L) return false;
+        }
+        return true;
+    }
+
     public static void releaseRequested(ResourceKey<Level> dimension, int chunkX, int chunkZ) {
         if (dimension != null) {
             CellKey key = new CellKey(dimension, PositionUtil.packPosition(chunkX, chunkZ));
             cellStates.remove(key, CellState.REQUESTED);
             requestTimes.remove(key);
+            incomingColumns.remove(key);
         }
     }
 
@@ -502,6 +549,7 @@ public final class ClientPredictionState {
                 exactCoverageChanged(dimension, chunkX, chunkZ);
             }
             requestTimes.remove(key);
+            incomingColumns.remove(key);
         }
     }
 
@@ -719,6 +767,7 @@ public final class ClientPredictionState {
                 CellKey key = new CellKey(dimension, packed);
                 cellStates.put(key, CellState.DIRTY);
                 requestTimes.remove(key);
+                incomingColumns.remove(key);
                 // Keep the exact-coverage entry: a dirty chunk still renders
                 // its previous data through Voxy while the refresh is in
                 // flight.  Dropping the entry here flipped the cell back to
@@ -811,6 +860,7 @@ public final class ClientPredictionState {
         LEVEL_GENERATION.incrementAndGet();
         dimensionInitializing = false;
         requestedDimensions.clear();
+        retriedCancellations.clear();
         for (PredictionTileManager manager : MANAGERS.values()) manager.close();
         MANAGERS.clear();
         profileReady = false;
@@ -858,6 +908,7 @@ public final class ClientPredictionState {
         preparedProfile = null;
         dimensionInitializing = false;
         requestedDimensions.clear();
+        retriedCancellations.clear();
         if (oldProfile != null) PROFILE_DECODER.execute(oldProfile.decoder()::close);
         PredictionRenderer.resetOcclusion();
         for (PredictionTileManager manager : MANAGERS.values()) {
@@ -876,6 +927,7 @@ public final class ClientPredictionState {
         exactCoverageRemovalRevision.incrementAndGet();
         exactCoverageRevision.incrementAndGet();
         exactAcceptedTimes.clear();
+        incomingColumns.clear();
         requestTimes.clear();
     }
 

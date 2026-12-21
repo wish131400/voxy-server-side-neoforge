@@ -13,7 +13,6 @@
 /vss bandwidth get
 /vss bandwidth set_mbps <mbps>
 /vss queue get
-/vss request_limits get
 /vss distance get
 /vss generation get
 /vss generation stats

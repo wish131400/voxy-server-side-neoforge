@@ -21,12 +21,23 @@ class OptionalClientNetworkingTest {
         }
     }
     @Test
+    void anchorRefreshIsIndependentOfRequestsAndTracksDimension() {
+        var state = new dev.xantha.vss.networking.server.state.PlayerRequestState();
+        var overworld = net.minecraft.world.level.Level.OVERWORLD;
+        assertTrue(state.updateAnchor(overworld, 0, 0, 0));
+        assertFalse(state.updateAnchor(overworld, 0, 0, 19));
+        assertTrue(state.updateAnchor(overworld, 0, 0, 20));
+        assertTrue(state.updateAnchor(overworld, -1, 0, 21));
+        assertTrue(state.updateAnchor(net.minecraft.world.level.Level.NETHER, -1, 0, 22));
+    }
+
+    @Test
     void everyPayloadIsOptionalWhileItsProtocolVersionStaysExact() {
         try (var registry = mockStatic(net.neoforged.neoforge.network.registration.NetworkRegistry.class)) {
             VSSNetworking.register(new net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent());
             registry.verify(() -> net.neoforged.neoforge.network.registration.NetworkRegistry.register(
                     any(), any(), any(), anyList(), any(),
-                    eq(Integer.toString(VSSConstants.PROTOCOL_VERSION)), eq(true)), times(18));
+                    eq(Integer.toString(VSSConstants.PROTOCOL_VERSION)), eq(true)), times(19));
             registry.verifyNoMoreInteractions();
         }
     }

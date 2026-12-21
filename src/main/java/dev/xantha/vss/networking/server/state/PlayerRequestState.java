@@ -37,6 +37,21 @@ public final class PlayerRequestState {
     private final BandwidthLimiter personalBandwidthLimiter = new BandwidthLimiter(System::nanoTime);
     private long priorityBytesSent;
     private int clientCapabilities;
+    private ResourceKey<Level> anchorDimension;
+    private int anchorX, anchorZ, anchorTick;
+
+    // Server thread only. Refresh even without incoming requests: a stationary client may
+    // have exhausted every read while waiting for the server to catch up.
+    public boolean updateAnchor(ResourceKey<Level> dimension, int x, int z, int tick) {
+        if (dimension.equals(anchorDimension) && x == anchorX && z == anchorZ && tick - anchorTick < 20) {
+            return false;
+        }
+        anchorDimension = dimension;
+        anchorX = x;
+        anchorZ = z;
+        anchorTick = tick;
+        return true;
+    }
 
     public synchronized void cancel(int requestId) {
         boolean removedQueued = sendQueue.cancel(requestId);
@@ -180,8 +195,19 @@ public final class PlayerRequestState {
         return (clientCapabilities & VSSConstants.CAPABILITY_QUEUED_ACKNOWLEDGEMENTS) != 0;
     }
 
-    public synchronized void addPreloadColumns(ArrayList<PersistentColumnLodStore.ExistingColumn> columns) {
-        preloadColumnFrontier.addColumns(columns);
+    // A disjoint move replaces both queues. Old disk callbacks must not insert old columns
+    // or retire a new scan at the same ring. Shared live reads still complete independently.
+    private long preloadEpoch;
+
+    private void retirePreloadWindow() {
+        preloadEpoch++;
+        preloadColumnFrontier.clear();
+    }
+
+    public synchronized boolean currentPreload(long epoch) { return epoch == preloadEpoch; }
+
+    public synchronized void addPreloadColumns(long epoch, ArrayList<PersistentColumnLodStore.ExistingColumn> columns) {
+        if (currentPreload(epoch)) preloadColumnFrontier.addColumns(columns);
     }
 
     public synchronized void addPreloadColumn(PreloadColumn column) {
@@ -192,20 +218,22 @@ public final class PlayerRequestState {
         return preloadColumnFrontier.pollFrontierColumn(playerCx, playerCz, ringSlack);
     }
 
-    public synchronized void beginPreloadColumnRead() {
+    public synchronized long beginPreloadColumnRead() {
         preloadColumnFrontier.beginColumnRead();
+        return preloadEpoch;
     }
 
-    public synchronized void finishPreloadColumnRead() {
-        preloadColumnFrontier.finishColumnRead();
+    public synchronized void finishPreloadColumnRead(long epoch) {
+        if (currentPreload(epoch)) preloadColumnFrontier.finishColumnRead();
     }
 
-    public synchronized void beginPreloadRegionScan(int minimumChunkDistance) {
+    public synchronized long beginPreloadRegionScan(int minimumChunkDistance) {
         preloadColumnFrontier.beginRegionScan(minimumChunkDistance);
+        return preloadEpoch;
     }
 
-    public synchronized void finishPreloadRegionScan(int minimumChunkDistance) {
-        preloadColumnFrontier.finishRegionScan(minimumChunkDistance);
+    public synchronized void finishPreloadRegionScan(long epoch, int minimumChunkDistance) {
+        if (currentPreload(epoch)) preloadColumnFrontier.finishRegionScan(minimumChunkDistance);
     }
 
     public synchronized int preloadColumnCount() {
@@ -229,11 +257,12 @@ public final class PlayerRequestState {
     }
 
     public synchronized void resetPreloadRegions(ResourceKey<Level> dimension, int centerRegionX, int centerRegionZ, int maxRegionRing) {
+        retirePreloadWindow();
         preloadRegionWindow.reset(dimension, centerRegionX, centerRegionZ, maxRegionRing);
     }
 
     public synchronized void updatePreloadRegions(ResourceKey<Level> dimension, int centerRegionX, int centerRegionZ, int maxRegionRing) {
-        preloadRegionWindow.update(dimension, centerRegionX, centerRegionZ, maxRegionRing);
+        if (preloadRegionWindow.update(dimension, centerRegionX, centerRegionZ, maxRegionRing)) retirePreloadWindow();
     }
 
     public synchronized PreloadRegion pollPreloadRegion() {
@@ -324,6 +353,14 @@ public final class PlayerRequestState {
         return (clientCapabilities & dev.xantha.vss.common.VSSConstants.CAPABILITY_ZSTD_COLUMNS) != 0;
     }
 
+    public synchronized boolean supportsTerrainBatches() {
+        return supportsTerrainHints() && (clientCapabilities & dev.xantha.vss.common.VSSConstants.CAPABILITY_TERRAIN_BATCHES) != 0;
+    }
+
+    public synchronized boolean supportsTerrainHints() {
+        return supportsPredictiveWorldgen() && (clientCapabilities & dev.xantha.vss.common.VSSConstants.CAPABILITY_TERRAIN_HINTS) != 0;
+    }
+
     public synchronized boolean supportsPredictiveWorldgen() {
         return (clientCapabilities & dev.xantha.vss.common.VSSConstants.CAPABILITY_PREDICTIVE_WORLDGEN) != 0;
     }
@@ -333,7 +370,7 @@ public final class PlayerRequestState {
         requestPositions.clear();
         activePositions.clear();
         sendQueue.clear();
-        preloadColumnFrontier.clear();
+        retirePreloadWindow();
         preloadRegionWindow.clear();
         clientKnownColumns.clear();
         priorityBytesSent = 0L;

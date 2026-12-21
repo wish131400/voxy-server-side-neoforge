@@ -34,9 +34,12 @@ class ColumnPayloadSplitterTest {
 
     @Test
     void oversizedEncodedColumnUsesLengthManifestWithoutParsingSections() {
-        byte[] raw = new byte[1 + 5000 + 5000];
-        raw[0] = 2;
-        Arrays.fill(raw, 1, raw.length, (byte) 0x7F);
+        byte[] raw = new byte[1 + 5000 + 3000 + 2000];
+        raw[0] = 3;
+        Arrays.fill(raw, 1, 5001, (byte) 11);
+        Arrays.fill(raw, 5001, 8001, (byte) 22);
+        Arrays.fill(raw, 8001, raw.length, (byte) 33);
+        byte[] original = raw.clone();
         EncodedColumnData encoded = new EncodedColumnData(
                 2,
                 3,
@@ -46,8 +49,8 @@ class ColumnPayloadSplitterTest {
                 9L,
                 EncodedColumnData.SCHEMA_VERSION,
                 true,
-                new int[] {-1, 0},
-                new int[] {5000, 5000},
+                new int[] {-1, 0, 2},
+                new int[] {5000, 3000, 2000},
                 EncodedColumnData.crc32c(raw));
         VoxelColumnS2CPayload payload = new VoxelColumnS2CPayload(5, Level.OVERWORLD, encoded)
                 .withTransferMetadata(7L, 0, 1, encoded.sectionYs());
@@ -59,7 +62,18 @@ class ColumnPayloadSplitterTest {
                 false);
 
         assertEquals(2, parts.size());
-        assertEquals(1, parts.get(0).partCount() - 1);
-        assertArrayEquals(new int[] {-1, 0}, parts.get(1).replacementSectionYs());
+        assertEquals(2, parts.get(0).partCount());
+        byte[] first = new byte[5001];
+        first[0] = 2;
+        Arrays.fill(first, 1, 2001, (byte) 33);
+        Arrays.fill(first, 2001, first.length, (byte) 22);
+        byte[] second = new byte[5001];
+        second[0] = 1;
+        Arrays.fill(second, 1, second.length, (byte) 11);
+        assertArrayEquals(first, parts.get(0).decompressedSections());
+        assertArrayEquals(second, parts.get(1).decompressedSections());
+        assertArrayEquals(original, raw);
+        assertArrayEquals(new int[0], parts.get(0).replacementSectionYs());
+        assertArrayEquals(new int[] {-1, 0, 2}, parts.get(1).replacementSectionYs());
     }
 }

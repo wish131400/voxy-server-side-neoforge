@@ -6,6 +6,18 @@ import java.util.Map;
 import org.junit.jupiter.api.Test;
 
 class PredictionPerformanceAnalysisTest {
+    @Test void separatesNeighborInvalidationsFromActualMeshQueues() {
+        var before = Map.of("voxyOverlay", Map.of("meshTasksQueued", Map.of("nativeSectionEvent", 4),
+                "neighborRefreshes", 6, "neighborAlreadyDirty", 9));
+        var after = Map.of("voxyOverlay", Map.of("meshTasksQueued", Map.of("nativeSectionEvent", 10),
+                "neighborRefreshes", 10, "neighborAlreadyDirty", 19));
+        var rates = PredictionPerformanceAnalysis.rates(after, before, 2);
+        assertEquals(3.0, rates.get("meshQueued/nativeSectionEventPerSecond"));
+        assertEquals(2.0, rates.get("neighborRefreshesPerSecond"));
+        assertEquals(5.0, rates.get("neighborAlreadyDirtyPerSecond"));
+        assertFalse(rates.containsKey("meshQueued/predictionNotificationPerSecond"));
+    }
+
     @Test void separatesNativeGridAndJavaWaitAcrossSamplerReset() {
         var before = Map.of("gridNanos", 0L, "nativeNanos", 0L, "terrainSampling", Map.of("nativeRawNanos", 0L,
                 "surfaceChunks", Map.of("waitNanos", 0L, "biomeFillNanos", 0L, "waits", 0L)));
@@ -40,6 +52,23 @@ class PredictionPerformanceAnalysisTest {
         var idle = PredictionPerformanceAnalysis.rates(after, after, 2);
         assertFalse(idle.containsKey("meshQueuedPerEffectiveUpload"));
         assertFalse(idle.containsKey("compositionCacheHitRate"));
+    }
+
+    @Test void meshRatiosUseSeparateQueueAndClassifiedCompletionWindows() {
+        var before = Map.of("voxyOverlay", Map.of("meshTasksQueuedTotal", 100, "meshResults", Map.of(
+                "meshTasksQueuedWhilePending", 20, "meshEffectiveUploads", 10, "meshEmptyResults", 2,
+                "meshSupersededResults", 1, "meshRejectedResults", 4)));
+        var after = Map.of("voxyOverlay", Map.of("meshTasksQueuedTotal", 120, "meshResults", Map.of(
+                "meshTasksQueuedWhilePending", 25, "meshEffectiveUploads", 15, "meshEmptyResults", 4,
+                "meshSupersededResults", 3, "meshRejectedResults", 5, "meshUnclassifiedResults", 40)));
+        var rates = PredictionPerformanceAnalysis.rates(after, before, 1);
+        assertEquals(0.25, rates.get("meshRequeueWhilePendingRate"));
+        assertEquals(0.3, rates.get("meshDiscardedClassifiedRate"));
+        for (var end : List.of(before, after)) {
+            var idle = PredictionPerformanceAnalysis.rates(end, after, 1);
+            assertFalse(idle.containsKey("meshRequeueWhilePendingRate"));
+            assertFalse(idle.containsKey("meshDiscardedClassifiedRate"));
+        }
     }
 
     @Test void actualHitchesRemainVisibleAndEmptyIntervalsCannotInventFps() {

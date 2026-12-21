@@ -35,19 +35,38 @@ public final class PredictionTerrainBackends {
     }
     static Optional<ClientTerrainSampler> open(DimensionProfile profile, long seed,
             RegistryAccess registries, ClientWorldgenRegistries worldgen, RustWorldgenDocument.SharedInputs inputs) {
+        // Direct callers have no session token: cancellation must propagate.
+        return open(profile, seed, registries, worldgen, inputs, null);
+    }
+
+    static Optional<ClientTerrainSampler> open(DimensionProfile profile, long seed, RegistryAccess registries,
+            ClientWorldgenRegistries worldgen, RustWorldgenDocument.SharedInputs inputs,
+            java.util.function.BooleanSupplier active) {
         for (PredictionTerrainBackend backend : BACKENDS) {
+            if (active != null) ClientWorldgenProfileDecoder.checkActive(active);
+            String id = backend.id();
+            ClientTerrainSampler sampler;
             try {
-                Optional<ClientTerrainSampler> result = backend.open(profile, seed, registries, worldgen, inputs);
-                if (result.isPresent()) {
-                    result.get().terrainBackendOverride(backend.id());
-                    return result;
-                }
+                sampler = backend.open(profile, seed, registries, worldgen, inputs).orElse(null);
             } catch (java.util.concurrent.CancellationException cancelled) {
-                throw cancelled;
+                if (active == null || Thread.currentThread().isInterrupted() || !active.getAsBoolean()) throw cancelled;
+                dev.xantha.vss.common.VSSLogger.warn("VSS optional terrain backend cancelled: " + id, cancelled);
+                continue;
             } catch (RuntimeException | LinkageError failure) {
-                dev.xantha.vss.common.VSSLogger.warn("VSS optional terrain backend " + backend.id() + " unavailable", failure);
+                dev.xantha.vss.common.VSSLogger.warn("VSS optional terrain backend " + id + " unavailable", failure);
+                continue;
+            }
+            if (sampler == null) continue;
+            try {
+                if (active != null) ClientWorldgenProfileDecoder.checkActive(active);
+                sampler.terrainBackendOverride(id);
+                return Optional.of(sampler);
+            } catch (RuntimeException | Error failure) {
+                PredictionResources.releaseSampler(sampler);
+                throw failure;
             }
         }
+        if (active != null) ClientWorldgenProfileDecoder.checkActive(active);
         return Optional.empty();
     }
 

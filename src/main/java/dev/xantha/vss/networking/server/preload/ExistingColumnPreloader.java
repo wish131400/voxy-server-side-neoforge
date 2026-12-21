@@ -148,11 +148,11 @@ public final class ExistingColumnPreloader {
         int minDistance = 0;
         int maxDistance = VSSServerConfig.CONFIG.effectiveColumnSyncDistanceChunks();
         int regionMinimumDistance = minimumChunkDistanceToRegion(centerCx, centerCz, region.regionX(), region.regionZ());
-        state.beginPreloadRegionScan(regionMinimumDistance);
+        long epoch = state.beginPreloadRegionScan(regionMinimumDistance);
         diskRuntime.submitPreloadRead(preloadReadLimit(), manualReadReserve(), () -> {
             ArrayList<PersistentColumnLodStore.ExistingColumn> columns = new ArrayList<>();
             try {
-                if (!lifecycle.isStale(lifecycleEpoch)) {
+                if (!lifecycle.isStale(lifecycleEpoch) && state.currentPreload(epoch)) {
                     columns = persistentStore.findExistingColumnsInRegion(
                             server,
                             level.dimension(),
@@ -168,7 +168,7 @@ public final class ExistingColumnPreloader {
                 VSSLogger.debug("Existing LOD preload region scan failed: " + e.getMessage());
             }
             if (lifecycle.isStale(lifecycleEpoch)) {
-                state.finishPreloadRegionScan(regionMinimumDistance);
+                state.finishPreloadRegionScan(epoch, regionMinimumDistance);
                 return;
             }
             ArrayList<PersistentColumnLodStore.ExistingColumn> foundColumns = columns;
@@ -179,7 +179,8 @@ public final class ExistingColumnPreloader {
                             return;
                         }
                         ServerPlayer onlinePlayer = server.getPlayerList().getPlayer(playerId);
-                        if (onlinePlayer == null || foundColumns.isEmpty()) {
+                        if (onlinePlayer == null || !state.currentPreload(epoch)
+                                || onlinePlayer.serverLevel() != level || foundColumns.isEmpty()) {
                             return;
                         }
                         foundColumns.removeIf(column -> generationService.isGenerating(level.dimension(), column.chunkX(), column.chunkZ()));
@@ -190,17 +191,22 @@ public final class ExistingColumnPreloader {
                                 Math.max(
                                         column.timestamp(),
                                         DirtyColumnBroadcaster.latestDirtyTimestamp(level.dimension(), column.chunkX(), column.chunkZ()))));
-                        state.addPreloadColumns(foundColumns);
+                        if (state.supportsTerrainHints() && onlinePlayer.connection.hasChannel(
+                                dev.xantha.vss.networking.payloads.TerrainHintS2CPayload.TYPE)) {
+                            for (var column : foundColumns) dev.xantha.vss.networking.server.hints.TerrainHintService.observe(
+                                    level.dimension(), column.chunkX(), column.chunkZ(), column.timestamp(), false, null);
+                        }
+                        state.addPreloadColumns(epoch, foundColumns);
                     } finally {
-                        state.finishPreloadRegionScan(regionMinimumDistance);
+                        state.finishPreloadRegionScan(epoch, regionMinimumDistance);
                     }
                 });
             } catch (RejectedExecutionException e) {
-                state.finishPreloadRegionScan(regionMinimumDistance);
+                state.finishPreloadRegionScan(epoch, regionMinimumDistance);
                 VSSLogger.debug("Existing LOD preload region scan handoff rejected: " + e.getMessage());
             }
         }, e -> {
-            state.finishPreloadRegionScan(regionMinimumDistance);
+            state.finishPreloadRegionScan(epoch, regionMinimumDistance);
             VSSLogger.debug("Existing LOD preload region scan rejected: " + e.getMessage());
         });
     }
@@ -241,7 +247,7 @@ public final class ExistingColumnPreloader {
         ServerLevel level = player.serverLevel();
         MinecraftServer server = player.server;
         long lifecycleEpoch = lifecycle.currentEpoch();
-        state.beginPreloadColumnRead();
+        long epoch = state.beginPreloadColumnRead();
         diskRuntime.submitCoalescedRead(
                 new DiskTaskRuntime.ReadKey(level.dimension().location(), preload.chunkX(), preload.chunkZ()),
                 true,
@@ -267,7 +273,7 @@ public final class ExistingColumnPreloader {
                 storedData -> {
                     if (storedData == null || storedData.columnData() == null || !storedData.columnData().isDeliverable()
                             || lifecycle.isStale(lifecycleEpoch)) {
-                        state.finishPreloadColumnRead();
+                        state.finishPreloadColumnRead(epoch);
                         return;
                     }
                     EncodedColumnData columnData = storedData.columnData();
@@ -278,7 +284,7 @@ public final class ExistingColumnPreloader {
                             return;
                         }
                         ServerPlayer onlinePlayer = server.getPlayerList().getPlayer(playerId);
-                        if (onlinePlayer == null) {
+                        if (onlinePlayer == null || !state.currentPreload(epoch)) {
                             return;
                         }
                         if (generationService.isGenerating(level.dimension(), columnData.chunkX(), columnData.chunkZ())) {
@@ -295,15 +301,15 @@ public final class ExistingColumnPreloader {
                         }
                         columnCache.putPreloaded(level.dimension(), columnData);
                     } finally {
-                        state.finishPreloadColumnRead();
+                        state.finishPreloadColumnRead(epoch);
                     }
                 });
                     } catch (RejectedExecutionException e) {
-                state.finishPreloadColumnRead();
+                state.finishPreloadColumnRead(epoch);
                 VSSLogger.debug("Existing LOD preload read handoff rejected: " + e.getMessage());
             }
                 }, e -> {
-            state.finishPreloadColumnRead();
+            state.finishPreloadColumnRead(epoch);
             VSSLogger.debug("Existing LOD preload read rejected: " + e.getMessage());
         });
     }

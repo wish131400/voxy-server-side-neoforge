@@ -59,6 +59,76 @@ class XaeroMapCompatBufferUpdateTest {
     }
 
     @Test
+    void idleAuditSurvivesARegionReplacementAndSchedulesOutsideXaeroLocks() {
+        bridge.offerPrepared(null, tile(-346, -2551));
+        bridge.pump();
+        var replacement = new MapRegion();
+        processor.regions.put((-11L << 32) | (-80L & 0xffffffffL), replacement);
+        int[] callbacks = {0};
+        bridge.enqueueProbe(processor.world, -346, -2551, () -> {
+            assertFalse(Thread.holdsLock(replacement.writerThreadPauseSync));
+            assertFalse(Thread.holdsLock(processor.renderThreadPauseSync));
+            callbacks[0]++;
+            bridge.stageRepair(processor.world, tile(-346, -2551), () -> true);
+        });
+        bridge.pump();
+        assertEquals(1, callbacks[0]);
+        bridge.pump();
+        assertTrue(replacement.chunks[1][2].getTile(2, 1).wasWrittenOnce());
+        assertTrue(bridge.describe().contains("audit_written=1"));
+    }
+
+    @Test
+    void missingRealTileIsRepairedWithoutOverwritingNativeOrLoadingRegions() throws Throwable {
+        assertFalse(bridge.missingTile(processor, -372, -2562));
+        assertTrue(processor.regions.isEmpty());
+        bridge.offerPrepared(null, tile(64, 64));
+        bridge.pump();
+        assertFalse(bridge.missingTile(processor, 64, 64));
+        assertTrue(bridge.missingTile(processor, 65, 64));
+        tileChunk().leafTexture.toUpload = true;
+        assertFalse(bridge.missingTile(processor, 65, 64));
+        tileChunk().leafTexture.toUpload = false;
+        region().writingPaused = true;
+        assertFalse(bridge.missingTile(processor, 65, 64));
+        region().writingPaused = false;
+        assertTrue(bridge.stageRepair(processor.world, tile(65, 64), () -> true));
+        assertFalse(bridge.stageRepair(processor.world, tile(66, 64), () -> true));
+        bridge.pump();
+        assertFalse(bridge.missingTile(processor, 65, 64));
+        assertEquals(2, bridge.counterForTest("written"));
+        bridge.stageRepair(processor.world, tile(65, 64), () -> true);
+        bridge.pump();
+        bridge.stageRepair(processor.world, tile(66, 64), () -> false);
+        bridge.pump();
+        bridge.stageRepair(new Object(), tile(66, 64), () -> true);
+        bridge.pump();
+        assertEquals(2, bridge.counterForTest("written"));
+    }
+
+    @Test
+    void transientWriteAndRefreshFailuresRecoverWithoutAnotherOffer() {
+        bridge.updateIdlePumps = 2;
+        bridge.offerPrepared(null, tile(64, 64));
+        bridge.pump();
+        var chunk = tileChunk();
+        chunk.setTileThrows = true;
+        bridge.offerPrepared(null, tile(65, 64));
+        bridge.pump();
+        assertEquals(1, bridge.counterForTest("commit_failures"));
+        chunk.setTileThrows = false;
+        chunk.updateBuffersThrows = true;
+        for (int i = 0; i < 8 && bridge.counterForTest("commit_failures") < 2; i++) bridge.pump();
+        assertEquals(2, bridge.counterForTest("commit_failures"));
+        chunk.updateBuffersThrows = false;
+        for (int i = 0; i < 12; i++) bridge.pump();
+        assertEquals(2, bridge.counterForTest("written"));
+        assertEquals(0, bridge.counterForTest("pending_updates"));
+        assertEquals(0, bridge.counterForTest("dropped_updates"));
+        assertFalse(chunk.changed);
+    }
+
+    @Test
     void commitsNeverUseUnsafeSweepFlagAndCoalescePerTileChunk() {
         this.bridge.updateIdlePumps = 2;
         this.bridge.offerPrepared(null, tile(64, 64));

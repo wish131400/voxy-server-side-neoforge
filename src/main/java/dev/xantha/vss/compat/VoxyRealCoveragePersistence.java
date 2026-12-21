@@ -324,6 +324,12 @@ public final class VoxyRealCoveragePersistence {
         final Set<Long> restoredColumns = ConcurrentHashMap.newKeySet();
         Binding(State state, long generation) { this.state = state; this.generation = generation; }
 
+        boolean hasRestoredNode(int sx, int sy, int sz, int lod) {
+            if (generation != VoxyRealCoveragePersistence.generation) return false;
+            Node node = nodes.get(key(lod, sx, sy, sz));
+            return node != null && !node.restored.isEmpty();
+        }
+
         boolean contains(int cx, int cy, int cz, int lod) {
             if (generation != VoxyRealCoveragePersistence.generation || lod < 0 || lod > 4
                     || !restoredColumns.contains(column(cx, cz))) return false;

@@ -41,12 +41,55 @@ record PredictionCacheStorage(Path base, Path legacyBase) {
         } else {
             if (serverScope == null && (address == null || address.isBlank())) return null;
             String scope = serverScope == null ? "server:" + address.trim().toLowerCase(java.util.Locale.ROOT) : serverScope;
-            base = game.resolve(".vss/servers").resolve(digest(scope.getBytes(StandardCharsets.UTF_8))).resolve(FORMAT);
+            base = serverDirectory(game.resolve(".vss/servers"), scope, address).resolve(FORMAT);
             legacyWorld = address == null ? null : "server:" + address;
         }
         Path legacy = legacyWorld == null ? null : game.resolve("vss").resolve(FORMAT)
                 .resolve(digest(legacyWorld.getBytes(StandardCharsets.UTF_8)));
         return new PredictionCacheStorage(base.toAbsolutePath().normalize(), legacy == null ? null : legacy.toAbsolutePath().normalize());
+    }
+
+    // Keep the Voxy display name but isolate prediction data and legacy migrations.
+    private static Path serverDirectory(Path root, String scope, String address) {
+        String hash = digest(scope.getBytes(StandardCharsets.UTF_8));
+        Path old = root.resolve(hash);
+        String endpoint = dev.xantha.vss.networking.client.ClientConnectionIdentity.storageDirectoryName(address, false);
+        String name;
+        if (scope.startsWith("vss:") && scope.substring(4).matches("[a-z0-9_-]{1,96}")) {
+            name = "vss-" + scope.substring(4) + "-" + (endpoint == null ? "UNKNOWN" : endpoint);
+        } else if (scope.startsWith("realm:")) name = "realms-" + hash;
+        else if (endpoint != null && scope.startsWith("server:")) name = endpoint.toLowerCase(java.util.Locale.ROOT);
+        else return old;
+        if (name.matches("[a-f0-9]{16,64}") || name.equals(".") || name.endsWith(".") || name.matches("(?i)(con|prn|aux|nul|com[0-9]|lpt[0-9])([.].*)?")) return old;
+        synchronized (WORLD_LOCK) {
+            try {
+                Files.createDirectories(root);
+                Path target = root.resolve(name);
+                String marker = ".vss-scope-" + hash;
+                if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
+                    if (Files.isDirectory(target, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(target.resolve(marker), LinkOption.NOFOLLOW_LINKS)) return target;
+                    return old;
+                }
+                Path previous = null;
+                if (scope.startsWith("vss:")) {
+                    try (var dirs = Files.list(root)) {
+                        var matches = dirs.filter(d -> d.getFileName().toString().startsWith("vss-" + scope.substring(4) + "-"))
+                                .filter(d -> Files.isDirectory(d, LinkOption.NOFOLLOW_LINKS) && Files.isRegularFile(d.resolve(marker), LinkOption.NOFOLLOW_LINKS))
+                                .limit(2).toList();
+                        if (matches.size() > 1) return old;
+                        if (!matches.isEmpty()) previous = matches.get(0);
+                    }
+                }
+                if (previous == null && Files.isDirectory(old, LinkOption.NOFOLLOW_LINKS)) previous = old;
+                if (previous == null) Files.createDirectory(target);
+                else {
+                    try { Files.move(previous, target); }
+                    catch (IOException locked) { return previous; }
+                }
+                if (!Files.exists(target.resolve(marker), LinkOption.NOFOLLOW_LINKS)) Files.createFile(target.resolve(marker));
+                return target;
+            } catch (IOException | SecurityException unavailable) { return old; }
+        }
     }
 
     Path directory(ClientTerrainSampler sampler) {

@@ -144,9 +144,11 @@ class PredictionCacheStorageTest {
     @Test void serverCachesUseDotVssAndStableIdentityButSeparateServers() {
         var sampler = sampler();
         var first = PredictionCacheStorage.forWorld(game, null, "vss:7k4m9pxa", "old.example:25565");
+        try { java.nio.file.Files.createDirectories(first.base()); java.nio.file.Files.writeString(first.base().resolve("proof"), "saved"); } catch (java.io.IOException e) { throw new AssertionError(e); }
         var moved = PredictionCacheStorage.forWorld(game, null, "vss:7k4m9pxa", "new.example:25566");
         assertTrue(first.directory(sampler).startsWith(game.resolve(".vss/servers")));
-        assertEquals(first.directory(sampler), moved.directory(sampler));
+        assertTrue(java.nio.file.Files.isRegularFile(moved.base().resolve("proof")));
+        assertTrue(moved.base().toString().contains("vss-7k4m9pxa-new.example_25566"));
         assertNotEquals(first.legacyBase(), moved.legacyBase());
         assertNotEquals(first.directory(sampler), PredictionCacheStorage.forWorld(game, null, "vss:7k4m9pxa-node-b", "old.example:25565").directory(sampler));
         assertNotEquals(first.directory(sampler), PredictionCacheStorage.forWorld(game, null, "vss:8k4m9pxa", "old.example:25565").directory(sampler));

@@ -75,11 +75,47 @@ public class VoxyFluidSurfaceTest {
             method.access=Opcodes.ACC_PUBLIC|Opcodes.ACC_STATIC;
             method.accept(new MethodRemapper(writer.visitMethod(method.access,method.name,method.desc,null,null),remap));
         }
+        // Run the production redirect against this build's own packer, not a copied implementation.
+        var mixin = new ClassNode();
+        try (var in = getClass().getResourceAsStream("/dev/xantha/vss/mixin/voxy/PredictionVoxyNeighborSourceMixin.class")) {
+            new ClassReader(Objects.requireNonNull(in)).accept(mixin, ClassReader.SKIP_DEBUG);
+        }
+        var redirect = mixin.methods.stream().filter(m -> m.name.equals("vss$packFluidHeight")).findFirst().orElseThrow();
+        for (String field : List.of("vss$legacyFluid", "vss$hasFluidHeights"))
+            writer.visitField(Opcodes.ACC_PUBLIC, field, "Z", null, null).visitEnd();
+        var init = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
+        init.visitCode();
+        init.visitVarInsn(Opcodes.ALOAD, 0);
+        init.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
+        init.visitInsn(Opcodes.RETURN);
+        init.visitMaxs(0, 0);
+        init.visitEnd();
+        redirect.accept(new MethodRemapper(writer.visitMethod(Opcodes.ACC_PUBLIC, redirect.name, redirect.desc, null, null),
+                new SimpleRemapper(Map.of(mixin.name, target))));
         writer.visitEnd();
         try(var loader=new java.net.URLClassLoader(new java.net.URL[]{java.nio.file.Path.of(System.getProperty("vss.voxyJar")).toUri().toURL()},getClass().getClassLoader()) {
             Class<?> define(byte[] bytes){byte[] qb=qw.toByteArray();defineClass(qt,qb,0,qb.length);return defineClass(target,bytes,0,bytes.length);}
         }) {
-            var pack=loader.define(writer.toByteArray()).getMethod("packPartialQuadData",int.class,long.class,long.class);
+            var factory = loader.define(writer.toByteArray());
+            var pack = factory.getMethod("packPartialQuadData",int.class,long.class,long.class);
+            var instance = factory.getConstructor().newInstance();
+            var hook = factory.getMethod(redirect.name, int.class, long.class, long.class);
+            var legacy = factory.getField("vss$legacyFluid");
+            var heights = factory.getField("vss$hasFluidHeights");
+            for (boolean enabled : new boolean[]{false, true}) {
+                legacy.setBoolean(instance, enabled);
+                for (int bits = 0; bits < 32; bits++) for (long meta : new long[]{WATER, 1L << 51, 0}) {
+                    long state = (0xe7L << 56) | (123L << 47) | (54321L << 27) | bits;
+                    long original = (long) pack.invoke(null, 65530, state, meta);
+                    boolean liquid = enabled && (meta & (1L << 52)) != 0;
+                    long expected = liquid ? original | ((state & 15L) << 42) : original;
+                    for (boolean prior : new boolean[]{false, true}) {
+                        heights.setBoolean(instance, prior);
+                        assertEquals(expected, (long) hook.invoke(instance, 65530, state, meta));
+                        assertEquals(prior || liquid && (bits & 16) != 0, heights.getBoolean(instance));
+                    }
+                }
+            }
             for(long meta:new long[]{WATER,1L<<54,1L<<51,0})for(int drop=0;drop<16;drop++) {
                 long raw=0xe7L<<56|123L<<47|54321L<<27;
                 long before=(long)pack.invoke(null,65530,raw,meta);
@@ -103,6 +139,85 @@ public class VoxyFluidSurfaceTest {
         data[i*2]=MODEL|2|7L<<42;
         walls.clear();VoxyFluidSurface.transitions(data,raw,neighbors,(f,x,y,z,q)->walls.add(f+":"+x+":"+y+":"+z));
         assertEquals(Set.of("4:8:4:8","2:7:4:9"),new HashSet<>(walls));
+    }
+    private record Strip(int face,int x,int y,int z,long quad) {}
+
+    @Test void groupedScanMatchesScalarWallsInEmissionOrder() {
+        var random=new Random(0x51face);
+        long[] data=new long[65536],raw=new long[32768],neighbors=new long[6144];
+        for(int density:new int[]{0,1,16,50,100}) {
+            for(int i=0;i<raw.length;i++) {
+                int drop=random.nextInt(16);
+                data[2*i]=(random.nextLong()&~(0xfffffL<<26))|((7L+random.nextInt(2))<<26)|((long)drop<<42);
+                data[2*i+1]=(random.nextLong()&~(1L<<52))|(random.nextInt(100)<density?1L<<52:0);
+                raw[i]=(9L+random.nextInt(2))<<27|16|drop;
+            }
+            for(int i=0;i<neighbors.length;i++)neighbors[i]=(9L+random.nextInt(2))<<27|16|random.nextInt(16);
+            var actual=new ArrayList<Strip>();
+            VoxyFluidSurface.transitions(data,raw,neighbors,(f,x,y,z,q)->actual.add(new Strip(f,x,y,z,q)));
+            var expected=scalarWalls(data,raw,neighbors);
+            assertEquals(expected.size(),actual.size(),"density="+density);
+            for(int i=0;i<expected.size();i++)assertEquals(expected.get(i),actual.get(i));
+        }
+    }
+
+    private static List<Strip> scalarWalls(long[] data,long[] raw,long[] neighbors) {
+        var walls=new ArrayList<Strip>();
+        int[] strides={1,32};
+        for(int y=0;y<32;y++)for(int z=0;z<32;z++)for(int x=0;x<32;x++) {
+            int i=y*1024+z*32+x;
+            if((data[2*i+1]>>>52&1)==0)continue;
+            long a=data[2*i];
+            for(int stride:strides) {
+                if(stride==1?x==31:z==31)continue;
+                int j=i+stride;
+                long b=data[2*j];
+                if((data[2*j+1]>>>52&1)==0 || (a>>>26&65535)!=(b>>>26&65535))continue;
+                long left=a>>>42&15,right=b>>>42&15;
+                if(left<right)walls.add(new Strip(stride==1?5:3,x,y,z,a));
+                if(left>right)walls.add(new Strip(stride==1?4:2,j%32,y,j/32%32,b));
+            }
+            if(x==0)scalarBorder(walls,4,x,y,z,a,raw[i],neighbors[y*32+z]);
+            if(x==31)scalarBorder(walls,5,x,y,z,a,raw[i],neighbors[1024+y*32+z]);
+            if(z==0)scalarBorder(walls,2,x,y,z,a,raw[i],neighbors[4096+y*32+x]);
+            if(z==31)scalarBorder(walls,3,x,y,z,a,raw[i],neighbors[5120+y*32+x]);
+        }
+        return walls;
+    }
+    private static void scalarBorder(List<Strip> walls,int face,int x,int y,int z,long quad,long self,long other) {
+        if((self>>>27&0xfffff)==(other>>>27&0xfffff) && (self&15)<(other&15))
+            walls.add(new Strip(face,x,y,z,quad));
+    }
+
+    @Test void everyDropPairKeepsHigherPayloadRegardlessOfLightAndBiome() {
+        for(int stride:new int[]{1,32}) {
+            long[] data=new long[65536];
+            var expected=new ArrayList<Strip>();
+            for(int a=0;a<16;a++)for(int b=0;b<16;b++) {
+                int x=2+b%8*3,z=2+b/8*3,i=a<<10|z<<5|x;
+                long left=MODEL|2L|(long)a<<42|0xf123000000000000L;
+                long right=MODEL|2L|(long)b<<42|0x0745000000000000L;
+                data[2*i]=left;data[2*i+1]=WATER;
+                data[2*(i+stride)]=right;data[2*(i+stride)+1]=WATER;
+                if(a<b)expected.add(new Strip(stride==1?5:3,x,a,z,left));
+                if(a>b)expected.add(stride==1?new Strip(4,x+1,a,z,right):new Strip(2,x,a,z+1,right));
+            }
+            var actual=new ArrayList<Strip>();
+            VoxyFluidSurface.transitions(data,new long[32768],new long[6144],
+                    (f,x,y,z,q)->actual.add(new Strip(f,x,y,z,q)));
+            assertEquals(expected,actual);
+        }
+    }
+    @Test void unequalDropsStillRequireFluidAndMatchingModelOrRawState() {
+        long[] data=new long[65536],raw=new long[32768],neighbors=new long[6144];
+        data[0]=MODEL;data[1]=WATER;raw[0]=9L<<27;
+        data[2]=MODEL|1L<<42;data[3]=WATER&~(1L<<52);
+        data[64]=MODEL|1L<<41|1L<<42;data[65]=WATER;
+        neighbors[0]=raw[0]|1L<<46|16|15;
+        neighbors[4096]=raw[0]|1L<<60|16|15;
+        var faces=new ArrayList<Integer>();
+        VoxyFluidSurface.transitions(data,raw,neighbors,(f,x,y,z,q)->faces.add(f));
+        assertEquals(List.of(2),faces);
     }
     @Test void opaqueShorelineFacesRemainOwnedByNativeOpaqueMeshing() {
         long[] data=new long[65536],raw=new long[32768],neighbors=new long[6144];
@@ -142,6 +257,24 @@ public class VoxyFluidSurfaceTest {
     public static class FixtureFactory {
         private final long[] sectionData=new long[65536],neighboringFaces=new long[6144];
         private final FixtureMesher blockMesher=new FixtureMesher();
+    }
+    @Test void neighborScanRequiresBothPredictionMarkerAndNonzeroDropOnHorizontalPlanes() {
+        var factory=new FixtureFactory();
+        long[] raw=new long[32768];
+        // An unmarked drop can produce a wall, but cannot trigger the scan by itself.
+        factory.sectionData[0]=MODEL;
+        factory.sectionData[1]=WATER;
+        raw[0]=9L<<27;
+        factory.neighboringFaces[0]=raw[0]|1;
+        for(int plane=0;plane<6;plane++)for(int bits=0;bits<32;bits++) {
+            int index=plane*1024+1023;
+            factory.neighboringFaces[index]=~31L|bits;
+            factory.blockMesher.walls.clear();
+            VoxyFluidSurface.meshTransitions(factory,raw,false);
+            boolean scan=plane!=2 && plane!=3 && (bits&16)!=0 && (bits&15)!=0;
+            assertEquals(scan?List.of("2:0:0:0:0"):List.of(),factory.blockMesher.walls);
+            factory.neighboringFaces[index]=0;
+        }
     }
     @Test void realLiquidSectionCanOwnTheHigherSideNextToPredictedWater() {
         var factory=new FixtureFactory();int i=4<<10|8<<5;

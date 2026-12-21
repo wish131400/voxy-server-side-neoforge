@@ -20,6 +20,7 @@ import dev.xantha.vss.common.processing.EncodedColumnData;
 import dev.xantha.vss.common.processing.LoadedColumnData;
 import dev.xantha.vss.config.VSSServerConfig;
 import dev.xantha.vss.networking.VSSNetworking;
+import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
 import dev.xantha.vss.networking.payloads.VoxelColumnS2CPayload;
 import java.util.UUID;
@@ -79,7 +80,7 @@ public final class ColumnStorageReadPipeline {
             int cz,
             long minimumTimestamp,
             boolean priority) {
-        return generationService.submitLoadedColumn(
+        boolean accepted = generationService.submitLoadedColumn(
                 player.getUUID(),
                 state,
                 requestId,
@@ -89,6 +90,8 @@ public final class ColumnStorageReadPipeline {
                 cz,
                 minimumTimestamp,
                 priority);
+        if (accepted) requestStats.recordLoadedAccepted();
+        return accepted;
     }
 
     public void submitStorageRead(
@@ -107,12 +110,18 @@ public final class ColumnStorageReadPipeline {
             state.clearRequest(requestId);
             return;
         }
-        generationDiagnostics.record(cacheProbe ? "storageProbe" : allowGeneration
-                ? "storageGenerationAllowed" : "storageSyncOnly");
-        logGenerationDiagnostics();
         UUID playerId = player.getUUID();
         ServerLevel level = player.serverLevel();
         MinecraftServer server = player.server;
+        LiveColumnMode mode = LiveColumnMode.request(allowGeneration, cacheProbe).limit(player, cx, cz);
+        if (mode == LiveColumnMode.RADIUS_LIMITED) requestStats.recordAnchorLimited(false);
+        generationDiagnostics.record(switch (mode) {
+            case PROBE -> "storageProbe";
+            case READ_ONLY -> "storageSyncOnly";
+            case GENERATE -> "storageGenerationAllowed";
+            case RADIUS_LIMITED -> "storageGenerationRadiusLimited";
+        });
+        logGenerationDiagnostics();
         DiskReadContext readContext = new DiskReadContext(
                 lifecycle.currentEpoch(),
                 playerId,
@@ -123,8 +132,7 @@ public final class ColumnStorageReadPipeline {
                 cz,
                 columnTimestamp,
                 preferLoadedColumn,
-                allowGeneration,
-                cacheProbe,
+                mode,
                 priority);
         DiskTaskRuntime.ReadKey readKey = new DiskTaskRuntime.ReadKey(
                 level.dimension().location(), cx, cz);
@@ -197,13 +205,17 @@ public final class ColumnStorageReadPipeline {
                 || readContext.preferLoadedColumn()
                 || !shouldReadExistingChunkNbt(
                         VSSServerConfig.CONFIG.enableChunkNbtColumnSync,
-                        readContext.allowGeneration(),
+                        readContext.mode() == LiveColumnMode.GENERATE,
                         VSSServerConfig.CONFIG.enableChunkGeneration,
-                        readContext.cacheProbe())) {
-            scheduleDiskReadFinish(readContext, storedData, DiskNbtReadResult.empty());
+                        readContext.mode() == LiveColumnMode.PROBE)) {
+            scheduleDiskReadFinish(readContext, storedData, DiskNbtReadResult.skipped());
             return;
         }
 
+        submitNbtRead(readContext, dirtyTimestamp);
+    }
+
+    private void submitNbtRead(DiskReadContext readContext, long dirtyTimestamp) {
         VSSServerConfig config = VSSServerConfig.CONFIG;
         boolean submitted = diskRuntime.<DiskNbtReadResult>submitCoalescedNbtRead(
                 new DiskTaskRuntime.ReadKey(
@@ -214,7 +226,7 @@ public final class ColumnStorageReadPipeline {
                 () -> !lifecycle.isStale(readContext.lifecycleEpoch())
                         && readContext.requestState().isActiveRequest(readContext.requestId()),
                 completion -> startChunkNbtRead(readContext, completion),
-                result -> scheduleDiskReadFinish(readContext, storedData, result),
+                result -> scheduleDiskReadFinish(readContext, null, result),
                 error -> {
                     readContext.requestState().clearRequest(readContext.requestId());
                     ServerPlayer player = readContext.level().getServer().getPlayerList().getPlayer(readContext.playerId());
@@ -271,7 +283,7 @@ public final class ColumnStorageReadPipeline {
                                 completeNbtRead(
                                         completion,
                                         encoded == null
-                                                ? DiskNbtReadResult.miss()
+                                                ? DiskNbtReadResult.miss(optionalTag.isEmpty())
                                                 : DiskNbtReadResult.hit(encoded));
                             } catch (Exception exception) {
                                 VSSLogger.warn("Failed to transcode chunk NBT at "
@@ -293,7 +305,7 @@ public final class ColumnStorageReadPipeline {
         }
         if (result.outcome() == NbtReadOutcome.HIT) {
             diskRuntime.recordNbtReadHit();
-        } else if (result.outcome() == NbtReadOutcome.MISS) {
+        } else if (result.outcome() == NbtReadOutcome.MISS || result.outcome() == NbtReadOutcome.ABSENT) {
             diskRuntime.recordNbtReadMiss();
         } else if (result.outcome() == NbtReadOutcome.FAILED) {
             diskRuntime.recordNbtReadFailure();
@@ -308,8 +320,7 @@ public final class ColumnStorageReadPipeline {
             readContext.level().getServer().execute(() -> finishDiskRead(
                     readContext,
                     storedData,
-                    result.columnData(),
-                    result.failed()));
+                    result));
         } catch (RejectedExecutionException error) {
             readContext.requestState().clearRequest(readContext.requestId());
         }
@@ -347,12 +358,12 @@ public final class ColumnStorageReadPipeline {
     private void finishDiskRead(
             DiskReadContext readContext,
             PersistentColumnLodStore.Entry storedData,
-            EncodedColumnData diskData,
-            boolean readFailed) {
+            DiskNbtReadResult result) {
+        EncodedColumnData diskData = result.columnData();
         if (lifecycle.isStale(readContext.lifecycleEpoch())) {
             return;
         }
-        if (readFailed) {
+        if (result.failed()) {
             requestStats.recordDiskReadFailure();
         }
         ServerLevel level = readContext.level();
@@ -394,15 +405,35 @@ public final class ColumnStorageReadPipeline {
                 return;
             }
         }
-        if (readFailed || latestDirtyTimestamp > columnTimestamp) {
+        if (result.failed() || result.outcome() == NbtReadOutcome.CANCELLED || latestDirtyTimestamp > columnTimestamp) {
             requestState.clearRequest(requestId);
             sendBackpressured(player, requestId);
             return;
         }
         if (diskData == null || !diskData.hasBody() || !diskData.isDeliverable()) {
-            handleMissingDiskColumn(readContext, player, effectiveColumnTimestamp);
+            LiveColumnMode mode = readContext.mode().limit(player, cx, cz);
+            if (mode != readContext.mode()) {
+                requestStats.recordAnchorLimited(true);
+                generationDiagnostics.record("generationRadiusLimitedAfterRead");
+            }
+            // A generation candidate may have skipped NBT, or a loaded chunk may have unloaded.
+            // Keep the downgrade for the entire retry, even if the player moves back.
+            if ((mode == LiveColumnMode.RADIUS_LIMITED || mode == LiveColumnMode.READ_ONLY)
+                    && result.outcome() == NbtReadOutcome.SKIPPED) {
+                submitNbtRead(readContext.forNbtRetry(mode), latestDirtyTimestamp);
+                return;
+            }
+            if (result.outcome() == NbtReadOutcome.ABSENT && latestDirtyTimestamp == 0
+                    && (mode == LiveColumnMode.RADIUS_LIMITED || mode == LiveColumnMode.READ_ONLY)
+                    && requestState.supportsTerrainHints() && player.connection.hasChannel(
+                            dev.xantha.vss.networking.payloads.TerrainHintS2CPayload.TYPE)) {
+                dev.xantha.vss.networking.server.hints.TerrainHintService.observe(level.dimension(), cx, cz, 0, true, null);
+            }
+            handleMissingDiskColumn(readContext, player, effectiveColumnTimestamp, mode);
             return;
         }
+        if (result.outcome() == NbtReadOutcome.HIT) requestStats.recordNbtHit();
+        else requestStats.recordLateCacheHit(); // Cache populated during the persistent read.
         sendDiskColumn(readContext, player, diskData, effectiveColumnTimestamp);
     }
 
@@ -414,6 +445,7 @@ public final class ColumnStorageReadPipeline {
         ServerLevel level = readContext.level();
         EncodedColumnData columnData = storedData.columnData().withColumnStamp(
                 Math.max(storedData.timestamp(), columnTimestamp));
+        requestStats.recordStoredHit();
         requestStats.recordDiskReadHit();
         delivery.queueColumn(player, readContext.requestState(), new VoxelColumnS2CPayload(
                 readContext.requestId(),
@@ -422,16 +454,19 @@ public final class ColumnStorageReadPipeline {
         columnCache.put(level.dimension(), columnData);
     }
 
-    private void handleMissingDiskColumn(DiskReadContext readContext, ServerPlayer player, long minimumTimestamp) {
+    private void handleMissingDiskColumn(
+            DiskReadContext readContext, ServerPlayer player, long minimumTimestamp, LiveColumnMode mode) {
+        if (mode == LiveColumnMode.RADIUS_LIMITED) requestStats.recordAnchorReadMiss();
         requestStats.recordDiskReadMiss();
-        generationDiagnostics.record(readContext.cacheProbe() ? "missProbe"
-                : !readContext.allowGeneration() ? "missGenerationNotRequested"
-                : !VSSServerConfig.CONFIG.enableChunkGeneration ? "missServerGenerationDisabled"
-                : "missSubmitGeneration");
+        boolean enabled = VSSServerConfig.CONFIG.enableChunkGeneration;
+        generationDiagnostics.record(switch (mode) {
+            case PROBE -> "missProbe";
+            case READ_ONLY -> "missGenerationNotRequested";
+            case RADIUS_LIMITED -> "missGenerationRadiusLimited";
+            case GENERATE -> enabled ? "missSubmitGeneration" : "missServerGenerationDisabled";
+        });
         logGenerationDiagnostics();
-        if (!readContext.cacheProbe()
-                && readContext.allowGeneration()
-                && VSSServerConfig.CONFIG.enableChunkGeneration) {
+        if (mode == LiveColumnMode.GENERATE && enabled) {
             submitGeneration(
                     player,
                     readContext.requestState(),
@@ -444,7 +479,13 @@ public final class ColumnStorageReadPipeline {
             return;
         }
         readContext.requestState().clearRequest(readContext.requestId());
-        sendNotGenerated(player, readContext.requestId());
+        if (mode == LiveColumnMode.RADIUS_LIMITED && enabled && player.connection.hasChannel(LodAnchorS2CPayload.TYPE)) {
+            // This was a complete read, not congestion or a failed generation job.
+            VSSNetworking.sendToPlayer(player, new LodAnchorS2CPayload(player.serverLevel().dimension().location(),
+                    player.getBlockX() >> 4, player.getBlockZ() >> 4, readContext.requestId()));
+            return;
+        }
+        sendResponse(player, readContext.requestId(), mode.missResponse(enabled));
     }
 
     private void sendDiskColumn(
@@ -476,6 +517,15 @@ public final class ColumnStorageReadPipeline {
             state.clearRequest(requestId);
             return;
         }
+        // The async disk read may have outlived the send credit seen at admission.
+        // Don't start a new ticket for a congested consumer; preserve shared work and repairs.
+        if (!priority && state.shouldBackpressureNormalRequests()
+                && !generationService.isGenerating(level.dimension(), cx, cz)) {
+            generationDiagnostics.record("generationBackpressured");
+            state.clearRequest(requestId);
+            sendBackpressured(player, requestId);
+            return;
+        }
         boolean accepted = generationService.submitGeneration(
                 player.getUUID(),
                 state,
@@ -485,6 +535,7 @@ public final class ColumnStorageReadPipeline {
                 cz,
                 minimumTimestamp,
                 priority);
+        requestStats.recordGenerationSubmission(accepted);
         generationDiagnostics.record(accepted ? "generationAccepted" : "generationRejected");
         if (!accepted) {
             state.clearRequest(requestId);
@@ -504,37 +555,22 @@ public final class ColumnStorageReadPipeline {
     }
 
     private static void sendRateLimited(ServerPlayer player, int requestId) {
-        VSSNetworking.sendToPlayer(
-                player,
-                new BatchResponseS2CPayload(
-                        new byte[] {VSSConstants.RESPONSE_RATE_LIMITED},
-                        new int[] {requestId},
-                        1));
+        sendResponse(player, requestId, VSSConstants.RESPONSE_RATE_LIMITED);
     }
 
     private static void sendBackpressured(ServerPlayer player, int requestId) {
-        VSSNetworking.sendToPlayer(
-                player,
-                new BatchResponseS2CPayload(
-                        new byte[] {VSSConstants.RESPONSE_BACKPRESSURE},
-                        new int[] {requestId},
-                        1));
+        sendResponse(player, requestId, VSSConstants.RESPONSE_BACKPRESSURE);
     }
 
     private static void sendGenerationQueued(ServerPlayer player, int requestId) {
-        VSSNetworking.sendToPlayer(
-                player,
-                new BatchResponseS2CPayload(
-                        new byte[] {VSSConstants.RESPONSE_GENERATION_QUEUED},
-                        new int[] {requestId},
-                        1));
+        sendResponse(player, requestId, VSSConstants.RESPONSE_GENERATION_QUEUED);
     }
 
-    private static void sendNotGenerated(ServerPlayer player, int requestId) {
+    private static void sendResponse(ServerPlayer player, int requestId, byte response) {
         VSSNetworking.sendToPlayer(
                 player,
                 new BatchResponseS2CPayload(
-                        new byte[] {VSSConstants.RESPONSE_NOT_GENERATED},
+                        new byte[] {response},
                         new int[] {requestId},
                         1));
     }
@@ -549,26 +585,33 @@ public final class ColumnStorageReadPipeline {
             int cz,
             long columnTimestamp,
             boolean preferLoadedColumn,
-            boolean allowGeneration,
-            boolean cacheProbe,
+            LiveColumnMode mode,
             boolean priority) {
+        DiskReadContext forNbtRetry(LiveColumnMode limitedMode) {
+            return new DiskReadContext(lifecycleEpoch, playerId, level, requestState, requestId, cx, cz,
+                    columnTimestamp, false, limitedMode, priority);
+        }
     }
 
     private record DiskNbtReadResult(EncodedColumnData columnData, NbtReadOutcome outcome) {
+        static DiskNbtReadResult skipped() {
+            return new DiskNbtReadResult(null, NbtReadOutcome.SKIPPED);
+        }
+
         static DiskNbtReadResult empty() {
             return new DiskNbtReadResult(null, NbtReadOutcome.CANCELLED);
         }
 
         static DiskNbtReadResult cached(EncodedColumnData columnData) {
-            return new DiskNbtReadResult(columnData, NbtReadOutcome.CANCELLED);
+            return new DiskNbtReadResult(columnData, NbtReadOutcome.SKIPPED);
         }
 
         static DiskNbtReadResult hit(EncodedColumnData columnData) {
             return new DiskNbtReadResult(columnData, NbtReadOutcome.HIT);
         }
 
-        static DiskNbtReadResult miss() {
-            return new DiskNbtReadResult(null, NbtReadOutcome.MISS);
+        static DiskNbtReadResult miss(boolean absent) {
+            return new DiskNbtReadResult(null, absent ? NbtReadOutcome.ABSENT : NbtReadOutcome.MISS);
         }
 
         static DiskNbtReadResult failure() {
@@ -583,7 +626,9 @@ public final class ColumnStorageReadPipeline {
     private enum NbtReadOutcome {
         HIT,
         MISS,
+        ABSENT,
         FAILED,
+        SKIPPED,
         CANCELLED
     }
 

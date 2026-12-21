@@ -360,7 +360,7 @@ class PredictionTeleportSchedulingTest {
 
     private static PredictionSchedulePreparation.Input input(VssLodLayout layout,List<PredictionTileKey> plan,
             Map<PredictionTileKey,PredictionTile> residents,Set<PredictionTileKey> surfaces,Map<PredictionTileKey,Integer> targets) {
-        return new PredictionSchedulePreparation.Input(layout,null,null,0,80,0,1000,-64,320,0,plan,
+        return new PredictionSchedulePreparation.Input(PredictionNearPreload.OFF, layout,null,null,0,80,0,1000,-64,320,0,plan,
                 new RenderSnapshot(Level.OVERWORLD,layout,residents,Map.of()),Set.copyOf(plan),surfaces,Set.of(),
                 Set.of(),java.util.Set.of(),Set.of(),Set.of(),targets,targets,Map.of(),Map.of(),PredictionMediumCoverage.EMPTY,false,true,false,false,
                 Map.of(),Set.of(),Set.of(),Collections.nCopies(layout.levelCount(),8),null,Map.of(),Map.of(),Map.of(),System.nanoTime(),false);

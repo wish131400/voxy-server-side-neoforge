@@ -7,6 +7,8 @@ import dev.xantha.vss.common.processing.ColumnCoverage;
 import dev.xantha.vss.common.processing.EncodedColumnData;
 import dev.xantha.vss.common.processing.LodByteCompression;
 import dev.xantha.vss.config.VSSServerConfig;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
@@ -137,7 +139,7 @@ public final class PersistentColumnLodStore {
             return null;
         }
         try (InputStream fileIn = Files.newInputStream(path);
-             DataInputStream in = new DataInputStream(fileIn)) {
+             DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn, 1024))) {
             IndexSlot header = readColumnHeader(in, cx, cz);
             if (header == null) {
                 misses++;
@@ -263,7 +265,7 @@ public final class PersistentColumnLodStore {
             try {
                 Files.createDirectories(path.getParent());
                 try (OutputStream fileOut = Files.newOutputStream(tmp);
-                    DataOutputStream out = new DataOutputStream(fileOut)) {
+                    DataOutputStream out = new DataOutputStream(new BufferedOutputStream(fileOut, 1024))) {
                     out.writeInt(FILE_MAGIC);
                     out.writeInt(FILE_VERSION_CURRENT);
                     out.writeInt(columnData.chunkX());
@@ -425,9 +427,10 @@ public final class PersistentColumnLodStore {
     public void flushDirtyIndexes(MinecraftServer server, int limit) {
         ArrayList<RegionKey> batch = drainDirtyIndexes(limit);
         for (RegionKey key : batch) {
-            RegionIndex index = cachedRegionIndex(key);
-            if (index != null) {
-                saveIndex(server, key, index);
+            // Serialize with scan/rebuild of the same .tmp file, outside the global cache lock.
+            synchronized (regionLock(key)) {
+                RegionIndex index = cachedRegionIndex(key);
+                if (index != null) saveIndex(server, key, index);
             }
         }
     }
@@ -768,7 +771,7 @@ public final class PersistentColumnLodStore {
         }
 
         try (InputStream fileIn = Files.newInputStream(path);
-             DataInputStream in = new DataInputStream(fileIn)) {
+             DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn, 32768))) {
             int magic = in.readInt();
             int indexVersion = in.readInt();
             if (magic != INDEX_MAGIC
@@ -827,7 +830,7 @@ public final class PersistentColumnLodStore {
         try {
             Files.createDirectories(path.getParent());
             try (OutputStream fileOut = Files.newOutputStream(tmp);
-                 DataOutputStream out = new DataOutputStream(fileOut)) {
+                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(fileOut, 32768))) {
                 out.writeInt(INDEX_MAGIC);
                 out.writeInt(INDEX_VERSION_CURRENT);
                 out.writeInt(FILE_VERSION_CURRENT);
@@ -922,7 +925,7 @@ public final class PersistentColumnLodStore {
     private IndexSlot readColumnHeader(Path path, int cx, int cz) {
         if (!Files.isRegularFile(path)) return null;
         try (InputStream fileIn = Files.newInputStream(path);
-             DataInputStream in = new DataInputStream(fileIn)) {
+             DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn, 1024))) {
             return readColumnHeader(in, cx, cz);
         } catch (Exception e) {
             return null;
@@ -1205,9 +1208,10 @@ public final class PersistentColumnLodStore {
                 out.writeInt(slot.method());
                 out.writeInt(slot.rawSize());
                 out.writeInt(slot.schemaVersion());
-                out.writeShort(slot.sectionYs().length);
-                int[] sectionYs = slot.sectionYs();
-                int[] sectionLengths = slot.sectionLengths();
+                // IndexSlot owns immutable copies; no accessor clones inside the serializer.
+                int[] sectionYs = slot.sectionYs;
+                int[] sectionLengths = slot.sectionLengths;
+                out.writeShort(sectionYs.length);
                 for (int sectionIndex = 0; sectionIndex < sectionYs.length; sectionIndex++) {
                     out.writeByte(sectionYs[sectionIndex]);
                     out.writeInt(sectionLengths[sectionIndex]);
