@@ -285,7 +285,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         final it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap<Column> mappedColumns=
                 new it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap<>();
         long[] mappedRuns=new long[4096];
-        int mappedRunCount;
+        int mappedRunCount, ownerArea, vegetationArea;
         final IdentityHashMap<Tile,Integer> featureContributors=new IdentityHashMap<>();
         final HashMap<ColumnKey,PredictionVoxyColumnRuns.Page> columnPages=new HashMap<>();
         final it.unimi.dsi.fastutil.ints.IntArrayList hits=new it.unimi.dsi.fastutil.ints.IntArrayList();
@@ -301,7 +301,12 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         }
         void clear() {
             int columns=mappedColumns.size();
-            Arrays.fill(owners,null);Arrays.fill(featureOwners,null);Arrays.fill(templateOwners,null);featureTiles.clear();templateTiles.clear();mappedColumns.clear();featureContributors.clear();columnPages.clear();
+            // Only the selected footprint can hold references (32 cells for a side face).
+            Arrays.fill(owners,0,ownerArea,null);
+            Arrays.fill(featureOwners,0,vegetationArea,null);
+            Arrays.fill(templateOwners,0,vegetationArea,null);
+            ownerArea=vegetationArea=0;
+            featureTiles.clear();templateTiles.clear();mappedColumns.clear();featureContributors.clear();columnPages.clear();
             materials.clear();mappedRunCount=0;
             if(mappedRuns.length>65536)mappedRuns=new long[4096];
             if(columns>4096)mappedColumns.trim(4096);
@@ -346,7 +351,18 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         final java.util.concurrent.CompletableFuture<dev.xantha.vss.compat.VoxySectionData> result = new java.util.concurrent.CompletableFuture<>();
         boolean promote;
     }
-    private record MappedSection(dev.xantha.vss.compat.VoxySectionData data, VoxyPredictionBridge.Retention retention) {
+    private static final class MappedSection {
+        private final dev.xantha.vss.compat.VoxySectionData data;
+        private final VoxyPredictionBridge.Retention retention;
+        // Legacy readers may hold an immutable projected snapshot. Reuse it while alive,
+        // without retaining a second dense array. Direct writes do not need this path.
+        private PredictionVoxyHorizon projectionMask;
+        private java.lang.ref.WeakReference<dev.xantha.vss.compat.VoxySectionData> projection;
+        MappedSection(dev.xantha.vss.compat.VoxySectionData data,VoxyPredictionBridge.Retention retention) {
+            this.data=data; this.retention=retention;
+        }
+        dev.xantha.vss.compat.VoxySectionData data() { return data; }
+        VoxyPredictionBridge.Retention retention() { return retention; }
         long bytes() { return data.bytes(); }
     }
     private final Map<Long, SectionBuild> buildingSections = new HashMap<>();
@@ -360,9 +376,16 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     private long protectedBytes;
     private final int mappedLimit;
     private final long sectionLimit,columnLimit,faceLimit;
+    // Read-only access to the concurrent resident index, never a callback into the manager lock.
+    private final Map<PredictionTileKey, PredictionTileManager.PredictionTile> visualResidents;
+    PredictionVoxySource(Map<PredictionTileKey, PredictionTileManager.PredictionTile> residents) {
+        this(MAX_MAPPED,MAX_MAPPED_BYTES,residents);
+    }
     PredictionVoxySource() {this(MAX_MAPPED);}
     PredictionVoxySource(int mappedLimit) {this(mappedLimit,MAX_MAPPED_BYTES);}
-    PredictionVoxySource(int mappedLimit,long cacheBytes) {
+    PredictionVoxySource(int mappedLimit,long cacheBytes) {this(mappedLimit,cacheBytes,Map.of());}
+    private PredictionVoxySource(int mappedLimit,long cacheBytes,Map<PredictionTileKey, PredictionTileManager.PredictionTile> residents) {
+        visualResidents = residents;
         if(mappedLimit<2 || mappedLimit>MAX_MAPPED)throw new IllegalArgumentException("mappedLimit");
         if(cacheBytes<256L*1024 || cacheBytes>MAX_MAPPED_BYTES)throw new IllegalArgumentException("cacheBytes");
         this.mappedLimit=mappedLimit;
@@ -396,7 +419,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         if (bytes > sectionLimit) return;
         while (mapped.size() >= mappedLimit || mappedBytes + bytes > sectionLimit) evictMapped();
         var retention = retainSection(bytes);
-        if (retention == null) return;
+        if (retention == null) { cacheDenied++; return; }
+        cacheInserted++;
         var section = new MappedSection(data, retention);
         mapped.put(pos, section);
         cachedPositions.add(pos);
@@ -426,6 +450,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     private final java.util.concurrent.atomic.LongAdder coalesced = new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder emptyReads = new java.util.concurrent.atomic.LongAdder();
     private long mappedEvictions, mappedInvalidations;
+    private final PredictionVoxyHorizon.Shadow horizonShadow = new PredictionVoxyHorizon.Shadow();
+    private long horizonMoves, horizonRemoved, horizonAborted, cacheDenied, cacheInserted;
+    private final java.util.concurrent.atomic.LongAdder horizonSectionCopies = new java.util.concurrent.atomic.LongAdder(),
+            horizonFaceCopies = new java.util.concurrent.atomic.LongAdder(), horizonNotifications = new java.util.concurrent.atomic.LongAdder();
     private long meshDetailChecks, meshDetailMisses;
     // Mesh-only demand cannot rely on another subdivision/readback (especially native LOD 0).
     // Keep its horizontal identity through pending-queue pressure, until publication or horizon retirement.
@@ -446,7 +474,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     private final Map<Detail, Long> rendererDemand = new HashMap<>();
     private Map<Detail, Long> rendererDemandSnapshot = Map.of();
     private boolean rendererDemandChanged;
-    private long viewDemandBuilds,viewDemandTargets;
+    private long viewDemandBuilds,viewDemandTargets,visualExtraSkipped;
     private volatile boolean detailLoading = true;
     void detailLoading(boolean allowed) { detailLoading = allowed; }
     private PredictionMemoryBudget budget;
@@ -560,7 +588,17 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     }
 
     private void refillViewPrefetch(DetailInput input, long now) {
-        pendingViewPrefetch.removeIf(key -> !details.waitingFor(key));
+        pendingViewPrefetch.removeIf(key -> {
+            if (!details.waitingFor(key)) return true;
+            // Free only a speculative window slot. A native request still checks actual spacing and
+            // removes the prefetch marker, even if it races a previous screen-quality decision.
+            if (rendererDemand.containsKey(key) || meshDetails.contains(key) || visualResidents.isEmpty()) return false;
+            var tileKey = new PredictionTileKey(input.dimension(),key.x(),key.z(),key.lod());
+            var resident = visualResidents.get(tileKey);
+            if (resident == null || resident.data() == null || !resident.data().visualHeld || !tiles.containsKey(tileKey)) return false;
+            details.observe(key,true);
+            return true;
+        });
         // Never park native requests or first coverage. Retry independently of the
         // ordinary cursor, including after it reaches the end of a stationary view.
         var retry = arrivalWait.entrySet().iterator();
@@ -582,6 +620,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 && pendingViewPrefetch.size() < VIEW_PREFETCH_LIMIT; checked++) {
             if (nextViewPrefetch >= ordinaryPrefetchEnd && pendingViewPrefetch.size() >= EXTRA_PREFETCH_LIMIT) break;
             var tile = viewPrefetch.get(nextViewPrefetch++);
+            if (nextViewPrefetch > ordinaryPrefetchEnd && parentMeetsView(input,tile)) {
+                visualExtraSkipped++;
+                continue;
+            }
             var key = new Detail(tile.tileX(), tile.tileZ(), tile.lod());
             if (details.waitingFor(key)) continue;
             int chunks = input.layout().tileBlocks(key.lod()) / 16;
@@ -594,6 +636,22 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             }
             admitPrefetch(input, tile, key);
         }
+    }
+
+    // Only the optional, settled sweep may stop at its parent. A GPU request doesn't use
+    // this path. Keep the ordinary sweep intact even if no terrain has been published yet.
+    private boolean parentMeetsView(DetailInput input, PredictionTileKey child) {
+        if (visualResidents.isEmpty() || child.lod()+1 >= input.layout().levelCount()) return false;
+        var key = new PredictionTileKey(child.dimension(),child.tileX() >> 1,child.tileZ() >> 1,child.lod()+1);
+        var parent = visualResidents.get(key);
+        if (parent == null || parent.data() == null || !tiles.containsKey(key) || parent.scopeOnly()
+                || PredictionWorkOrder.scoped(key,input.layout(),input.focus()) || PredictionVisualQuality.control(key)
+                || PredictionVisualQuality.near(key,input.layout(),input.x(),input.z(),PredictionNearPreload.OFF)) return false;
+        var data = parent.data();
+        if (data.visualEvidence == null || !data.visualEvidence.visualSafe() || data.hintedTerrain
+                || data.voxyTile.cityFeatures()!=0 || data.visualEvidence.coast() || data.visualEvidence.needsRefinement()) return false;
+        double scale = PredictionVisualQuality.scale(input.view(),key,input.layout(),input.minY(),input.maxY()+64,0);
+        return scale > 0 && scale * parent.spacingBlocks() <= input.layout().pixelThreshold()/VssLodLayout.TILE_QUADS;
     }
 
     private void admitPrefetch(DetailInput input, PredictionTileKey tile, Detail key) {
@@ -613,6 +671,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     private void updateWindow(double x,double z,int distance,long generation) {
         var next=PredictionVoxyHorizon.of(x,z,distance);
         PredictionVoxyHorizon before;List<PredictionVoxyHorizon.Box> boxes;
+        boolean sky;
         synchronized(this) {
             if(closed || generation!=navigation || horizon!=null && x==cameraX && z==cameraZ && distance==radius)return;
             before=horizon;
@@ -623,24 +682,33 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         // A teleport can race the pure traversal. Once committed, always deliver
         // its invalidations; the next window computes its delta from this one.
         if(closed || generation!=navigation)return;
-        if(!next.equals(before)) {
+        if (next.equals(before)) sky = false;
+        else {
+            sky = lastMapper != null && lastMapper.hasSkyLight();
             horizon=next;
-            var changed=new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-            if(before!=null) {
-                for(var box:boxes) {
-                    // Include the largest native voxel border for face readers.
-                    int minX=box.x()-16,minZ=box.z()-16,maxX=box.x()+box.span()+16,maxZ=box.z()+box.span()+16;
-                    for(long pos:cachedPositions.intersect(minX,Integer.MIN_VALUE,minZ,maxX,Integer.MAX_VALUE,maxZ))
-                        if(before.affected(pos,next))changed.add(pos);
+            horizonMoves++;
+            // Sky worlds store unmasked geometry. Only dark-world light propagation
+            // depends on the clipped volume; its halo must still be rebuilt.
+            if (lastMapper != null && !sky) {
+                var changed=new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+                if(before!=null) {
+                    for(var box:boxes) {
+                        // Include the largest native voxel border for face readers.
+                        int minX=box.x()-16,minZ=box.z()-16,maxX=box.x()+box.span()+16,maxZ=box.z()+box.span()+16;
+                        for(long pos:cachedPositions.intersect(minX,Integer.MIN_VALUE,minZ,maxX,Integer.MAX_VALUE,maxZ))
+                            if(before.affected(pos,next))changed.add(pos);
+                    }
+                } else {
+                    // Initial attachment may already have cached startup sections.
+                    for(long pos:cachedPositions.intersect(Integer.MIN_VALUE,Integer.MIN_VALUE,Integer.MIN_VALUE,
+                            Integer.MAX_VALUE,Integer.MAX_VALUE,Integer.MAX_VALUE))if(next.clips(pos))changed.add(pos);
                 }
-            } else {
-                // Initial attachment may already have cached startup sections.
-                for(long pos:cachedPositions.intersect(Integer.MIN_VALUE,Integer.MIN_VALUE,Integer.MIN_VALUE,
-                        Integer.MAX_VALUE,Integer.MAX_VALUE,Integer.MAX_VALUE))if(next.clips(pos))changed.add(pos);
-            }
-            for(long pos:changed) {
-                for(int face=0;face<6;face++)removeFace(new FaceKey(pos,face));
-                removeMapped(pos);
+                for(long pos:changed) {
+                    for(int face=0;face<6;face++)removeFace(new FaceKey(pos,face));
+                    if (mapped.containsKey(pos)) horizonRemoved++;
+                    if (buildingSections.containsKey(pos)) horizonAborted++;
+                    removeMapped(pos);
+                }
             }
         }
         boolean boundaryChanged = distance != radius
@@ -660,13 +728,18 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         // Bridge snapshot retention can acquire the source monitor. Never call
         // bridge invalidation while owning it, or mesh readers can deadlock.
         if(!next.equals(before)) {
-            if(before==null)VoxyPredictionBridge.changed(this,Integer.MIN_VALUE,Integer.MIN_VALUE,Integer.MIN_VALUE,
+            if(before==null)VoxyPredictionBridge.horizonChanged(this,Integer.MIN_VALUE,Integer.MIN_VALUE,Integer.MIN_VALUE,
                     Integer.MAX_VALUE,Integer.MAX_VALUE,Integer.MAX_VALUE,next::clips);
             else {
                 var notified=new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
-                for(var box:boxes)VoxyPredictionBridge.changed(this,box.x()-16,Integer.MIN_VALUE,box.z()-16,
+                for(var box:boxes)VoxyPredictionBridge.horizonChanged(this,box.x()-16,Integer.MIN_VALUE,box.z()-16,
                         box.x()+box.span()+16,Integer.MAX_VALUE,box.z()+box.span()+16,
-                        pos->before.affected(pos,next) && notified.add(pos));
+                        pos->{
+                            if (!before.affected(pos,next) || !notified.add(pos)) return false;
+                            horizonNotifications.increment();
+                            horizonShadow.observe(pos, before, next, sky);
+                            return true; // Shadow only: even equal masks still notify.
+                        });
             }
         }
     }
@@ -1138,7 +1211,11 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 Map.entry("pendingRetirements",retirements.size()),
                 Map.entry("featureBytes",featureBytes),Map.entry("featureIndexBytes",featureIndexBytes),Map.entry("featureCount",featureCount),
                 Map.entry("terrainRangeReductions",terrainRangeReductions),
-                Map.entry("cachedSections", mapped.size()), Map.entry("cacheHits", cacheHits.sum()), Map.entry("sectionBuilds", sectionBuilds.sum()), Map.entry("lightingBuilds", lightingBuilds.sum()),
+                Map.entry("horizonMoves",horizonMoves), Map.entry("horizonRemoved",horizonRemoved),
+                Map.entry("horizonAborted",horizonAborted), Map.entry("cacheDenied",cacheDenied), Map.entry("cacheInserted",cacheInserted),
+                Map.entry("horizonSectionCopies",horizonSectionCopies.sum()), Map.entry("horizonFaceCopies",horizonFaceCopies.sum()),
+                Map.entry("horizonMaskShadow", horizonShadow.snapshot()),
+                Map.entry("horizonNotifications",horizonNotifications.sum()), Map.entry("cachedSections", mapped.size()), Map.entry("cacheHits", cacheHits.sum()), Map.entry("sectionBuilds", sectionBuilds.sum()), Map.entry("lightingBuilds", lightingBuilds.sum()),
                 Map.entry("coalescedReads", coalesced.sum()), Map.entry("emptyReads", emptyReads.sum()),
                 Map.entry("inFlightSections", activeSectionBuilds),
                 Map.entry("mappedBytes", mappedBytes),Map.entry("sectionCacheLimit",sectionLimit),
@@ -1163,6 +1240,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 Map.entry("viewPrefetchPending",pendingViewPrefetch.size()),
                 Map.entry("arrivalDeferred",arrivalDeferred),Map.entry("arrivalSkipped",arrivalSkipped),
                 Map.entry("arrivalResumed",arrivalResumed),Map.entry("arrivalWaiting",arrivalWait.size()),
+                Map.entry("visualExtraSkipped",visualExtraSkipped),
                 Map.entry("viewPrefetchRemaining",viewPrefetch.size()-nextViewPrefetch),
                 Map.entry("detailResidents",details.residents()),Map.entry("detailDormant",details.dormant()),Map.entry("protectedSections",protectedMapped.size()),Map.entry("protectedBytes",protectedBytes),
                 Map.entry("meshDetailChecks",meshDetailChecks),Map.entry("meshDetailMisses",meshDetailMisses),
@@ -1540,8 +1618,9 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         }
         if (snapshot == null) {
             var result = available != null ? available : awaitSection(build);
-            if (target != null) result.copyTo(target.get());
-            return result;
+            long[] destination = target == null ? null : target.get();
+            if (destination != null) result.copyTo(destination);
+            return projectSection(pos,mapper,result,destination);
         }
         long started=System.nanoTime();
         try {
@@ -1558,11 +1637,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 build.result.complete(result);
                 finishSectionBuild(pos, build);
             }
-            return result;
+            return projectSection(pos,mapper,result,target == null ? null : scratch);
         } catch (Throwable failure) {
             synchronized (this) {
-                build.result.completeExceptionally(failure);
-                finishSectionBuild(pos, build);
+                if (build.result.completeExceptionally(failure)) finishSectionBuild(pos, build);
             }
             throw failure;
         } finally {sectionBuildNanos.add(System.nanoTime()-started);}
@@ -1589,7 +1667,52 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     }
     @Override public boolean copyFace(long pos,VoxyPredictionBridge.Mapper mapper,int face,long[] target) {
         var view=readFace(pos,mapper,face);if(view==null)return false;
-        view.copyTo(target);return true;
+        view.copyTo(target);
+        var mask = horizon;
+        if (mask != null && mapper.hasSkyLight() && mask.clips(pos)) {
+            int step=1<<VoxyPredictionBridge.level(pos), span=32*step, plane=(face&1)*31;
+            int x=(face>>1)==0 ? plane : 0, z=(face>>1)==2 ? plane : 0;
+            clipHorizon(mask,VoxyPredictionBridge.x(pos)*span,VoxyPredictionBridge.z(pos)*span,step,
+                    x,(face>>1)==0 ? x+1 : 32,z,(face>>1)==2 ? z+1 : 32,(face>>1)==1 ? 1 : 32,target,null,SKY_MASK);
+            horizonFaceCopies.increment();
+        }
+        return true;
+    }
+    // The copySection path consumes the destination, not the returned (raw) presence marker.
+    private dev.xantha.vss.compat.VoxySectionData projectSection(long pos,VoxyPredictionBridge.Mapper mapper,
+            dev.xantha.vss.compat.VoxySectionData raw,long[] destination) {
+        var mask=horizon;
+        if (mask==null || !mapper.hasSkyLight() || !mask.clips(pos)) return raw;
+        int step=1<<VoxyPredictionBridge.level(pos), span=32*step;
+        int bx=VoxyPredictionBridge.x(pos)*span,bz=VoxyPredictionBridge.z(pos)*span;
+        if (raw==EMPTY || !mask.intersects(bx,bz,span)) {
+            if (destination!=null) Arrays.fill(destination,SKY_MASK);
+            return EMPTY;
+        }
+        long[] output=destination;
+        if (output==null) {
+            synchronized(this) {
+                var slot=mapped.get(pos);
+                if (slot!=null && slot.data()==raw && mask.equals(slot.projectionMask)) {
+                    var previous=slot.projection.get();
+                    if (previous!=null) return previous;
+                }
+            }
+            output=new long[32768]; raw.copyTo(output);
+        }
+        clipHorizon(mask,VoxyPredictionBridge.x(pos)*span,VoxyPredictionBridge.z(pos)*span,step,
+                0,32,0,32,32,output,null,SKY_MASK);
+        horizonSectionCopies.increment();
+        if (destination!=null) return raw;
+        var projected=dev.xantha.vss.compat.VoxySectionData.compact(output);
+        synchronized(this) {
+            var slot=mapped.get(pos);
+            if (slot!=null && slot.data()==raw && mask.equals(horizon)) {
+                slot.projection=new java.lang.ref.WeakReference<>(projected);
+                slot.projectionMask=mask;
+            }
+        }
+        return projected;
     }
     private record FaceView(dev.xantha.vss.compat.VoxySectionData data,int face) {
         void copyTo(long[] target) {if(face<0)data.copyTo(target);else data.copyFace(face,target);}
@@ -1620,6 +1743,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     }
     /** Cache-only probe. Never waits for a build, maps materials or promotes a section. */
     private FaceView cachedNotificationView(long pos,VoxyPredictionBridge.Mapper mapper,int face) {
+        // Never use raw content as proof that a projected center or neighbor is unchanged.
+        if (horizon!=null && mapper.hasSkyLight() && horizon.clips(pos)) return NOT_CACHED;
         var section=mapped.get(pos);
         if (section != null) return new FaceView(section.data(), face);
         if (buildingSections.containsKey(pos)) return NOT_CACHED;
@@ -1710,7 +1835,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     }
     private static void selectOwners(List<Tile> tiles,int bx,int bz,int step,int width,int x0,int x1,int z0,int z1,Tile[] result) {
         int stride=x1-x0;
-        Arrays.fill(result,0,stride*(z1-z0),null);
+        // Scratch is cleared in buildVolume's finally, including on mapper failure.
+        int remaining=stride*(z1-z0);
         for(Tile tile:tiles) {
             // Match the original center-point ownership, including negative coordinates and odd steps.
             int minX=Math.max(x0,-Math.floorDiv(bx+step/2-tile.baseX(),step));
@@ -1718,7 +1844,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             int maxX=Math.min(x1,-Math.floorDiv(bx+step/2-tile.baseX()-tile.span(),step));
             int maxZ=Math.min(z1,-Math.floorDiv(bz+step/2-tile.baseZ()-tile.span(),step));
             for(int z=minZ;z<maxZ;z++)for(int x=minX;x<maxX;x++)
-                if(result[(z-z0)*stride+x-x0]==null)result[(z-z0)*stride+x-x0]=tile;
+                if(result[(z-z0)*stride+x-x0]==null) {
+                    result[(z-z0)*stride+x-x0]=tile;
+                    if(--remaining==0)return;
+                }
         }
     }
     private static void clipHorizon(PredictionVoxyHorizon window, int bx, int bz, int step,
@@ -1757,16 +1886,16 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         boolean sky = mapper.hasSkyLight();
         long air = sky ? SKY_MASK : 0;
         Arrays.fill(result, air);
-        var window=horizon;
+        // Sky data is cached before clipping. Never mutate a cached array or a
+        // coalesced future: each reader projects its own destination below.
+        var window=sky ? null : horizon;
         var scratch=VOLUME_SCRATCH.get();if(scratch.busy)scratch=new VolumeScratch();scratch.busy=true;
         try {
         var cachedMapper = scratch.materials;cachedMapper.reset(mapper);
-        // Only completed placement can own known air. Partial cache results
-        // contribute their actual boxes without hiding other known vegetation.
-        var featureTiles=scratch.featureTiles;
-        for(var tile:snapshot) {
-            if(tile.surfaceComplete())featureTiles.add(tile);
-            if((tile.surfaceComplete() || tile.approximateDecorations()) && tile.templateFits(step))scratch.templateTiles.add(tile);
+        boolean hasFeatures=false, hasVegetation=false;
+        for (Tile tile : snapshot) {
+            hasFeatures |= !tile.features().isEmpty();
+            if (tile.hasVegetation()) { hasVegetation=true; break; }
         }
         int plane=(face&1)*31;
         int x0=face>=0 && face>>1==0 ? plane : 0,x1=face>=0 && face>>1==0 ? plane+1 : width;
@@ -1777,11 +1906,21 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         int layerStride=face<0 ? width*width : 32; // Y faces have only one layer.
         if(scratch.owners.length<area) {scratch.owners=new Tile[area];scratch.featureOwners=new Tile[area];scratch.templateOwners=new Tile[area];}
         Tile[] owners=scratch.owners,featureOwners=scratch.featureOwners,templateOwners=scratch.templateOwners;
+        scratch.ownerArea=area;
         selectOwners(snapshot,bx,bz,step,width,x0,x1,z0,z1,owners);
-        selectOwners(featureTiles,bx,bz,step,width,x0,x1,z0,z1,featureOwners);
-        // Template coverage knows template absence even while unrelated fallback is unfinished.
-        if(scratch.templateTiles.size()>1) scratch.templateTiles.sort(TEMPLATE_ORDER);
-        selectOwners(scratch.templateTiles,bx,bz,step,width,x0,x1,z0,z1,templateOwners);
+        if (hasVegetation) {
+            // A complete tile with no boxes still owns known air over inherited vegetation.
+            for (Tile tile : snapshot) {
+                if(tile.surfaceComplete())scratch.featureTiles.add(tile);
+                if((tile.surfaceComplete() || tile.approximateDecorations()) && tile.templateFits(step))scratch.templateTiles.add(tile);
+            }
+            scratch.vegetationArea=area;
+            if (scratch.featureTiles.size()==snapshot.size()) featureOwners=owners;
+            else selectOwners(scratch.featureTiles,bx,bz,step,width,x0,x1,z0,z1,featureOwners);
+            // Templates have their own priority, even when every tile qualifies.
+            if(scratch.templateTiles.size()>1) scratch.templateTiles.sort(TEMPLATE_ORDER);
+            selectOwners(scratch.templateTiles,bx,bz,step,width,x0,x1,z0,z1,templateOwners);
+        }
         for (int z = z0; z < z1; z++) for (int x = x0; x < x1; x++) {
             Tile tile=owners[(z-z0)*(x1-x0)+x-x0];
             if(tile!=null) {
@@ -1874,7 +2013,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         // Establish contribution before querying/decompressing a forest inherited by
         // a parent that no longer owns any of this section's sample columns.
         var contributors=scratch.featureContributors;
-        for(int i=0;i<area;i++) {
+        if (hasFeatures) for(int i=0;i<area;i++) {
             var terrain=owners[i];var plants=featureOwners[i];
             if(terrain!=null && terrain.cityFeatures()>0)contributors.merge(terrain,1,(a,b)->a|b);
             if(plants!=null && plants.features().size()>plants.cityFeatures()+plants.templateFeatures())contributors.merge(plants,2,(a,b)->a|b);

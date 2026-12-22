@@ -22,9 +22,23 @@ class PredictionVoxelCacheIntegrationTest {
     }
 
     @Test void cacheWorkerRestoresCompleteFineVoxelsWithoutTerrainOrVegetationGenerationUnderCpuPressure() throws Exception {
+        restoreComplete(false);
+    }
+
+    @Test void finalTemplatesRestoreAsReadyWithoutSchedulingAnotherSurfacePass() throws Exception {
+        restoreComplete(true);
+    }
+
+    private void restoreComplete(boolean templates) throws Exception {
         var key=new PredictionTileKey(PROFILE.levelKey(),-1,-1,1);
         var original=PredictionVoxelCacheTest.tile(key,64,true);
-        var calls=new AtomicInteger();var sampler=sampler(calls);
+        if (templates) {
+            var v = original.data().voxyTile;
+            original.data().voxyTile = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
+                    v.step(),v.columns(),v.features(),v.terrainBytes(),true,1,null,true);
+            original.data().completedTemplates = true;
+        }
+        var calls=new AtomicInteger();var sampler=sampler(calls,templates);
         int value = 3 | PredictionVegetation.runtimeSettings(PROFILE.dimension());
         try(var cache=new PredictionDiskCache(directory,77);var lease=cache.lease(PredictionDiskCache.Key.voxels(-1,-1,1))) {
             assertTrue(cache.writeVoxelsLater(lease,original,value,PredictionVoxelCache.identity(sampler)).get(5,TimeUnit.SECONDS));
@@ -33,6 +47,7 @@ class PredictionVoxelCacheIntegrationTest {
         try(var cache=new PredictionDiskCache(directory,77);var manager=new PredictionTileManager(PROFILE.levelKey(),sampler,budget,cache,
                 new PredictionCpuBudget(()->1, System::nanoTime))) {
             setup(manager,key,32);
+            if (templates) field("nearPreload").set(manager,new PredictionNearPreload(0,0,16));
             cache.probeTerrain(List.of(PredictionDiskCache.Key.terrain(-1,-1,1)));cache.flush();
             enqueue(manager,key,true);await(manager);
             var restored=manager.readyTiles().iterator().next();
@@ -41,6 +56,9 @@ class PredictionVoxelCacheIntegrationTest {
             assertTrue(restored.data().voxyTile.surfaceComplete());
             assertTrue(((Set<?>)field("surfaceReady").get(manager)).contains(key));
             var count=field("voxelRestores");assertEquals(1,((java.util.concurrent.atomic.LongAdder)count.get(manager)).sum());
+            assertEquals(templates ? 1 : 0,((java.util.concurrent.atomic.LongAdder)field("templateRestores").get(manager)).sum());
+            assertEquals(templates,restored.data().completedTemplates);
+            if (templates) assertNull(field("farDecorations").get(manager));
             assertTrue(manager.readyVoxelBytes()>0);
             manager.connectVoxy();assertSame(restored,manager.readyTiles().iterator().next(),"renderer reconnection retains restored data");
         }
@@ -130,7 +148,11 @@ class PredictionVoxelCacheIntegrationTest {
     }
 
     private static ClientTerrainSampler sampler(AtomicInteger calls) {
+        return sampler(calls,false);
+    }
+    private static ClientTerrainSampler sampler(AtomicInteger calls, boolean templates) {
         return new ClientTerrainSampler(PROFILE.seed(),PROFILE) {
+            @Override boolean supportsFarDecorations() {return templates;}
             @Override public ClientColumnSample sample(int x,int z) {calls.incrementAndGet();return PredictionVoxelFixtures.sample(64);}
             @Override public ClientColumnSample sampleForLod(int x,int z,int step) {return sample(x,z);}
             @Override public ClientColumnSample samplePreview(int x,int z,int step) {return sample(x,z);}

@@ -12,6 +12,31 @@ public final class StrictVoxyPipeline {
 
     private final Long2LongOpenHashMap pending = new Long2LongOpenHashMap();
     private long sequence;
+    // Per render service, bounded and allocation-free. An upload is NOT proof of a draw.
+    private final long[] trackedPositions = new long[4096], trackedTimes = new long[4096];
+    private static final LongAdder sampled = new LongAdder(), replaced = new LongAdder(),
+            replaced1s = new LongAdder(), collisions = new LongAdder();
+
+    private void track(long position, boolean empty, int causes) {
+        long hash = it.unimi.dsi.fastutil.HashCommon.mix(position);
+        if ((hash & 31) != 0) return;
+        int slot = (int)(hash >>> 5) & (trackedTimes.length-1);
+        long now = System.nanoTime(), last = trackedTimes[slot];
+        if (last != 0 && trackedPositions[slot] == position) {
+            replaced.increment();
+            if (now-last < 1_000_000_000L) {
+                replaced1s.increment();
+                VoxyMeshAudit.replaced(position, empty, causes);
+            }
+            trackedTimes[slot]=0;
+        }
+        if (!empty) {
+            if (trackedTimes[slot]!=0) collisions.increment();
+            sampled.increment();
+            trackedPositions[slot]=position;
+            trackedTimes[slot]=now;
+        }
+    }
 
     public synchronized void queued(long position) {
         if (pending.put(position, ++sequence) != 0) queuedWhilePending.increment();
@@ -33,8 +58,11 @@ public final class StrictVoxyPipeline {
         if (rejected) rejectedResults.increment();
         else if (work.result == Result.UNCLASSIFIED) unclassifiedResults.increment();
         else if (!current) supersededResults.increment();
-        else if (work.result == Result.EMPTY) emptyResults.increment();
-        else effectiveUploads.increment();
+        else {
+            boolean empty = work.result == Result.EMPTY;
+            if (empty) emptyResults.increment(); else effectiveUploads.increment();
+            track(work.position, empty, work.causes);
+        }
     }
 
     public static Map<String, Long> diagnostics() {
@@ -42,6 +70,11 @@ public final class StrictVoxyPipeline {
                 "meshEffectiveUploads", effectiveUploads.sum(), "meshEmptyResults", emptyResults.sum(),
                 "meshSupersededResults", supersededResults.sum(), "meshRejectedResults", rejectedResults.sum(),
                 "meshUnclassifiedResults", unclassifiedResults.sum());
+    }
+
+    public static Map<String,Long> lifetimeDiagnostics() {
+        return Map.of("meshSampleUploads", sampled.sum(), "meshSampleReplaced", replaced.sum(),
+                "meshSampleReplaced1s", replaced1s.sum(), "meshSampleCollisions", collisions.sum());
     }
 
     public synchronized boolean idle(int cx, int sy, int cz) {
@@ -127,6 +160,8 @@ public final class StrictVoxyPipeline {
         // Set by the node worker before its batch is handed to the render thread.
         private Result result = Result.UNCLASSIFIED;
         private boolean completed;
+        private int causes;
+        void causes(int mask) { causes = mask; }
 
         private Work(StrictVoxyPipeline pipeline, long position, long sequence) {
             this.pipeline = pipeline;

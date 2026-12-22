@@ -77,4 +77,29 @@ class VoxySectionDataTest {
         var dense=new Random(33).longs(32768).toArray();
         assertEquals(VoxySectionData.compactCopy(dense).contentIdentity(),VoxySectionData.compactCopy(dense).contentIdentity());
     }
+
+    @Test void shortAndLongRunsPreservePlaneEdgesAndDenseThresholds() {
+        for (int size : new int[]{1024, 32768}) {
+            int denseAt = (size * 2 + 2) / 3;
+            for (int runs : new int[]{1, 2, 17, denseAt - 1, denseAt}) {
+                long[] data = new long[size];
+                for (int i = 1; i < runs; i++) data[size - i] = Long.MIN_VALUE | i;
+                var packed = size == 1024 ? VoxySectionData.compactFaceCopy(data) : VoxySectionData.compactCopy(data);
+                assertArrayEquals(data, packed.array());
+                assertEquals((size == 1024 ? 144L : 464L) + (runs == denseAt ? size * 8L : 16 + runs * 12L), packed.bytes());
+            }
+        }
+        for (int length : new int[]{1, 2, 8, 9, 10, 31, 1024, 31745, 32768}) {
+            long[] data = new long[32768];
+            for (int i = 0; i < data.length; i++) data[i] = Long.MIN_VALUE | (i / length);
+            var packed = VoxySectionData.compactCopy(data);
+            assertArrayEquals(data, packed.array());
+            for (int face = 0; face < 6; face++) {
+                long[] actual = new long[1025];
+                packed.copyFace(face, actual);
+                for (int i = 0; i < 1024; i++) assertEquals(data[VoxyFaceData.index(face, i)], actual[i]);
+                assertEquals(0, actual[1024]);
+            }
+        }
+    }
 }

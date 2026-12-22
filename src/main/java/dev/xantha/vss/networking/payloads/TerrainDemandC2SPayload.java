@@ -19,7 +19,11 @@ public record TerrainDemandC2SPayload(ResourceLocation dimension, int x, int z, 
     }
 
     static void validateGrid(ResourceLocation dimension, int x, int z, int step) {
-        if (dimension == null || ((x | z) & 3) != 0 || step < 4 || step > 64 || Integer.bitCount(step) != 1
+        validateGrid(dimension, x, z, step, 64);
+    }
+
+    static void validateGrid(ResourceLocation dimension, int x, int z, int step, int maxStep) {
+        if (dimension == null || ((x | z) & 3) != 0 || step < 4 || step > maxStep || Integer.bitCount(step) != 1
                 || x < -30000000 || z < -30000000 || x >= 30000000 - 7 * step || z >= 30000000 - 7 * step)
             throw new IllegalArgumentException("Invalid terrain grid");
     }

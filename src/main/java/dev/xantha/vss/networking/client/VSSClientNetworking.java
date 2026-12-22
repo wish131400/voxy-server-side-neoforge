@@ -2,6 +2,8 @@ package dev.xantha.vss.networking.client;
 
 import dev.xantha.vss.networking.payloads.TerrainDemandC2SPayload;
 import dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload;
+import dev.xantha.vss.networking.payloads.TerrainRegionC2SPayload;
+import dev.xantha.vss.networking.payloads.TerrainRegionS2CPayload;
 import dev.xantha.vss.client.prediction.PredictionTerrainHints;
 
 import dev.xantha.vss.api.VSSApi;
@@ -185,6 +187,28 @@ public final class VSSClientNetworking {
                 && isClientLodSessionActive() && isPredictionActive() && VSSClientConfig.CONFIG.receiveServerLods
                 && connection != null && connection.hasChannel(TerrainBatchS2CPayload.TYPE)
                 && connection.hasChannel(TerrainDemandC2SPayload.TYPE) && ClientConnectionIdentity.columnFilterKey().isEmpty();
+    }
+
+    public static boolean wideTerrainRegionsEnabled() {
+        return (serverCapabilities & VSSConstants.CAPABILITY_TERRAIN_WIDE) != 0;
+    }
+
+    public static boolean terrainRegionsEnabled() {
+        var connection = Minecraft.getInstance().getConnection();
+        return (serverCapabilities & VSSConstants.CAPABILITY_TERRAIN_REGIONS) != 0
+                && terrainBatchesEnabled() && connection != null
+                && connection.hasChannel(TerrainRegionC2SPayload.TYPE)
+                && connection.hasChannel(TerrainRegionS2CPayload.TYPE);
+    }
+
+    public static void sendTerrainRegion(TerrainRegionC2SPayload packet) {
+        var level = Minecraft.getInstance().level;
+        if (level != null && terrainRegionsEnabled() && level.dimension().location().equals(packet.dimension()))
+            VSSNetworking.sendToServer(packet);
+    }
+
+    public static void handleTerrainRegion(TerrainRegionS2CPayload payload) {
+        if (terrainRegionsEnabled()) PredictionTerrainHints.accept(payload);
     }
 
     public static void handleTerrainBatch(TerrainBatchS2CPayload payload) {
@@ -742,7 +766,8 @@ public final class VSSClientNetworking {
         if (ModCompat.isVoxyLoaded()) clientCaps |= VSSConstants.CAPABILITY_STRICT_LOD_ORDER;
         if (VSSClientConfig.CONFIG.enablePrediction) {
             clientCaps |= VSSConstants.CAPABILITY_PREDICTIVE_WORLDGEN;
-            if (VSSClientConfig.CONFIG.receiveServerLods) clientCaps |= VSSConstants.CAPABILITY_TERRAIN_HINTS | VSSConstants.CAPABILITY_TERRAIN_BATCHES;
+            if (VSSClientConfig.CONFIG.receiveServerLods) clientCaps |= VSSConstants.CAPABILITY_TERRAIN_HINTS
+                    | VSSConstants.CAPABILITY_TERRAIN_BATCHES | VSSConstants.CAPABILITY_TERRAIN_REGIONS | VSSConstants.CAPABILITY_TERRAIN_WIDE;
         }
         if (LodByteCompression.isZstdAvailable()) {
             clientCaps |= VSSConstants.CAPABILITY_ZSTD_COLUMNS;

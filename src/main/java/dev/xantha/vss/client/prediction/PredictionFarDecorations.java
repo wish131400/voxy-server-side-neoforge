@@ -69,7 +69,7 @@ final class PredictionFarDecorations {
         long start=System.nanoTime();
         var session=models(current).session();
         try(var scope=session.enter(current,captured,base)) {
-            boolean regenerate=!base.approximateDecorations() || base.needsDecorationRefinement()
+            boolean regenerate=templatesOnly || !base.approximateDecorations() || base.needsDecorationRefinement()
                     // A coarse preview used resident columns, not the final anchor sampler.
                     || complete && !base.surfaceComplete() && base.decorationStep() >= 4
                     || PredictionDecorationRange.partial(base);

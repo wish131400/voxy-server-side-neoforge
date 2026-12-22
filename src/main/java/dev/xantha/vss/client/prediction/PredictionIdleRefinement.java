@@ -77,7 +77,16 @@ final class PredictionIdleRefinement {
             if (!frontier.contains(key) || !eligible.test(key) || axis < entry.getValue()
                     || layout.tileBlocks(key.lod()) / Math.max(1, axis) <= 2) continue;
             if (axis >= 64 && (key.lod() == 0 || !canSplit(key, frontier, layout.levelCount()))) continue;
-            int extra = axis < 64 ? (targets.containsKey(key) ? 0 : 1) : 4;
+            int extra = targets.containsKey(key) ? 0 : 1;
+            if (axis >= 64) {
+                // An incomplete split is pruned on the next plan and can win
+                // every cooldown. Only spend a promotion on a viable quartet.
+                var children = PredictionTransitionPlan.children(key);
+                if (!children.stream().allMatch(eligible)) continue;
+                extra = 0;
+                for (var child : children) if (!targets.containsKey(child)
+                        && baseTargets.getOrDefault(child, 0) < 64) extra++;
+            }
             if (targets.size() + extra > MAX_TARGETS) continue;
             double value = score.applyAsDouble(key);
             if (value > bestScore || value == bestScore && value > 0 && before(key, best)) {
@@ -88,7 +97,8 @@ final class PredictionIdleRefinement {
         if (best != null) {
             int axis = residentAxes.get(best);
             if (axis < 64) targets.put(best, Math.min(64, axis * 2));
-            else for (var child : PredictionTransitionPlan.children(best)) targets.put(child, 64);
+            else for (var child : PredictionTransitionPlan.children(best))
+                if (baseTargets.getOrDefault(child, 0) < 64) targets.put(child, 64);
             nextPromotion = now + 1_000_000_000L;
             state = "refining";
         } else {

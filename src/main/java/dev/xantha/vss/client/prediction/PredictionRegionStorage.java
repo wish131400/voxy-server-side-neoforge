@@ -37,7 +37,7 @@ final class PredictionRegionStorage implements AutoCloseable {
     private static final int MAX_MAINTENANCE = 4096;
     static final int MAX_PATHS = 256;
     private final Path root;
-    private final boolean isolatedVoxels;
+    private boolean isolatedVoxels;
     private final LongSupplier maintenanceClock;
     private final Map<RegionAddress, RegionPaths> paths = new LinkedHashMap<>(16, .75F, true);
     private volatile RegionPaths lastPaths;
@@ -91,6 +91,14 @@ final class PredictionRegionStorage implements AutoCloseable {
 
     Path path(PredictionDiskCache.Key key) {
         return regionPaths(key).region;
+    }
+
+    void isolateVoxels() {
+        synchronized (paths) {
+            isolatedVoxels = true;
+            paths.clear();
+            lastPaths = null;
+        }
     }
 
     private RegionPaths regionPaths(PredictionDiskCache.Key key) {

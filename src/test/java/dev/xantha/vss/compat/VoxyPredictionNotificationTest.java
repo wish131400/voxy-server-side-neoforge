@@ -33,6 +33,7 @@ class VoxyPredictionNotificationTest {
         context=mock(type,CALLS_REAL_METHODS);
         set("self", new WeakReference<>(context));
         set("engine",engine); set("nodes",engine); set("supported",true);
+        set("audit", new VoxyMeshAudit());
         set("feedback", new VoxyPublicationFeedback()); set("fastFaces",true);
         set("dimension",net.minecraft.world.level.Level.OVERWORLD);
         set("requested",new VoxySectionVersions());
@@ -1606,6 +1607,30 @@ class VoxyPredictionNotificationTest {
         final Engine world;final long[] neighboringFaces=new long[6144];
         FaceFactory(Engine world) {this.world=world;Arrays.fill(neighboringFaces,-1);}
     }
+    @Test void onlyUniformSolidCanSkipPredictedNeighborAndStillReleasesNativeReference() throws Exception {
+        var access = mock(VoxyRenderAccess.Sections.class);
+        set("voxels", access);
+        var real = new Section(VoxyPredictionBridge.position(2, -1, 0, 0));
+        engine.real = real;
+        long solid = (13L << 56) | (4L << 27) | 17L;
+        org.mockito.Mockito.when(access.read(real)).thenReturn(new VoxyRenderAccess.Voxels(null, solid),
+                new VoxyRenderAccess.Voxels(null, 13L << 56));
+        var factory = new FaceFactory(engine);
+        assertTrue(VoxyPredictionBridge.copyNeighborFaces(factory, new Section(pos), 1));
+        assertEquals(0, reads.get());
+        for (int i = 0; i < 1024; i++) assertEquals(solid, factory.neighboringFaces[i]);
+        assertTrue(VoxyPredictionBridge.copyNeighborFaces(factory, new Section(pos), 1));
+        assertEquals(1, reads.get());
+        assertEquals(1, real.references);
+        assertEquals(2, real.releases);
+    }
+
+    @Test void compositionMaterializesDestinationOnce() {
+        var snapshot = (Section) VoxyPredictionBridge.compose(engine, pos, null);
+        try { assertEquals(1, snapshot.rawReads); }
+        finally { snapshot.release(); }
+    }
+
     @Test void coldNeighborFacesSkipSectionCompositionAndOnlyTouchRequestedPlanes() throws Exception {
         var calls=new AtomicInteger();
         set("source",new VoxyPredictionBridge.Source() {
@@ -1730,7 +1755,8 @@ class VoxyPredictionNotificationTest {
         public final long key; final long[] data=new long[32768]; int releases, references=1;
         Section(long key) { this.key=key; }
         public static Section create(int lod,int x,int y,int z) { var section=new Section(VoxyPredictionBridge.position(lod,x,y,z));section.references=0;return section; }
-        public long[] _unsafeGetRawDataArray() { return data; }
+        int rawReads;
+        public long[] _unsafeGetRawDataArray() { rawReads++; return data; }
         byte children;
         public byte getNonEmptyChildren() { return children; }
         public void _unsafeSetNonEmptyChildren(byte children) { this.children=children; }

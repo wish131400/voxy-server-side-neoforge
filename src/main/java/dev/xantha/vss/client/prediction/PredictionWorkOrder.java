@@ -9,6 +9,7 @@ final class PredictionWorkOrder {
     static final int MAX_SURFACE_TILE_BLOCKS = 256;
     static final int SCOPED_RADIUS_BLOCKS = 64 * 16;
     static final int SCOPED_SURFACE_RADIUS_BLOCKS = 16 * 16;
+    static final double LOCAL_COVERAGE_SQUARED = 2048.0 * 2048;
     static final int INITIAL_CELL_AXIS = 16;
     static final int PREVIEW_CELL_AXIS = 32;
     private static final int WORK_BAND_BLOCKS = 64;
@@ -50,7 +51,7 @@ final class PredictionWorkOrder {
                                 boolean nearbyDetail, boolean coverageEstablished) {
         int priority = nearPriority(distanceSquared, residentAxis, surface, screenPriority);
         if (surface) return priority;
-        if (residentAxis == 0 && distanceSquared <= 2048.0 * 2048) return priority - 5_000;
+        if (residentAxis == 0 && distanceSquared <= LOCAL_COVERAGE_SQUARED) return priority - 5_000;
         // Once broad coverage is visible, finish a nearby resident instead of
         // spending the next ordinary turns on more previews. Fair turns still fill the horizon.
         return nearbyDetail ? priority - (coverageEstablished ? 7_500 : 2_500) : priority;

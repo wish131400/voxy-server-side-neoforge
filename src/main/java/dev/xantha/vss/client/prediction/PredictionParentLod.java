@@ -37,6 +37,16 @@ final class PredictionParentLod {
     }
     record Result(ClientColumnSample[] samples, Proof proof) { }
 
+    // Only inspect frozen metadata here. Unpublished fixtures without a cached
+    // pending bit still get a full column check on the reduction worker.
+    static boolean usableChild(PredictionTile child, PredictionTileKey key, int span, int step) {
+        return child != null && key.equals(child.key()) && !child.scopeOnly()
+                && !child.data().hintedTerrain && child.data().surfaceRefinement == null
+                && !Boolean.TRUE.equals(child.data().surfacePending)
+                && child.spanBlocks() == span && child.spacingBlocks() > 0
+                && step % child.spacingBlocks() == 0;
+    }
+
     /** Caller captures references under the manager lock, then reduces outside it. */
     static Input capture(PredictionTileKey parent, int axis, VssLodLayout layout,
                          Map<PredictionTileKey, PredictionTile> tiles, Set<PredictionTileKey> dirty,
@@ -50,9 +60,7 @@ final class PredictionParentLod {
             var key = new PredictionTileKey(parent.dimension(), parent.tileX() * 2 + (i & 1),
                     parent.tileZ() * 2 + (i >> 1), parent.lod() - 1);
             var child = tiles.get(key);
-            if (child == null || child.scopeOnly() || dirty.contains(key) || child.data().surfaceRefinement != null
-                    || child.spanBlocks() != span / 2
-                    || child.spacingBlocks() > step || step % child.spacingBlocks() != 0
+            if (!usableChild(child, key, span / 2, step) || dirty.contains(key)
                     || child.samples().length != (child.cellAxis() + 1) * (child.cellAxis() + 1)) return null;
             children[i] = child;
             sources[i] = new Source(key, child.terrainRevision(), captures.getOrDefault(key, 0L));
@@ -75,20 +83,24 @@ final class PredictionParentLod {
         int axis = input.axis(), grid = axis + 2;
         int span = input.children()[0].spanBlocks() * 2, step = span / axis;
         ClientColumnSample[] result = new ClientColumnSample[grid * grid];
-        for (int z = 0; z < grid; z++) {
+        // Clamp the normals-only halo by sharing immutable edge samples.
+        for (int z = 1; z < grid; z++) {
             if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
-            for (int x = 0; x < grid; x++) {
-                // The west/north halo is used only for normals. Never invent another source read.
-                int bx = Math.max(0, (x - 1) * step), bz = Math.max(0, (z - 1) * step);
-                result[z * grid + x] = aggregate(input.children(), bx, bz, span, step);
-            }
+            for (int x = 1; x < grid; x++)
+                result[z * grid + x] = aggregate(input.children(), (x - 1) * step, (z - 1) * step, span, step);
+            result[z * grid] = result[z * grid + 1];
         }
+        System.arraycopy(result, grid, result, 0, grid);
         // Bound the reduction error against EVERY retained fine column, not just mip corners.
         double error = 0, inherited = 0;
         boolean sealedEdges = true;
         for (int i = 0; i < 4; i++) {
             var child = input.children()[i];
-            if (child.data().parentLod != null) inherited = Math.max(inherited, child.data().parentLod.error());
+            var prior = child.data().parentLod;
+            if (prior != null) {
+                inherited = Math.max(inherited, prior.error());
+                sealedEdges &= prior.sealedEdges();
+            }
             int childGrid = child.cellAxis() + 1;
             for (int z = 0; z < childGrid; z++) for (int x = 0; x < childGrid; x++) {
                 int bx = (i & 1) * span / 2 + x * child.spacingBlocks();
@@ -122,12 +134,18 @@ final class PredictionParentLod {
     }
 
     private static ClientColumnSample aggregate(PredictionTile[] children, int x, int z, int span, int step) {
-        ClientColumnSample selected = sample(children, x, z, span);
-        int stride = step;
-        for (var child : children) stride = Math.min(stride, child.spacingBlocks());
-        for (int dz = 0; x != 0 && z != 0 && x != span && z != span && dz < step && z + dz < span; dz += stride)
-            for (int dx = 0; dx < step && x + dx < span; dx += stride) {
-                var candidate = sample(children, x + dx, z + dz, span);
+        // An even parent axis puts every half-open footprint in one quadrant.
+        // Walk its actual grid rather than probing coarse siblings at the finest stride.
+        int half = span / 2, dx = x >= half ? 1 : 0, dz = z >= half ? 1 : 0;
+        var tile = children[dx | dz << 1];
+        int stride = tile.spacingBlocks(), pitch = tile.cellAxis() + 1;
+        int start = (z - dz * half) / stride * pitch + (x - dx * half) / stride;
+        var columns = tile.samples();
+        var selected = columns[start];
+        int width = x == 0 || z == 0 || x == span || z == span ? 1 : step / stride;
+        for (int row = 0; row < width; row++)
+            for (int col = row == 0 ? 1 : 0; col < width; col++) {
+                var candidate = columns[start + row * pitch + col];
                 // Stable opaque/top preference, like voxel mips, preserves narrow ridges.
                 if (candidate.hasSurface() && (!selected.hasSurface() || candidate.surfaceY() > selected.surfaceY()))
                     selected = candidate;
@@ -138,13 +156,5 @@ final class PredictionParentLod {
                 (s.flags() & ~ClientColumnSample.FLAG_CAPTURED) | ClientColumnSample.FLAG_PARENT_LOD,
                 s.groundFeatureKind(), s.underBlockIndex(), s.deepBlockIndex(), s.surfaceBottom(),
                 s.lowerTop(), s.lowerBottom(), s.spanFloor(), s.volume());
-    }
-
-    private static ClientColumnSample sample(PredictionTile[] children, int x, int z, int span) {
-        int half = span / 2, dx = x >= half ? 1 : 0, dz = z >= half ? 1 : 0;
-        var tile = children[dx | dz << 1];
-        int sx = Math.min(tile.cellAxis(), (x - dx * half) / tile.spacingBlocks());
-        int sz = Math.min(tile.cellAxis(), (z - dz * half) / tile.spacingBlocks());
-        return tile.samples()[sz * (tile.cellAxis() + 1) + sx];
     }
 }

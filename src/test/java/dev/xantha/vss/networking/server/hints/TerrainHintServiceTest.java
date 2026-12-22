@@ -12,6 +12,12 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
 
 class TerrainHintServiceTest {
+    @Test void burstAccumulatesDebtRatherThanResettingThePacer() {
+        long next = 0;
+        for (int i = 0; i < 4; i++) next = TerrainHintService.chargePreview(next, 100 + i, 500, 1_000_000);
+        assertEquals(40_000_100L, next);
+        assertEquals(110_000_000L, TerrainHintService.chargePreview(next, 100_000_000L, 500, 1_000_000));
+    }
     @Test void forecastNeverClaimsAbsenceAndIsSupersededByWorldEvidence() {
         var index = new TerrainHintIndex();
         var k = new TerrainHintIndex.Key(Level.OVERWORLD, -98, 17);
@@ -47,6 +53,44 @@ class TerrainHintServiceTest {
         player.setClientCapabilities(hints | prediction | dev.xantha.vss.common.VSSConstants.CAPABILITY_TERRAIN_BATCHES);
         assertTrue(player.supportsTerrainBatches());
     }
+    @Test void outerV2NeverTouchesSharedSamplesOrPacketCache() throws Exception {
+        var lookup = net.minecraft.data.registries.VanillaRegistries.createLookup();
+        var biome = lookup.lookupOrThrow(net.minecraft.core.registries.Registries.BIOME)
+                .getOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS);
+        var settings = lookup.lookupOrThrow(net.minecraft.core.registries.Registries.NOISE_SETTINGS)
+                .getOrThrow(net.minecraft.world.level.levelgen.NoiseGeneratorSettings.OVERWORLD);
+        var random = net.minecraft.world.level.levelgen.RandomState.create(settings.value(),
+                lookup.lookupOrThrow(net.minecraft.core.registries.Registries.NOISE), 42);
+        var gen = new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(
+                new net.minecraft.world.level.biome.FixedBiomeSource(biome), settings);
+        var heights = net.minecraft.world.level.LevelHeightAccessor.create(-64, 384);
+        var queue = new TerrainDemandQueue(0, 0);
+        var grid = new TerrainDemandQueue.Grid(-32000, 512, 4);
+        var sampler = new TerrainBatchSampler();
+        for (int i = 0; i < 2; i++) {
+            var result = sampler.predict(queue, grid, Long.MIN_VALUE, gen, random, heights);
+            assertTrue(result.included().isEmpty());
+            assertEquals(Long.MIN_VALUE, result.predicted());
+            assertEquals(0, result.retired(false));
+            assertEquals(Long.MIN_VALUE, result.retired(true));
+            var points = result.payload().unpack();
+            assertEquals(1, points.size());
+            var p = points.get(0);
+            assertEquals(63, p.slot());
+            assertNull(p.block());
+            assertEquals(gen.getBaseHeight(grid.blockX(63), grid.blockZ(63),
+                    net.minecraft.world.level.levelgen.Heightmap.Types.OCEAN_FLOOR_WG, heights, random), p.floor());
+            sampler.pack(grid, points); // Identical shared packet must not be consulted by predict().
+        }
+        assertEquals(1, sampler.packetHits.sum());
+        assertEquals(2, sampler.estimates.sum());
+        assertEquals(0, sampler.generated.sum());
+        assertEquals(0, sampler.reused.sum());
+        queue.cancelled = true;
+        assertNull(sampler.predict(queue, grid, -1, gen, random, heights).payload());
+        assertEquals(2, sampler.estimates.sum());
+    }
+
     @Test void noiseOnlyEstimateUsesNoWorldAndReturnsBiomeAnchor() throws Exception {
         var lookup = net.minecraft.data.registries.VanillaRegistries.createLookup();
         var biome = lookup.lookupOrThrow(net.minecraft.core.registries.Registries.BIOME)
@@ -185,6 +229,47 @@ class TerrainHintServiceTest {
         assertNull(index.get(k).samples[0]);
         assertNotEquals(a.serial, index.get(k).serial);
     }
+    @Test void predictionRingIsExclusiveAndRecheckedAgainstLiveAnchor() {
+        var grid = new TerrainDemandQueue.Grid(160 * 16, 0, 16);
+        var mixed = TerrainHintService.split(grid, 3 | Long.MIN_VALUE, 0, 0, 160);
+        assertEquals(1, mixed.inner());
+        assertEquals(2 | Long.MIN_VALUE, mixed.prediction());
+        assertEquals(0, TerrainHintService.split(grid, 2, 1, 0, 160).prediction());
+        assertFalse(TerrainHintService.inRange(161, 0, 0, 0, 160));
+        var edge = new TerrainDemandQueue.Grid(-2209 * 16, 2208 * 16, 16);
+        assertEquals(2, TerrainHintService.split(edge, 0x303L, 0, 0, 160).prediction());
+        assertEquals(0, TerrainHintService.split(edge, 2, 0, -1, 160).prediction());
+        assertEquals(0, TerrainHintService.split(edge, 2, 0, 0, 159).prediction());
+        var near = new TerrainDemandQueue.Grid(16 * 16, 0, 4);
+        assertEquals(new TerrainHintService.Window(0, 0), TerrainHintService.split(near, 1, 0, 0, 160));
+        var invalid = new TerrainDemandQueue.Grid(Integer.MAX_VALUE, 0, 64);
+        assertEquals(new TerrainHintService.Window(0, 0), TerrainHintService.split(invalid, -1, 0, 0, 160));
+        var world = new TerrainDemandQueue.Grid(-30_000_000, 0, 4);
+        assertEquals(0, TerrainHintService.split(world, 1, -1874000, 0, 160).prediction());
+    }
+
+    @Test void mixedPagesShareLimitsButNotExecutionOrCompletion() {
+        var queue = new TerrainDemandQueue(0, 0);
+        var grid = new TerrainDemandQueue.Grid(2560, 0, 16);
+        for (int i = 0; i < TerrainDemandQueue.MAX_REQUESTS_PER_TICK; i++)
+            assertTrue(queue.offer(grid, 1, Long.MIN_VALUE, 1));
+        assertFalse(queue.offer(grid, 1, 2, 1));
+        var inner = queue.next(1);
+        assertFalse(inner.prediction());
+        assertEquals(1, inner.mask);
+        inner.running = true;
+        var outer = queue.next(1);
+        assertTrue(outer.prediction());
+        assertEquals(Long.MIN_VALUE, outer.mask);
+        outer.running = true;
+        assertTrue(queue.offer(grid, 0, 2, 2));
+        queue.finish(outer, Long.MIN_VALUE, 0, 2);
+        assertSame(outer, queue.next(2));
+        assertEquals(2, outer.mask);
+        queue.finish(inner, 1, 0, 2);
+        assertTrue(queue.prune(1 + TerrainDemandQueue.TTL));
+    }
+
     @Test void rangeOverflowAndCreditAndMsptAreFailClosed() {
         assertFalse(TerrainHintService.inRange(Integer.MIN_VALUE, 0, 1, 0, 200));
         assertFalse(TerrainHintService.inRange(16, 0, 0, 0, 200));

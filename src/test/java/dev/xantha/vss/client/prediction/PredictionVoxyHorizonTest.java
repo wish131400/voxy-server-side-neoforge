@@ -11,6 +11,58 @@ class PredictionVoxyHorizonTest {
     @BeforeAll static void bootstrap() {ClientTerrainSamplerTest.bootstrapMinecraft();}
     private static final VoxyPredictionBridge.Mapper MAPPER=(state,biome)->1L<<27;
     private static boolean solid(long value) {return (value&(0xfffffL<<27))!=0;}
+    @Test void shadowDetectsEachOuterFaceButNotDiagonalCorners() {
+        long pos = VoxyPredictionBridge.position(0, 0, -3, 0);
+        var outside = new PredictionVoxyHorizon(-50, -50, 1);
+        for (double edge : new double[]{-1.5, 33.5}) {
+            assertEquals(PredictionVoxyHorizon.MaskDelta.FACE_ONLY,
+                    outside.maskDelta(pos, new PredictionVoxyHorizon(edge, 12, 1)));
+            assertEquals(PredictionVoxyHorizon.MaskDelta.FACE_ONLY,
+                    outside.maskDelta(pos, new PredictionVoxyHorizon(12, edge, 1)));
+            assertEquals(PredictionVoxyHorizon.MaskDelta.SAME,
+                    outside.maskDelta(pos, new PredictionVoxyHorizon(edge, edge, 1)));
+        }
+        // Tangency at the section edge changes the first center column too.
+        assertEquals(PredictionVoxyHorizon.MaskDelta.CENTER,
+                outside.maskDelta(pos, new PredictionVoxyHorizon(-1, 12, 1)));
+    }
+
+    @Test void shadowMatchesScalarFootprintAcrossSignedSectionsAndLods() {
+        var random = new Random(23);
+        for (int lod = 0; lod <= 4; lod++) for (int n = 0; n < 80; n++) {
+            int step = 1 << lod, sx = random.nextInt(9) - 5, sz = random.nextInt(9) - 5;
+            int bx = sx * 32 * step, bz = sz * 32 * step;
+            var a = new PredictionVoxyHorizon(bx - 100, bz + 16 * step, 100 + n * step);
+            var b = new PredictionVoxyHorizon(a.x() + random.nextInt(7) - 3, a.z() + 1, a.radius());
+            boolean center = false, face = false;
+            for (int x = -1; x <= 32; x++) for (int z = -1; z <= 32; z++) {
+                boolean outerX = x < 0 || x == 32, outerZ = z < 0 || z == 32;
+                if (outerX && outerZ) continue;
+                if (a.intersects(bx + x * step, bz + z * step, step) == b.intersects(bx + x * step, bz + z * step, step)) continue;
+                if (outerX || outerZ) face = true; else center = true;
+            }
+            assertEquals(center ? PredictionVoxyHorizon.MaskDelta.CENTER : face ? PredictionVoxyHorizon.MaskDelta.FACE_ONLY
+                    : PredictionVoxyHorizon.MaskDelta.SAME, a.maskDelta(VoxyPredictionBridge.position(lod, sx, n, sz), b));
+        }
+    }
+
+    @Test void shadowSamplesIndependentlyPerLodAndExcludesDarkWorlds() {
+        var shadow = new PredictionVoxyHorizon.Shadow();
+        var before = new PredictionVoxyHorizon(-50, -50, 1);
+        var same = new PredictionVoxyHorizon(-1.5, -1.5, 1);
+        var face = new PredictionVoxyHorizon(-1.5, 12, 1);
+        var center = new PredictionVoxyHorizon(12, 12, 1);
+        long pos = VoxyPredictionBridge.position(0, 0, 0, 0);
+        shadow.observe(pos, before, center, false);
+        shadow.observe(pos, before, same, true);
+        for (int i = 1; i <= PredictionVoxyHorizon.Shadow.STRIDE; i++) shadow.observe(pos, before, face, true);
+        shadow.observe(VoxyPredictionBridge.position(4, 0, 0, 0), before, center, true);
+        var levels = (Map<?, ?>)shadow.snapshot().get("byLod");
+        assertEquals(Map.of("candidates", 65L, "samples", 2L, "same", 1L, "faceOnly", 1L, "centerChanged", 0L), levels.get("0"));
+        assertEquals(1L, ((Map<?, ?>)levels.get("4")).get("centerChanged"));
+        assertEquals(0L, ((Map<?, ?>)levels.get("1")).get("samples"));
+    }
+
     private static void ancestor(PredictionVoxySource source) {
         var col=new PredictionVoxySource.Column(List.of(new PredictionVoxySource.Run(0,128,
                 Blocks.STONE.defaultBlockState())),"minecraft:plains");
@@ -102,5 +154,49 @@ class PredictionVoxyHorizonTest {
         assertTrue(before.changes(PredictionVoxyHorizon.of(64,0,65536)).size()<2500);
         assertTrue(before.changes(PredictionVoxyHorizon.of(1_000_000,-1_000_000,65536)).size()<6000,
                 "A teleport must compress complete changed subtrees into indexed boxes");
+    }
+    @Test void stableSkyVolumeAndAllFacesSurviveMotionWithoutLeakingOutsideCircle() {
+        try(var source=new PredictionVoxySource()) {
+            ancestor(source);
+            long pos=VoxyPredictionBridge.position(4,8,0,0);
+            long[] copy=new long[32768];
+            for(int camera:new int[]{0,128,384,512,2048,0,-1024,0}) {
+                source.window(camera,0,4096);
+                var mask=PredictionVoxyHorizon.of(camera,0,4096);
+                long[][] faces=new long[6][];
+                for(int f=0;f<6;f++) faces[f]=source.face(pos,MAPPER,f);
+                assertTrue(source.copySection(pos,MAPPER,true,()->copy));
+                var mapped=source.mappedSection(pos,MAPPER);
+                assertArrayEquals(copy,mapped.array());
+                for(int z=0;z<32;z++)for(int x=0;x<32;x++)
+                    assertEquals(mask.intersects(4096+x*16,z*16,16),solid(copy[z*32+x]));
+                for(int f=0;f<6;f++) {
+                    long[] expected=new long[1024];mapped.copyFace(f,expected);
+                    assertArrayEquals(expected,faces[f]);
+                }
+                if(mask.clips(pos))assertNull(source.notificationIdentity(pos,MAPPER));
+                Arrays.fill(copy,-1L);
+            }
+            assertEquals(1L,source.diagnostics().get("sectionBuilds"));
+            assertEquals(0L,source.diagnostics().get("horizonRemoved"));
+            assertEquals(1L,source.diagnostics().get("cacheInserted"));
+        }
+    }
+    @Test void darkWorldKeepsHaloAndLongDistanceCoversEveryCorner() {
+        for(double x:new double[]{-128,-.001,0,64,127.999})for(double z:new double[]{-128,-.001,127.999}) {
+            var mask=PredictionVoxyHorizon.of(x,z,8192);
+            for(int i=0;i<360;i++)assertTrue(mask.intersects(x+8192*Math.cos(Math.toRadians(i)),z+8192*Math.sin(Math.toRadians(i)),0));
+        }
+        assertEquals(PredictionVoxyHorizon.of(0,0,8192),PredictionVoxyHorizon.of(127,127,8192));
+        var dark=new VoxyPredictionBridge.Mapper(){
+            public long map(net.minecraft.world.level.block.state.BlockState state,String biome){return 1L<<27;}
+            public boolean hasSkyLight(){return false;}
+        };
+        try(var source=new PredictionVoxySource()) {
+            ancestor(source);long pos=VoxyPredictionBridge.position(4,8,0,0);
+            source.window(0,0,4096);assertFalse(solid(source.section(pos,dark)[16]));
+            source.window(2048,0,4096);assertTrue(solid(source.section(pos,dark)[16]));
+            assertEquals(1L,source.diagnostics().get("horizonRemoved"));
+        }
     }
 }

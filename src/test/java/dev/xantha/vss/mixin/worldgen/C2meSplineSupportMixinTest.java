@@ -33,6 +33,14 @@ class C2meSplineSupportMixinTest {
                 () -> "value=" + value + " knots=" + Arrays.toString(knots));
     }
 
+    @Test void shortSplinesPreserveMiddleFirstProbe() {
+        float[] values = {Float.NEGATIVE_INFINITY, -1f, -0f, 0f, 1f, Float.POSITIVE_INFINITY, Float.NaN};
+        for (float a : values) for (float b : values) for (float value : values) {
+            check(new float[]{a, b}, value);
+            for (float c : values) check(new float[]{a, b, c}, value);
+        }
+    }
+
     @Test void endpointsDuplicatesAndSpecialValues() {
         float[] knots = {Float.NEGATIVE_INFINITY, -2f, -0f, 0f, 0f, 1f, 1f, Float.POSITIVE_INFINITY, Float.NaN};
         for (int length = 0; length <= knots.length; length++) {

@@ -12,6 +12,11 @@ public final class PredictionVoxelData {
     int retainedSampleObjects = -1;
     long retainedVolumeBytes;
     boolean hintedTerrain;
+    // Ephemeral per-publication state, deliberately absent from voxel serialization.
+    PredictionRelief visualEvidence;
+    volatile boolean visualHeld, visualControl;
+    // Only the final templates-only pass can certify a full placement window.
+    boolean completedTemplates;
     // Task-owned grid becomes immutable on publication; retains progress including the halo.
     ClientColumnSample[] surfaceRefinement;
     // Only frozen at publication. Work grids may still change before that point.

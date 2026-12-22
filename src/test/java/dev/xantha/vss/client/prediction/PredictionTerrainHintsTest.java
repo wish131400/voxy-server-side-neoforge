@@ -22,6 +22,19 @@ class PredictionTerrainHintsTest {
     private static final ResourceLocation PLAINS = ResourceLocation.parse("minecraft:plains");
     private static Point point(int i) { return new Point(i, 60, 63, 1, ResourceLocation.parse("minecraft:stone"), PLAINS); }
     @AfterEach void reset() { PredictionTerrainHints.clear(); }
+    @Test void wideRegionWindowTracksAnchorWithoutWideningLegacyDemand() {
+        PredictionTerrainHints.tick(DIM, 0, 0, 128, 1L, p -> fail());
+        PredictionTerrainHints.tickRegions(true, false, 2L, p -> fail());
+        assertFalse(PredictionTerrainHints.regionFits(DIM, 4096, 0, 64, 8));
+        PredictionTerrainHints.tickRegions(true, true, 3L, p -> fail());
+        assertTrue(PredictionTerrainHints.regionFits(DIM, 4096, 0, 128, 8));
+        assertFalse(PredictionTerrainHints.intersects(DIM, 4096, 0, 64, 8));
+        PredictionTerrainHints.tick(DIM, 4096, 0, 128, 4L, p -> fail());
+        assertFalse(PredictionTerrainHints.regionFits(DIM, 4096, 0, 128, 8));
+        assertTrue(PredictionTerrainHints.regionFits(DIM, 4096 * 16 + 4096, 0, 128, 8));
+        PredictionTerrainHints.tickRegions(true, false, 5L, p -> fail());
+        assertFalse(PredictionTerrainHints.regionFits(DIM, 4096 * 16 + 4096, 0, 64, 8));
+    }
     @Test void gridLeaseNeedsActualTrafficAndNeverRenewsOnFragments() {
         var sent = new ArrayList<TerrainDemandC2SPayload>();
         PredictionTerrainHints.tick(DIM, 0, 0, 128, 1L, sent::add);
@@ -39,6 +52,34 @@ class PredictionTerrainHintsTest {
         for (var packet : sent.subList(1, 4)) PredictionTerrainHints.accept(DIM, packet.x(), packet.z(), 4, List.of(), 9L);
         assertTrue(ticket.complete());
         assertFalse(ticket.outstanding(10L));
+    }
+
+    @Test void slowPeerCannotOvercommitGridTailsAndExpiryRestoresAdmission() {
+        tick(1);
+        var first = PredictionTerrainHints.anticipateGrid(DIM, 512, 512, 4, 16, 2L);
+        assertNotNull(first);
+        tick(3); tick(4); tick(5);
+        assertEquals(9, sent.size());
+        assertNull(PredictionTerrainHints.anticipateGrid(DIM, 1024, 512, 4, 8, 6L));
+        assertNotNull(PredictionTerrainHints.anticipateGrid(DIM, 1024, 512, 4, 8, first.deadline));
+    }
+
+    @Test void fragmentedGridWaitsForLastBitWithoutExtendingDeadline() {
+        tick(1);
+        var ticket = PredictionTerrainHints.anticipateGrid(DIM, 512, 512, 4, 8, 2L);
+        tick(3);
+        assertEquals(4, sent.size());
+        for (int n = 3; n >= 0; --n) {
+            var page = sent.get(n);
+            PredictionTerrainHints.accept(DIM, page.x(), page.z(), 4, IntStream.range(0,64)
+                    .filter(i -> (page.mask() & (1L << i)) != 0 && !(i == 0 && page.x() == 508 && page.z() == 508))
+                    .mapToObj(PredictionTerrainHintsTest::point).toList(), 4L);
+        }
+        assertFalse(ticket.complete());
+        assertFalse(ticket.outstanding(ticket.deadline));
+        PredictionTerrainHints.accept(DIM, 508, 508, 4, List.of(point(0)), 5L);
+        assertTrue(ticket.complete());
+        assertEquals(1, PredictionTerrainHints.Gate.GRID_DELIVERED.count.sum());
     }
 
     @Test void optionalChannelHasPublicClientDispatch() throws Exception {
@@ -301,6 +342,32 @@ class PredictionTerrainHintsTest {
         PredictionTerrainHints.noteReadMiss(PositionUtil.packPosition(0, 0), 5);
         tick(3_000_000_000L);
         assertTrue(sent.isEmpty());
+    }
+
+    @Test void singleRegionSeedsAll324PointsWithoutCreatingRealEvidence() {
+        MinecraftTestBootstrap.initialize();
+        var sampler = new ClientTerrainSampler(0, new DimensionProfile(DIM, -64, 384, "noise", "overworld", 1)) {
+            @Override java.util.List<String> cacheBiomes() { return List.of(PLAINS.toString()); }
+        };
+        var packets = new ArrayList<dev.xantha.vss.networking.payloads.TerrainRegionC2SPayload>();
+        long now = System.nanoTime();
+        PredictionTerrainHints.tick(DIM, 0, 0, 128, now, p -> fail());
+        PredictionTerrainHints.tickRegions(true, now, packets::add);
+        var ticket = PredictionTerrainHints.anticipateGrid(DIM, -1024, 512, 8, 16, now);
+        PredictionTerrainHints.tickRegions(true, now, packets::add);
+        assertEquals(1, packets.size());
+        var points = IntStream.range(0, 324).mapToObj(i -> new Point(0, 64 + i % 18, 64 + i % 18, 0, null, PLAINS)).toList();
+        PredictionTerrainHints.acceptRegion(dev.xantha.vss.networking.payloads.TerrainRegionS2CPayload.pack(packets.get(0).id(), points), now);
+        assertTrue(ticket.complete());
+        var grid = new ClientColumnSample[324];
+        assertTrue(PredictionTerrainHints.seedGrid(sampler, -1032, 504, 8, 18, grid, false));
+        for (int i = 0; i < grid.length; i++) {
+            assertEquals(64 + i % 18, grid[i].surfaceY());
+            assertTrue(grid[i].terrainHint());
+            assertFalse(grid[i].captured());
+            assertFalse(grid[i].reusableFor(false));
+        }
+        assertNull(PredictionTerrainHints.lookup(DIM, -1024, 512, now));
     }
 
     @Test void wholePreviewIncludesHaloAndAdjacentGridStillCompletes() {

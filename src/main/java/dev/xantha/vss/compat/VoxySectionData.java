@@ -44,22 +44,28 @@ public final class VoxySectionData {
     private static VoxySectionData compactRuns(long[] data, boolean copy) {
         int[] boundaries = BOUNDARIES.get();
         int runs = 1;
-        for (int i = 1; i < data.length; i++) if (data[i] != data[i - 1]) {
-            if (runs == boundaries.length) {
-                boundaries = Arrays.copyOf(boundaries, Math.min(MAX_BOUNDARIES, boundaries.length * 2));
-                BOUNDARIES.set(boundaries);
+        int denseAt = (data.length * 2 + 2) / 3;
+        int start = 0;
+        for (int i = 1; i < data.length; i++) {
+            if (data[i] == data[i - 1]) {
+                // Only pay for a bulk comparison on long runs. Comparing adjacent
+                // ranges finds the first transition, including a one-cell tail.
+                if (i - start == 8) {
+                    int delta = Arrays.mismatch(data, i, data.length - 1, data, i + 1, data.length);
+                    if (delta < 0) break;
+                    i += delta;
+                }
+                continue;
             }
-            boundaries[runs-1] = i;
-            runs++;
-            // A dense representation is already smaller; no need to count the tail.
-            if (runs * 12L >= data.length * 8L) {
+            if (++runs >= denseAt) {
                 long[] owned = copy ? data.clone() : data;
                 return new VoxySectionData(owned, null, owned);
             }
-        }
-        if (runs * 12L >= data.length * 8L) {
-            long[] owned = copy ? data.clone() : data;
-            return new VoxySectionData(owned, null, owned);
+            if (runs > boundaries.length) {
+                boundaries = Arrays.copyOf(boundaries, Math.min(MAX_BOUNDARIES, boundaries.length * 2));
+                BOUNDARIES.set(boundaries);
+            }
+            boundaries[runs-2] = start = i;
         }
         long[] values = new long[runs]; int[] ends = new int[runs];
         boundaries[runs-1] = data.length;
@@ -98,11 +104,39 @@ public final class VoxySectionData {
 
     /** Reads a plane directly from runs; never materializes a 256 KiB expansion. */
     public void copyFace(int face,long[] target) {
-        int run=0;
-        for(int i=0;i<1024;i++) {
-            int index=VoxyFaceData.index(face,i);
-            if(ends!=null)while(index>=ends[run])run++;
-            target[i]=values[ends==null ? index : run];
+        int first = VoxyFaceData.index(face, 0);
+        if (ends == null) { copyDenseFace(values, face, target, 0); return; }
+        if (values.length == 1) { Arrays.fill(target, 0, 1024, values[0]); return; }
+        if ((face >> 1) == 1) {
+            // Y planes are contiguous; seek directly to the top plane's first run.
+            int run = first == 0 ? 0 : Arrays.binarySearch(ends, first + 1);
+            if (run < 0) run = ~run;
+            for (int i = 0; i < 1024; run++) {
+                int limit = Math.min(1024, ends[run] - first);
+                Arrays.fill(target, i, limit, values[run]);
+                i = limit;
+            }
+            return;
+        }
+        int run = 0;
+        for (int i = 0; i < 1024; i++) {
+            int index = VoxyFaceData.index(face, i);
+            while (index >= ends[run]) run++;
+            target[i] = values[run];
+        }
+    }
+
+    static void copyDenseFace(long[] data, int face, long[] target, int offset) {
+        int first = VoxyFaceData.index(face, 0);
+        switch (face >> 1) {
+            case 0 -> {
+                for (int i = 0; i < 1024; i++) target[offset + i] = data[first + (i << 5)];
+            }
+            case 1 -> System.arraycopy(data, first, target, offset, 1024);
+            case 2 -> {
+                for (int y = 0; y < 32; y++)
+                    System.arraycopy(data, first + (y << 10), target, offset + (y << 5), 32);
+            }
         }
     }
 

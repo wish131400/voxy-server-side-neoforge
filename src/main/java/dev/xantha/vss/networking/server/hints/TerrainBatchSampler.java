@@ -1,10 +1,12 @@
 package dev.xantha.vss.networking.server.hints;
 
+import dev.xantha.vss.common.processing.EncodedColumnData;
 import dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload;
 import dev.xantha.vss.networking.payloads.TerrainHintS2CPayload.Point;
 import dev.xantha.vss.networking.server.VSSServerNetworking;
 import dev.xantha.vss.networking.server.hints.TerrainDemandQueue.Grid;
 import dev.xantha.vss.networking.server.hints.TerrainHintIndex.Entry;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -20,9 +22,12 @@ import net.minecraft.world.level.levelgen.RandomState;
 /** Shared immutable packet cache, per-column single writer. Only the persistent cache lookup needs a server identity. */
 final class TerrainBatchSampler {
     record Target(int slot, Entry entry) {}
-    record Result(long processed, List<Target> included, TerrainBatchS2CPayload payload) {
+    record Result(long processed, List<Target> included, TerrainBatchS2CPayload payload, long predicted) {
+        Result(long processed, List<Target> included, TerrainBatchS2CPayload payload) {
+            this(processed, included, payload, 0);
+        }
         long retired(boolean published) {
-            long retired = processed;
+            long retired = published ? processed : processed & ~predicted;
             if (!published) for (var target : included) retired &= ~(1L << target.slot());
             return retired;
         }
@@ -34,26 +39,62 @@ final class TerrainBatchSampler {
 
     private final java.util.concurrent.Semaphore disk = new java.util.concurrent.Semaphore(1);
 
-    private void extract(TerrainHintIndex index, Entry e, dev.xantha.vss.common.processing.EncodedColumnData data,
-                         Registry<Biome> biomes) throws java.io.IOException {
-        for (var p : TerrainHintSampler.generated(data, biomes)) e.samples[p.slot()] = p;
-        e.sampled = 0xffff;
-        index.compact(e);
+    final LongAdder summaryHits = new LongAdder();
+
+    private void extract(TerrainHintIndex index, Entry e, EncodedColumnData data,
+                         Registry<Biome> biomes, Path root) throws java.io.IOException {
+        var store = TerrainSummaryStore.open(root, e, data);
+        var points = store == null ? null : store.read();
+        if (points != null) {
+            if (index.install(e, points)) summaryHits.increment();
+            return;
+        }
+        points = TerrainHintSampler.generated(data, biomes);
+        if (!index.install(e, points)) return;
         generated.increment();
+        if (store != null) store.write(points);
     }
 
     void warm(TerrainHintIndex index, Entry e, Registry<Biome> biomes) {
+        warm(index, e, biomes, null);
+    }
+
+    void warm(TerrainHintIndex index, Entry e, Registry<Biome> biomes, MinecraftServer server) {
+        warmAt(index, e, biomes, TerrainSummaryStore.root(server));
+    }
+
+    void warmAt(TerrainHintIndex index, Entry e, Registry<Biome> biomes, Path root) {
         synchronized (e) {
-            if (index.get(e.key) != e || e.source == null || e.failed || e.sampled == 0xffff) return;
+            if (index.get(e.key) != e || e.failed || e.sampled == 0xffff || !e.matches(e.source)) return;
             try {
-                if (e.source.chunkX() != e.key.x() || e.source.chunkZ() != e.key.z()
-                        || e.source.columnStamp() != e.version) return;
-                extract(index, e, e.source, biomes);
+                extract(index, e, e.source, biomes, root);
             } catch (Exception | LinkageError failure) {
                 failures.increment();
                 e.failed = true;
             }
         }
+    }
+
+    // No index, server, column or packet cache. Return a sparse v2 slice; the queue owns the rest.
+    Result predict(TerrainDemandQueue queue, Grid grid, long mask, NoiseBasedChunkGenerator noise,
+                   RandomState random, LevelHeightAccessor heights) {
+        long start = System.nanoTime(), processed = 0, predicted = 0;
+        var points = new ArrayList<Point>();
+        for (long bits = mask; bits != 0; bits &= bits - 1) {
+            if (queue.cancelled) return new Result(0, List.of(), null);
+            if (processed != 0 && System.nanoTime() - start >= 30_000_000L) break;
+            int slot = Long.numberOfTrailingZeros(bits);
+            processed |= 1L << slot;
+            var estimate = TerrainHintSampler.estimate(grid.blockX(slot), grid.blockZ(slot), noise, random, heights);
+            estimates.increment();
+            if (estimate.isEmpty()) continue;
+            var p = estimate.get(0);
+            points.add(new Point(slot, p.floor(), p.liquidY(), p.fluid(), null, p.biome()));
+            predicted |= 1L << slot;
+        }
+        if (queue.cancelled || points.isEmpty()) return new Result(processed, List.of(), null);
+        return new Result(processed, List.of(), TerrainBatchS2CPayload.pack(
+                Level.OVERWORLD.location(), grid.x(), grid.z(), grid.step(), points), predicted);
     }
 
     Result sample(TerrainHintIndex index, TerrainDemandQueue queue, Grid grid, List<Target> targets,
@@ -89,6 +130,8 @@ final class TerrainBatchSampler {
                         if (columns >= 4) continue;
                         var data = e.source;
                         if (data == null) {
+                            // Only a positive observation from the real-column index authorizes a source read.
+                            if (e.version <= 0 || server == null || server.isSameThread() || index.get(k) != e) continue;
                             if (reads >= 1 || VSSServerNetworking.hintReadPressure()) continue;
                             if (!disk.tryAcquire()) continue;
                             try {
@@ -97,12 +140,12 @@ final class TerrainBatchSampler {
                             } finally { disk.release(); }
                         }
                         columns++;
-                        if (data == null || data.chunkX() != k.x() || data.chunkZ() != k.z() || data.columnStamp() != e.version) {
+                        if (!e.matches(data)) {
                             e.failed = true;
                             processed |= 1L << slot;
                             continue;
                         }
-                        extract(index, e, data, biomes);
+                        extract(index, e, data, biomes, TerrainSummaryStore.root(server));
                     }
                     var p = e.samples[local];
                     if (p != null) {

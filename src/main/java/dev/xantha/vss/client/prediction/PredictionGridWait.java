@@ -17,7 +17,10 @@ final class PredictionGridWait extends RuntimeException {
     static void enter() { ALLOWED.set(true); }
     static void leave() { ALLOWED.remove(); }
     static void yieldIfPending(CompletableFuture<?> producer) {
-        if (!producer.isDone() && Boolean.TRUE.equals(ALLOWED.get())) throw new PredictionGridWait(producer);
+        if (producer.isDone()) return;
+        if (Thread.currentThread().isInterrupted())
+            throw new java.util.concurrent.CancellationException("Prediction backend wait interrupted");
+        if (Boolean.TRUE.equals(ALLOWED.get())) throw new PredictionGridWait(producer);
     }
 
     // Only poll on normal scheduling turns. Never attach world-retaining callbacks to a backend future.
@@ -28,7 +31,8 @@ final class PredictionGridWait extends RuntimeException {
 
         synchronized void defer(K key, CompletableFuture<?> future, long now, long epoch, long revision, long navigation) {
             yields++;
-            if (future.isDone()) { ready++; return; }
+            // Completion can race the unwind. Never leave a previous generation blocking this key.
+            if (future.isDone()) { waiting.remove(key); ready++; return; }
             if (waiting.size() >= 64 && !waiting.containsKey(key)) waiting.remove(waiting.keySet().iterator().next());
             waiting.put(key, new Block(future, now + 1_000_000_000L, epoch, revision, navigation));
         }

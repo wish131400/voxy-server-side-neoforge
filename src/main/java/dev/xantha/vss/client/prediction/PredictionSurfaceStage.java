@@ -223,17 +223,27 @@ final class PredictionSurfaceStage implements AutoCloseable {
         Result result=null;
         ClientColumnSample last=null;
         int chunkX = 0, chunkZ = 0;
-        for(int z=fromZ;z<toZ;z++)for(int x=fromX;x<toX;x++) {
-            int i=z*grid+x;
-            if(!PredictionSurfaceRefinement.required(samples[i]))continue;
-            active();if(!current.getAsBoolean())throw new CancellationException();
-            int bx=baseX+(x-VssLodLayout.SAMPLE_MARGIN)*step,bz=baseZ+(z-VssLodLayout.SAMPLE_MARGIN)*step;
-            if (result == null || (bx >> 4) != chunkX || (bz >> 4) != chunkZ) {
-                result = chunk(bx,bz,true);
-                chunkX = bx >> 4;
-                chunkZ = bz >> 4;
+        int firstX = baseX + (fromX - VssLodLayout.SAMPLE_MARGIN) * step;
+        int bz = baseZ + (fromZ - VssLodLayout.SAMPLE_MARGIN) * step;
+        for (int z = fromZ; z < toZ; z++, bz += step) {
+            int row = z * grid;
+            int cz = bz >> 4;
+            for (int x = fromX, bx = firstX; x < toX; x++, bx += step) {
+                int i = row + x;
+                if (!PredictionSurfaceRefinement.required(samples[i])) continue;
+                active();
+                if (!current.getAsBoolean()) throw new CancellationException();
+                int cx = bx >> 4;
+                if (result == null || cx != chunkX || cz != chunkZ) {
+                    result = chunk(bx, bz, true);
+                    // Generation or waiting on another worker can outlive this request.
+                    active();
+                    if (!current.getAsBoolean()) throw new CancellationException();
+                    chunkX = cx;
+                    chunkZ = cz;
+                }
+                samples[i] = last = sample(result, bx, bz, last);
             }
-            samples[i]=last=sample(result,bx,bz,last);
         }
     }
     String diagnostics() {
@@ -331,9 +341,21 @@ final class PredictionSurfaceStage implements AutoCloseable {
         int baseX = chunk.getPos().getMinBlockX(), baseZ = chunk.getPos().getMinBlockZ();
         var cursor = new BlockPos.MutableBlockPos();
         var registry = BuiltInRegistries.BLOCK;
-        IntUnaryOperator blockAt = y -> {
-            var state = chunk.getBlockState(cursor.setY(y));
-            return state.isAir() ? -1 : registry.getId(state.getBlock());
+        // Extraction-local only: repeated strata share a registry lookup, never
+        // a world read. Air remains a state property even for the same block.
+        IntUnaryOperator blockAt = new IntUnaryOperator() {
+            private net.minecraft.world.level.block.Block last;
+            private int lastId;
+            @Override public int applyAsInt(int y) {
+                var state = chunk.getBlockState(cursor.setY(y));
+                if (state.isAir()) return -1;
+                var block = state.getBlock();
+                if (block != last) {
+                    lastId = registry.getId(block);
+                    last = block;
+                }
+                return lastId;
+            }
         };
         IntUnaryOperator fluidOf = id -> {
             var state = registry.byId(id).defaultBlockState();

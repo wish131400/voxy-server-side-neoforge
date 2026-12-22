@@ -118,6 +118,11 @@ final class PredictionVoxyWorkPreparation {
                     && (promote || farDemand || farPreview || input.surfaces().contains(key) || detail && PredictionWorkOrder.surfaceEligible(key,
                         input.layout(),input.view(),input.focus(),input.x(),input.y(),input.z(),
                         input.surfaceRadius(),input.pixels(),input.minY(),input.maxY()));
+            Long nativeRequest = needsTerrain && !input.rendererDemand().isEmpty() ? input.rendererDemand().get(detail(key)) : null;
+            if (needsTerrain && nativeRequest == null && !dirty && !scoped && !previewOnly && !promote
+                    && !input.surfaces().contains(key) && (!allowed || ready || farPreview)
+                    && PredictionVisualQuality.stillSatisfied(tile,input.view(),input.layout(),input.minY(),input.maxY(),
+                            input.pixels(),input.x(),input.z(),input.preload())) needsTerrain = false;
             if (!needsTerrain && !needsSurface) continue;
             int band=input.band(key);
             double distance=PredictionWorkOrder.distanceSquared(key,input.layout(),input.x(),input.z());
@@ -129,12 +134,11 @@ final class PredictionVoxyWorkPreparation {
                 // Preload admission uses a smaller grid; the renderer still needs the full layout grid.
                 boolean grid = visibleDetail && (previewOnly
                         ? tile == null || tile.cellAxis() < input.layout().cellAxis(key.lod()) : needsFinerGrid);
-                Long requested = band <= PredictionWorkView.BUFFER && !input.rendererDemand().isEmpty()
-                        ? input.rendererDemand().get(detail(key)) : null;
+                Long requested = band <= PredictionWorkView.BUFFER ? nativeRequest : null;
                 // Keep covered peripheral guesses in the ordinary queue for eventual completion.
                 // Never displace first coverage, repairs, or renderer/ancestor demand from reserved turns.
                 boolean reserved = visibleDetail && (tile == null || dirty || nearby || scoped || previewOnly
-                        || requested != null || input.parentSince().containsKey(key)
+                        || requested != null
                         || !input.coverageEstablished() || input.view() == null || !input.view().hasProjection()
                         || input.view().refinementFocus(key, input.layout(), input.minY(), input.maxY())
                         || tile.cellAxis() < PredictionScreenDetail.targetAxis(input.view().projectedSize(key,
@@ -161,7 +165,11 @@ final class PredictionVoxyWorkPreparation {
             if (candidate.reserved()) details.add(candidate);
             if (candidate.band() > PredictionWorkView.BUFFER || candidate.nearby()) continue;
             Long since = candidate.requested();
-            if (since == null && candidate.band() == PredictionWorkView.VISIBLE) since = input.parentSince().get(key);
+            // Age is a tie breaker for useful work, not evidence of visual demand.
+            // A covered peripheral guess must not take a reserved turn just by waiting.
+            if (since == null && candidate.band() == PredictionWorkView.VISIBLE
+                    && (key.lod() > MAX_DETAIL_LOD || candidate.reserved() && middleTurn(key, candidate.distance())))
+                since = input.parentSince().get(key);
             if (since != null) turns.add(new RendererTurn(key, since));
         }
         turns.sort(Comparator.comparingLong(RendererTurn::since));
@@ -179,6 +187,10 @@ final class PredictionVoxyWorkPreparation {
         var gridQueue = new ArrayDeque<PredictionTileKey>(details.size());
         for (var level : grids) gridQueue.addAll(level);
         return new Result(input, ordered, plants, previews, promotions, nearbyRenderer, gridQueue, List.copyOf(turns));
+    }
+
+    static boolean middleTurn(PredictionTileKey key, double distanceSquared) {
+        return key.lod() <= MAX_DETAIL_LOD && distanceSquared <= PredictionWorkOrder.LOCAL_COVERAGE_SQUARED;
     }
 
     static boolean visibleDetailTurn(PredictionTileKey key, int band) {

@@ -184,4 +184,54 @@ class VoxyPredictionBridgeTest {
         }
     }
 
+
+    @Test void nativeFaceCopiesOnlyTheRequestedPlaneIncludingMissingAndUniformNeighbors() {
+        long[] data = new java.util.Random(19).longs(32768).toArray();
+        for (var raw : new VoxyRenderAccess.Voxels[]{null, new VoxyRenderAccess.Voxels(null, -1L),
+                new VoxyRenderAccess.Voxels(data, 0)}) {
+            for (int direction = 0; direction < 6; direction++) {
+                int face = direction ^ 1, offset = direction * 1024;
+                long[] actual = new long[6144];
+                Arrays.fill(actual, 42L);
+                long[] expected = actual.clone();
+                for (int i = 0; i < 1024; i++)
+                    expected[offset + i] = raw == null ? 0L : raw.get(VoxyFaceData.index(face, i));
+                VoxyPredictionBridge.copyNativeFace(raw, face, actual, offset);
+                assertArrayEquals(expected, actual);
+            }
+        }
+    }
+
+    @Test void sparseMergeReusesNativeOccupancyAndPreservesEveryPlane() {
+        var unknown = new VoxyPredictionBridge.RealColumn() {
+            public boolean contains(int x, int z) { return false; }
+            public boolean mayHaveCoverage(int x, int y, int z, int lod) { return false; }
+        };
+        long air = (15L << 56) | (77L << 47) | 31L;
+        long prediction = 4L << 27;
+        for (int lod = 0; lod <= 4; lod++) for (int stride : new int[]{0, 32768, 37, 1}) {
+            long[] data = new long[32768], merged = new long[32768];
+            Arrays.fill(data, air);
+            Arrays.fill(merged, prediction);
+            if (stride > 0) for (int i = 32767; i >= 0; i -= stride) data[i] |= 1L << 46;
+            var raw = new VoxyRenderAccess.Voxels(data, 0);
+            var evidence = VoxyPredictionBridge.mergeAndInspect(merged, raw, lod, -2, 0, 1, unknown, air);
+            assertEquals(stride == 0 ? VoxyPredictionBridge.NativeBlocks.EMPTY : VoxyPredictionBridge.NativeBlocks.PRESENT, evidence);
+            if (lod > 0) for (int i = 0; i < data.length; i++)
+                assertEquals(data[i] == air ? prediction : data[i], merged[i]);
+            for (int face = 0; face < 6; face++) {
+                long[] plane = new long[1024];
+                Arrays.fill(plane, prediction);
+                VoxyPredictionBridge.mergeRealFace(plane, raw, face, lod, -2, 0, 1, unknown, air);
+                for (int i = 0; i < plane.length; i++) assertEquals(merged[VoxyFaceData.index(face, i)], plane[i]);
+            }
+        }
+        for (long value : new long[]{air, air | 1L << 27}) {
+            long[] data = new long[32768];
+            data[32767] = value;
+            var raw = new VoxyRenderAccess.Voxels(data, 0);
+            var evidence = VoxyPredictionBridge.mergeAndInspect(new long[32768], raw, 2, 0, 0, 0, (x,z) -> true, air);
+            assertEquals(value == air, evidence.empty(raw));
+        }
+    }
 }

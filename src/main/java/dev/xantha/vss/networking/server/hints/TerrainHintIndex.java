@@ -22,6 +22,11 @@ final class TerrainHintIndex {
         // Noise-only preview of an unknown column: not evidence about its NBT or coverage.
         final boolean forecast;
         boolean needsNoise() { return forecast || absent; }
+        boolean matches(EncodedColumnData data) {
+            return !needsNoise() && data != null && data.completeColumn() && !data.coverage().isFiltered()
+                    && data.encodedSize() > 0
+                    && data.chunkX() == key.x() && data.chunkZ() == key.z() && data.columnStamp() == version;
+        }
         volatile EncodedColumnData source;
         // Workers serialize only on the same column. The server thread never takes this lock.
         // All grid resolutions use the same 4-block lattice; invalidation retires all views.
@@ -52,11 +57,15 @@ final class TerrainHintIndex {
     private final LinkedHashMap<Key, Entry> missing = new LinkedHashMap<>();
     private final LinkedHashMap<Key, Entry> warm = new LinkedHashMap<>();
     synchronized Entry pollWarm() { return warm.isEmpty() ? null : warm.pollFirstEntry().getValue(); }
-    synchronized void compact(Entry e) {
-        if (get(e.key) != e || e.source == null || e.sampled != 0xffff) return;
-        retained -= e.source.encodedSize();
+    // Worker holds e, not the index, during all hashing, decoding and I/O. Recheck after that work.
+    synchronized boolean install(Entry e, java.util.List<TerrainHintS2CPayload.Point> points) {
+        if (get(e.key) != e || e.needsNoise() || e.failed || e.sampled != 0) return false;
+        for (var point : points) e.samples[point.slot()] = point;
+        e.sampled = 0xffff;
+        if (e.source != null) retained -= e.source.encodedSize();
         e.source = null;
         warm.remove(e.key);
+        return true;
     }
     // Separate budget: speculative work must never evict real data or confirmed misses.
     private final LinkedHashMap<Key, Entry> forecasts = new LinkedHashMap<>();
@@ -98,7 +107,9 @@ final class TerrainHintIndex {
         if (old != null) {
             if (absent || !old.absent && (old.version > stamp || old.version == stamp && data == null)) return;
             // Same manifest/CRC does not establish equality. Only reuse identical encoded contents.
-            if (old.source != null && data != null && old.version == stamp && old.source.compression() == data.compression()
+            if (old.source != null && old.version == stamp && old.matches(data) && old.matches(old.source)
+                    && old.source.schemaVersion() == data.schemaVersion()
+                    && old.source.encodedCrc32c() == data.encodedCrc32c() && old.source.compression() == data.compression()
                     && old.source.rawSize() == data.rawSize() && Arrays.equals(old.source.encodedBytes(), data.encodedBytes())) return;
             remove(k);
         }

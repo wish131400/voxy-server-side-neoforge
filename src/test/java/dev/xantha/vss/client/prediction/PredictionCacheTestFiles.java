@@ -18,6 +18,9 @@ final class PredictionCacheTestFiles {
 
     static void awaitBackgroundClose() throws Exception {
         awaitQueue(PredictionResources.class, "DISPOSER");
+        // finishWrites itself runs on COMMITS and queues handle closure after
+        // outstanding probes. Drain that producer before waiting on its consumers.
+        awaitQueue(PredictionDiskCache.class, "COMMITS");
         awaitQueue(PredictionDiskCache.class, "PROBES");
         awaitQueue(PredictionDiskCache.class, "COMMITS");
     }

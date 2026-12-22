@@ -15,19 +15,23 @@ final class TerrainDemandQueue {
         int blockZ(int slot) { return z + (slot >> 3) * step; }
         int local(int slot) { return (blockZ(slot) & 12) | ((blockX(slot) & 15) >> 2); }
     }
+    private record Page(Grid grid, boolean prediction) {}
     static final class Request {
+        private final Page page;
+        boolean prediction() { return page.prediction; }
         final Grid grid;
         final int start;
         long mask;
         int retryAt, retries;
         boolean running;
-        Request(Grid grid, long mask, int tick) {
-            this.grid = grid;
+        Request(Page page, long mask, int tick) {
+            this.page = page;
+            this.grid = page.grid;
             this.mask = mask;
             start = retryAt = tick;
         }
     }
-    private final LinkedHashMap<Grid, Request> pending = new LinkedHashMap<>();
+    private final LinkedHashMap<Page, Request> pending = new LinkedHashMap<>();
     private int tick, received;
     final int cx, cz;
     volatile boolean cancelled;
@@ -37,18 +41,29 @@ final class TerrainDemandQueue {
     boolean current(int x, int z) {
         return !cancelled && Math.abs((long)cx - x) <= 4 && Math.abs((long)cz - z) <= 4;
     }
+    boolean canOffer(int now) {
+        return !cancelled && (tick != now || received < MAX_REQUESTS_PER_TICK);
+    }
     boolean offer(Grid grid, long mask, int now) {
+        return offer(grid, mask, 0, now);
+    }
+    // One wire demand, one rate charge. Never promote an outer bit on movement or merge.
+    boolean offer(Grid grid, long trusted, long prediction, int now) {
         if (tick != now) { received = 0; tick = now; }
-        if (cancelled || received >= MAX_REQUESTS_PER_TICK || mask == 0 || !grid.valid()) return false;
+        if (!canOffer(now) || !grid.valid()) return false;
         received++;
-        var prior = pending.get(grid);
-        if (prior != null) {
-            prior.mask |= mask;
-        } else {
-            if (pending.size() >= MAX_GRIDS) return false;
-            pending.put(grid, new Request(grid, mask, now));
-        }
+        if ((trusted | prediction) == 0 || (trusted & prediction) != 0) return false;
+        var inner = new Page(grid, false);
+        var outer = new Page(grid, true);
+        int added = trusted != 0 && !pending.containsKey(inner) ? 1 : 0;
+        if (prediction != 0 && !pending.containsKey(outer)) added++;
+        if (pending.size() + added > MAX_GRIDS) return false;
+        merge(inner, trusted, now);
+        merge(outer, prediction, now);
         return true;
+    }
+    private void merge(Page page, long mask, int now) {
+        if (mask != 0) pending.computeIfAbsent(page, key -> new Request(key, 0, now)).mask |= mask;
     }
     boolean prune(int now) {
         pending.values().removeIf(r -> now - r.start >= TTL);
@@ -57,7 +72,7 @@ final class TerrainDemandQueue {
     Request next(int now) {
         for (int n = pending.size(); n > 0; n--) {
             var r = pending.pollFirstEntry().getValue();
-            pending.put(r.grid, r);
+            pending.put(r.page, r);
             if (!r.running && now - r.retryAt >= 0) return r;
         }
         return null;
@@ -70,6 +85,6 @@ final class TerrainDemandQueue {
             if (++r.retries <= 2) r.retryAt = now + 5;
             else r.mask = 0;
         }
-        if (r.mask == 0) pending.remove(r.grid, r);
+        if (r.mask == 0) pending.remove(r.page, r);
     }
 }

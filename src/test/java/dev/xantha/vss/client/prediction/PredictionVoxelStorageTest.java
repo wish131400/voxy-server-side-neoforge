@@ -59,6 +59,52 @@ class PredictionVoxelStorageTest {
         assertTrue(Files.exists(database));
     }
 
+    @Test void longPathEmptyDatabaseSurvivesReopenAndHeaderProbe() throws Exception {
+        Path root = directory.resolve("整合包");
+        while (root.resolve(PredictionVoxelStorage.FILE_NAME).toAbsolutePath().toString().length() < 270)
+            root = root.resolve("prediction-long-path");
+        Files.createDirectories(root);
+        Path db = Files.createFile(root.resolve(PredictionVoxelStorage.FILE_NAME));
+        var key = PredictionDiskCache.Key.voxels(-17, 33, 2);
+        var bytes = new ByteArrayOutputStream();
+        try (var out = new DeflaterOutputStream(bytes)) { out.write(new byte[64]); }
+        try (var store = new PredictionVoxelStorage(root)) {
+            assertNull(store.payload(key));
+            store.write(key, bytes.toByteArray());
+            assertArrayEquals(bytes.toByteArray(), store.payload(key));
+        }
+        assertTrue(Files.size(db) > 0);
+        try (var store = new PredictionVoxelStorage(root)) {
+            assertArrayEquals(new byte[36], store.headers(List.of(key))[0]);
+            assertArrayEquals(bytes.toByteArray(), store.payload(key));
+        }
+    }
+
+    @Test void failedDatabaseWriteIsRetriedInDurableIsolatedNamespace() throws Exception {
+        var key = new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, -3, 7, 1);
+        var voxels = PredictionDiskCache.Key.voxels(-3, 7, 1);
+        var old = PredictionDiskCache.Key.voxels(-4, 7, 1);
+        try (var cache = new PredictionDiskCache(directory, 77); var lease = cache.lease(voxels)) {
+            var legacy = PredictionCacheTestFiles.storage(cache);
+            var bytes = new ByteArrayOutputStream();
+            try (var out = new DeflaterOutputStream(bytes)) { out.write(new byte[64]); }
+            legacy.write(old, writeFixture(bytes.toByteArray()));
+            assertNotNull(cache.readRecord(old));
+            Files.createDirectory(directory.resolve(PredictionVoxelStorage.FILE_NAME));
+            assertTrue(cache.writeVoxelsLater(lease, PredictionVoxelCacheTest.tile(key, 16, true), 3, new byte[32])
+                    .get(10, TimeUnit.SECONDS));
+            assertEquals("isolated-region", cache.voxelStorageStats().get("backend"));
+            assertEquals(1L, cache.voxelStorageStats().get("sqliteWriteErrors"));
+            assertEquals(1L, cache.voxelStorageStats().get("commits"));
+            assertNull(cache.readRecord(old));
+        } finally { PredictionCacheTestFiles.awaitBackgroundClose(); }
+        try (var cache = new PredictionDiskCache(directory, 77); var lease = cache.lease(voxels)) {
+            assertEquals(16, cache.readVoxels(lease, key, 3, new byte[32]).voxels().axis());
+            assertNull(cache.readRecord(old));
+            assertEquals(1L, cache.voxelStorageStats().get("readHits"));
+        } finally { PredictionCacheTestFiles.awaitBackgroundClose(); }
+    }
+
     @Test void repeatedUpdatesReusePagesAcrossReopen() throws Exception {
         var key = PredictionDiskCache.Key.voxels(-2, 1, 0);
         var missing = PredictionDiskCache.Key.voxels(2, -1, 0);

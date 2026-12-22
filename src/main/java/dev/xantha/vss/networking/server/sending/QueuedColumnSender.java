@@ -1,5 +1,6 @@
 package dev.xantha.vss.networking.server.sending;
 
+import dev.xantha.vss.networking.server.hints.TerrainHintService;
 import dev.xantha.vss.networking.server.runtime.ServerLifecycleGuard;
 
 import dev.xantha.vss.networking.server.state.PlayerRequestRegistry;
@@ -60,7 +61,7 @@ public final class QueuedColumnSender {
     }
 
     public void reset() {
-        dev.xantha.vss.networking.server.hints.TerrainHintService.reset();
+        TerrainHintService.reset();
         totalBandwidthLimiter.reset();
         roundRobinCursor.reset();
         priorityFirstByPlayer.clear();
@@ -71,6 +72,9 @@ public final class QueuedColumnSender {
             return;
         }
         long configuredLimit = VSSServerConfig.CONFIG.totalBandwidthBytesPerSecond();
+        // Refill before any queued-request confirmations debit the buckets. Even a player
+        // with no real columns needs current credit for region admission and rejections.
+        totalBandwidthLimiter.canSend(configuredLimit);
         priorityFirstByPlayer.keySet().retainAll(playerRegistry.playerIds());
         List<PlayerTarget> targets = new ArrayList<>();
         List<Map.Entry<UUID, PlayerRequestState>> entries = new ArrayList<>(playerRegistry.entries());
@@ -85,6 +89,7 @@ public final class QueuedColumnSender {
 
             int playerCx = player.getBlockX() >> 4;
             int playerCz = player.getBlockZ() >> 4;
+            state.canSend(Long.MAX_VALUE);
             state.prepareSendOrder(playerCx, playerCz);
             acknowledgeQueuedRequests(player, state);
             if (state.queuedPayloadCount() == 0) {
@@ -92,8 +97,12 @@ public final class QueuedColumnSender {
             }
             targets.add(new PlayerTarget(entry.getKey(), player, state, playerCx, playerCz));
         }
+        int packetCap = VSSServerConfig.CONFIG.sendPacketsPerTick;
+        int controls = TerrainHintService.flushControls(
+                server, playerRegistry, totalBandwidthLimiter, packetCap, !targets.isEmpty());
         if (targets.isEmpty()) {
-            dev.xantha.vss.networking.server.hints.TerrainHintService.tick(server, playerRegistry, totalBandwidthLimiter);
+            TerrainHintService.afterReal(controls < packetCap, totalBandwidthLimiter);
+            TerrainHintService.tick(server, playerRegistry, totalBandwidthLimiter, packetCap - controls);
             return;
         }
 
@@ -105,7 +114,7 @@ public final class QueuedColumnSender {
         int noSendAttempts = 0;
         Map<UUID, Integer> prioritySentByPlayer = new HashMap<>();
         int sentPackets = 0;
-        while (noSendAttempts < targets.size() && sentPackets < VSSServerConfig.CONFIG.sendPacketsPerTick
+        while (noSendAttempts < targets.size() && sentPackets < packetCap - controls
                 && totalBandwidthLimiter.canSend(configuredLimit)) {
             PlayerTarget target = targets.get(index);
             int prioritySent = prioritySentByPlayer.getOrDefault(target.id, 0);
@@ -140,14 +149,16 @@ public final class QueuedColumnSender {
         if (!fullRound || sentPackets == 0) {
             for (int i = 0; i < targets.size(); i++) {
                 if (targets.get(i).state.queuedPayloadCount() == 0) continue;
-                requestStats.recordLodPressure(fullRound, sentPackets >= VSSServerConfig.CONFIG.sendPacketsPerTick,
+                requestStats.recordLodPressure(fullRound, sentPackets >= packetCap - controls,
                         totalBandwidthLimiter.availableBytes());
                 break;
             }
         }
-        if (sentPackets < VSSServerConfig.CONFIG.sendPacketsPerTick
-                && targets.stream().noneMatch(t -> t.state.queuedPayloadCount() != 0)) {
-            dev.xantha.vss.networking.server.hints.TerrainHintService.tick(server, playerRegistry, totalBandwidthLimiter);
+        boolean drained = targets.stream().noneMatch(t -> t.state.queuedPayloadCount() != 0);
+        boolean opportunity = drained && sentPackets + controls < packetCap;
+        TerrainHintService.afterReal(opportunity, totalBandwidthLimiter);
+        if (opportunity) {
+            TerrainHintService.tick(server, playerRegistry, totalBandwidthLimiter, packetCap - controls - sentPackets);
         }
     }
 

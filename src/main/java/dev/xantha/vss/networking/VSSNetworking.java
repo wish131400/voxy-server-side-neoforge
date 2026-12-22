@@ -2,6 +2,8 @@ package dev.xantha.vss.networking;
 
 import dev.xantha.vss.networking.payloads.TerrainDemandC2SPayload;
 import dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload;
+import dev.xantha.vss.networking.payloads.TerrainRegionC2SPayload;
+import dev.xantha.vss.networking.payloads.TerrainRegionS2CPayload;
 import dev.xantha.vss.networking.payloads.TerrainHintS2CPayload;
 import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.common.VSSLogger;
@@ -89,6 +91,13 @@ public final class VSSNetworking {
                 VSSNetworking::handleLostCityHints);
         registrar.playToClient(StructureTemplateFragmentS2CPayload.TYPE, StructureTemplateFragmentS2CPayload.STREAM_CODEC,
                 VSSNetworking::handleStructureTemplateFragment);
+        registrar.playToServer(TerrainRegionC2SPayload.TYPE, TerrainRegionC2SPayload.STREAM_CODEC,
+                (p, context) -> {
+                    if (context.player() instanceof ServerPlayer player && supportsTerrainRegions(player))
+                        dev.xantha.vss.networking.server.hints.TerrainHintService.region(player, p);
+                });
+        registrar.playToClient(TerrainRegionS2CPayload.TYPE, TerrainRegionS2CPayload.STREAM_CODEC,
+                (p, context) -> invokeClientHandler("handleTerrainRegion", new Class<?>[] {TerrainRegionS2CPayload.class}, p));
     }
 
     public static void registerConfigurationTasks(RegisterConfigurationTasksEvent event) {
@@ -101,7 +110,19 @@ public final class VSSNetworking {
         PacketDistributor.sendToServer(payload);
     }
 
+    private static boolean supportsWideTerrainRegions(ServerPlayer player) {
+        var state = VSSServerNetworking.terrainHintSession(player);
+        return state != null && state.supportsWideTerrainRegions();
+    }
+
+    private static boolean supportsTerrainRegions(ServerPlayer player) {
+        var state = VSSServerNetworking.terrainHintSession(player);
+        return state != null && state.supportsTerrainRegions() && player.connection.hasChannel(TerrainRegionS2CPayload.TYPE);
+    }
+
     public static void sendToPlayer(ServerPlayer player, CustomPacketPayload payload) {
+        if (payload instanceof SessionConfigS2CPayload config)
+            payload = config.negotiateTerrainRegions(supportsTerrainRegions(player), supportsWideTerrainRegions(player));
         if (trySendToIntegratedHost(player, payload)) {
             return;
         }

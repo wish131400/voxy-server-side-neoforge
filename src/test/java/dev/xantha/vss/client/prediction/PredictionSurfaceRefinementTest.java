@@ -311,4 +311,22 @@ class PredictionSurfaceRefinementTest {
         assertTrue(PredictionSurfaceRefinement.advances(before, after));
         assertFalse(PredictionSurfaceRefinement.advances(after, before));
     }
+
+    @Test void denseSlicesResumeWholeNegativeChunksWithoutAnExtraEmptyTurn() {
+        var profile = new DimensionProfile(Level.OVERWORLD.location(),42,-64,384,"noise","overworld",1);
+        var samples = new ClientColumnSample[66 * 66];
+        var done = completeColumn(72);
+        var calls = new AtomicInteger();
+        try (var sampler = new ClientTerrainSampler(42, profile) {
+            @Override ClientColumnSample sampleInterior(int x, int z) { calls.incrementAndGet(); return done; }
+        }) {
+            for (int turn = 1; turn <= 6; turn++) {
+                boolean complete = PredictionSurfaceRefinement.completeChunks(sampler,-64,-64,1,66,samples,
+                        () -> true, () -> 0L, Long.MAX_VALUE,6);
+                assertEquals(turn == 6, complete);
+                assertEquals((turn == 6 ? 66 : 1 + 16 * (turn - 1)) * 66, calls.get());
+            }
+            for (var sample : samples) assertSame(done, sample);
+        }
+    }
 }

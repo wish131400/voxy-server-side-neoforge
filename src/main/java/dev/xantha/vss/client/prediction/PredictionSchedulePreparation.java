@@ -108,6 +108,13 @@ final class PredictionSchedulePreparation {
         boolean retry(){return input.retry(key);}
         boolean defer(boolean surface){return input.view()!=null&&band()>=PredictionWorkView.RECENT&&(surface||axis>0)
                 &&!required(surface)&&!(!surface&&dependency);}
+        boolean visuallySatisfied() {
+            return tile!=null && !dirty && !scoped && !dependency && !mediumPath && !input.previewOnly(key)
+                    && !input.transitions().containsKey(key) && !input.fallback().contains(key) && !input.surfaceDesired().contains(key)
+                    && axis>=input.ordinary().getOrDefault(key,0)
+                    && PredictionVisualQuality.stillSatisfied(tile,input.view(),input.layout(),input.minY(),input.maxY(),
+                            input.pixels(),input.x(),input.z(),input.preload());
+        }
         boolean surfaceTerrainReady(){return tile!=null&&!PredictionSurfaceRefinement.pending(tile)&&(tile.data()!=null&&tile.data().voxyTile!=null||axis==input.layout().cellAxis(key.lod()));}
     }
     private record Reclaim(PredictionTileKey key,int priority,double distance) { }
@@ -123,7 +130,7 @@ final class PredictionSchedulePreparation {
             var hint = new Hint(f.priority(false), f.priority(true), distance); hints.put(key, hint);
             if (i.pending().contains(key)) continue;
             boolean retry=f.retry();
-            if (retry && !f.defer(false) && (f.dirty || f.axis < f.target() || f.tile != null && !i.previewOnly(key) && PredictionSurfaceRefinement.pending(f.tile)))
+            if (retry && !f.defer(false) && (f.dirty || f.axis < f.target() || f.tile != null && !i.previewOnly(key) && PredictionSurfaceRefinement.pending(f.tile)) && !f.visuallySatisfied())
                 work.add(new Request(key, false, hint.terrain(), distance));
             if (retry && !i.previewOnly(key) && !f.defer(true) && i.surfaceDesired().contains(key)
                     && f.surfaceTerrainReady() && !f.dirty && !i.surfaceReady().contains(key))

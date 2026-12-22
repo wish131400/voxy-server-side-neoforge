@@ -150,8 +150,8 @@ public final class VoxyPredictionBridge {
     private static final Map<Object, SnapshotStamp> SNAPSHOTS = Collections.synchronizedMap(new WeakHashMap<>());
     /** Stamps can outlive their renderer in the weak maps' reference queues or a worker's thread-local,
      * so they must not keep a retired context, its renderer and its world reachable. */
-    private record BuildStamp(java.lang.ref.WeakReference<Context> owner, long position, long version, boolean display) {
-        BuildStamp(Context context, long position, long version) { this(context.self(), position, version, enabled()); }
+    private record BuildStamp(java.lang.ref.WeakReference<Context> owner, long position, long version, boolean display, VoxyMeshAudit.Faces faces) {
+        BuildStamp(Context context, long position, long version) { this(context.self(), position, version, enabled(), null); }
         boolean ownedBy(Context context) { return owner == context.self(); }
         /** Retirement clears the shared reference; only live owners are needed by mesh completions. */
         Context context() { return owner.get(); }
@@ -181,6 +181,18 @@ public final class VoxyPredictionBridge {
     };
     /** Verified native face layout; the original six acquisition redirects remain the fallback. */
     private static final ThreadLocal<long[]> NEIGHBOR_BUFFER=ThreadLocal.withInitial(()->new long[1024]);
+    // A uniform solid replaces every prediction bit regardless of coverage. Uniform
+    // air is different: its authority still depends on the column index.
+    private static boolean uniformSolid(VoxyRenderAccess.Voxels raw) {
+        return raw != null && raw.data() == null && !air(raw.uniform());
+    }
+
+    static void copyNativeFace(VoxyRenderAccess.Voxels raw, int face, long[] target, int offset) {
+        if (raw == null || raw.data() == null)
+            Arrays.fill(target, offset, offset + 1024, raw == null ? 0L : raw.uniform());
+        else VoxySectionData.copyDenseFace(raw.data(), face, target, offset);
+    }
+
     public static boolean copyNeighborFaces(Object factory,Object section,int mask) {
         if(!VoxyFaceData.nativeLayoutVerified)return false;
         Context ctx=null;
@@ -189,6 +201,7 @@ public final class VoxyPredictionBridge {
             if(ctx==null || ctx.closed || !ctx.supported || !ctx.fastFaces || ctx.source==null || !enabled())return false;
             Source source=ctx.source;
             long center=((Number)field(section,"key")).longValue();
+            var audit = VoxyMeshAudit.current(center, ctx.audit);
             int lod=level(center),sx=x(center),sy=y(center),sz=z(center);
             long[] output=(long[])NEIGHBOR_FACES.get(factory.getClass()).get(factory);
             for(int direction=0;direction<6;direction++)if((mask&1<<direction)!=0) {
@@ -203,7 +216,7 @@ public final class VoxyPredictionBridge {
                 Object cached=ctx.cached(source,pos,version);
                 if(cached!=null) {
                     try {var raw=ctx.voxels.read(cached);
-                        for(int i=0;i<1024;i++)output[direction*1024+i]=raw.get(VoxyFaceData.index(face,i));
+                        copyNativeFace(raw,face,output,direction*1024);
                     } finally {ctx.release.invoke(cached);}
                     faceSnapshotHits.increment();
                 } else {
@@ -211,9 +224,10 @@ public final class VoxyPredictionBridge {
                     Object real=ctx.acquireReal.invoke(ctx.engine,pos);
                     try {
                         var raw=real==null?null:ctx.voxels.read(real);
+                        if (audit != null) audit.record(direction, raw);
                         long[] predicted=NEIGHBOR_BUFFER.get();
-                        if(!source.copyFace(pos,ctx,face,predicted)) {
-                            for(int i=0;i<1024;i++)output[direction*1024+i]=raw==null?0:raw.get(VoxyFaceData.index(face,i));
+                        if(uniformSolid(raw) || !source.copyFace(pos,ctx,face,predicted)) {
+                            copyNativeFace(raw,face,output,direction*1024);
                         } else {
                             mergeRealFace(predicted,raw,face,lod,nx,ny,nz,VoxyCompat.confirmedPredictionColumns(ctx.engine),(long)ctx.skyLight<<56);
                             System.arraycopy(predicted,0,output,direction*1024,1024);
@@ -223,6 +237,7 @@ public final class VoxyPredictionBridge {
                 if(ctx.closed || ctx.source!=source || ctx.version(pos)!=version)return false;
                 faceReads.increment();
             }
+            if (audit != null) audit.complete = true;
             return true;
         } catch(ReflectiveOperationException | RuntimeException failure) {
             // The native redirect will read the full neighbor instead. A missing optional
@@ -468,9 +483,15 @@ public final class VoxyPredictionBridge {
                         fresh == null ? heldStamp : SNAPSHOTS.get(fresh));
             }
             // Empty results must follow the very same version, delivery and retirement path.
-            if (mesh == null) mesh = invoke(generate, factory, fresh == null ? held : fresh);
+            VoxyMeshAudit.Faces faces = null;
+            if (mesh == null && overlay && ctx.keyPublication && VoxyMeshAudit.sample(pos)) {
+                faces = new VoxyMeshAudit.Faces(pos, ctx.audit);
+                VoxyMeshAudit.enter(faces);
+                try { mesh = invoke(generate, factory, fresh == null ? held : fresh); }
+                finally { VoxyMeshAudit.leave(); }
+            } else if (mesh == null) mesh = invoke(generate, factory, fresh == null ? held : fresh);
             if (overlay || ctx != null && ctx.keyPublication && version >= 0) {
-                BUILDS.put(mesh, new BuildStamp(ctx.self(), pos, version, display));
+                BUILDS.put(mesh, new BuildStamp(ctx.self(), pos, version, display, faces));
             }
             return mesh;
         } catch (ReflectiveOperationException e) { throw new IllegalStateException("Voxy prediction mesh bridge", e); }
@@ -560,6 +581,10 @@ public final class VoxyPredictionBridge {
                     Byte prior = VoxyNodeChildren.pendingMask(nodes, before, pos);
                     if (prior != null && prior != children) publishChildren(nodes, pos, children);
                 }
+                if (accepted && VoxyMeshAudit.sample(pos)) {
+                    int causes = ctx.audit.commit(pos, stamp.faces);
+                    if (work != null) work.causes(causes);
+                }
                 accept.run();
                 if (accepted) ctx.feedback.committed(pos, stamp.version, children);
                 else ctx.feedback.cancelRemesh(pos);
@@ -607,6 +632,7 @@ public final class VoxyPredictionBridge {
                         var version = ctx.requested.get(pos);
                         if (version != null || (watched & flags) != 0) {
                             if (version == null) version = ctx.requested.computeIfAbsent(pos, ignored -> new java.util.concurrent.atomic.AtomicLong());
+                            ctx.audit.mark(pos, VoxyMeshAudit.REAL);
                             ctx.invalidate(pos, version);
                         }
                     }
@@ -891,18 +917,18 @@ public final class VoxyPredictionBridge {
             target=new SnapshotTarget(ctx,pos);
             if(!source.copySection(pos,ctx,promote,target)) {ctx.predictionOnly.remove(pos);return real;}
             snapshot=target.section;
-            long[] result = ctx.voxels.writable(snapshot);
+            long[] result = target.get();
             VoxyRenderAccess.Voxels raw = real == null ? null : ctx.voxels.read(real);
             if (authority == null) authority = VoxyCompat.confirmedPredictionColumns(ctx.engine);
             // An authoritative empty column may have no stored section at all.
-            mergeRealVoxels(result, raw, level(pos), x(pos), y(pos), z(pos),
+            NativeBlocks blocks = mergeAndInspect(result, raw, level(pos), x(pos), y(pos), z(pos),
                     authority, (long) ctx.skyLight << 56);
             // Voxy's child mask means occupancy, not permission to subdivide. Its traversal owns refinement.
             byte predictedChildren = children(result, level(pos));
             ctx.setChildren.invoke(snapshot, (byte) (predictedChildren | realChildren));
             // Do not hold native data's traversal behind prediction. Mixed nodes may
             // subdivide; their prediction-only descendants wait on their own samples.
-            if (predictedChildren != 0 && realChildren == 0 && (raw == null || !hasBlocks(raw)))
+            if (predictedChildren != 0 && realChildren == 0 && blocks.empty(raw))
                 ctx.predictionOnly.add(pos);
             else ctx.predictionOnly.remove(pos);
             // children() scans the final merged block IDs, not just prediction occupancy.
@@ -921,12 +947,13 @@ public final class VoxyPredictionBridge {
         }
     }
     private static final class SnapshotTarget implements java.util.function.Supplier<long[]> {
-        final Context context;final long position;Object section;
+        final Context context;final long position;Object section;private long[] writable;
         SnapshotTarget(Context context,long position) {this.context=context;this.position=position;}
         public long[] get() {
             try {
                 if(section==null) {section=context.create.invoke(null,level(position),x(position),y(position),z(position));context.acquire.invoke(section);}
-                return context.voxels.writable(section);
+                if (writable == null) writable = context.voxels.writable(section);
+                return writable;
             } catch(ReflectiveOperationException failure) {throw new IllegalStateException(failure);}
         }
     }
@@ -946,9 +973,21 @@ public final class VoxyPredictionBridge {
         // LOD 0 can infer ownership from blocks inside the octant, off the face.
         if (lod <= 4 && (data == null || lod > 0) && !authoritative.mayHaveCoverage(sx,sy,sz,lod)) {
             if (data == null) return;
-            for (int i = 0; i < 1024; i++) {
-                long value = data[VoxyFaceData.index(face, i)];
-                if (!air(value)) target[i] = value;
+            // Coverage-free coarse faces only need occupied cells. Keep the
+            // strided X plane separate from contiguous Y planes and Z rows.
+            int first = VoxyFaceData.index(face, 0);
+            switch (face >> 1) {
+                case 0 -> {
+                    for (int i = 0; i < 1024; i++) {
+                        long value = data[first + (i << 5)];
+                        if (!air(value)) target[i] = value;
+                    }
+                }
+                case 1 -> overlayBlocks(target, data, 0, first, 1024);
+                case 2 -> {
+                    for (int y = 0; y < 32; y++)
+                        overlayBlocks(target, data, y << 5, first + (y << 10), 32);
+                }
             }
             return;
         }
@@ -1033,22 +1072,35 @@ public final class VoxyPredictionBridge {
         mergeRealVoxels(target, real, lod, sx, sy, sz, authoritative, 15L << 56);
     }
     static void mergeRealVoxels(long[] target, VoxyRenderAccess.Voxels real, int lod, int sx, int sy, int sz, RealColumn authoritative, long emptyAir) {
+        mergeAndInspect(target, real, lod, sx, sy, sz, authoritative, emptyAir);
+    }
+
+    // Evidence belongs to this acquired native section only. Covered bulk copies
+    // don't inspect their payload, so defer that scan until prediction-only is possible.
+    enum NativeBlocks {
+        EMPTY, PRESENT, UNCHECKED;
+        boolean empty(VoxyRenderAccess.Voxels raw) {
+            return this == EMPTY || this == UNCHECKED && !hasBlocks(raw);
+        }
+    }
+    static NativeBlocks mergeAndInspect(long[] target, VoxyRenderAccess.Voxels real, int lod,
+                                        int sx, int sy, int sz, RealColumn authoritative, long emptyAir) {
         int step = 1 << lod, bx = sx * (32 << lod), by = sy * (32 << lod), bz = sz * (32 << lod);
         long[] realData = real == null ? null : real.data();
         long uniform = real == null ? emptyAir : real.uniform();
         boolean uniformAir = realData == null && (real == null || air(uniform));
         if (realData == null && !uniformAir) {
             Arrays.fill(target, uniform);
-            return;
+            return NativeBlocks.PRESENT;
         }
         int populated = realData != null && lod == 0 ? occupancy(realData, false) : 0;
         if (populated == 255) {
             System.arraycopy(realData,0,target,0,32768);
-            return;
+            return NativeBlocks.PRESENT;
         }
         if (lod <= 4 && !authoritative.mayHaveCoverage(sx,sy,sz,lod)) {
-            if (uniformAir || lod==0 && populated==0) { predictionOnlyMerges.increment(); return; }
-            if (lod>0) { sparseMerges.increment(); overlayBlocks(target,realData); return; }
+            if (uniformAir || lod==0 && populated==0) { predictionOnlyMerges.increment(); return NativeBlocks.EMPTY; }
+            if (lod>0) { sparseMerges.increment(); return overlayBlocks(target,realData,0,0,32768); }
         }
         int group = Math.max(1, 16 / step);
         for (int gz=0; gz<32; gz+=group) for (int gx=0; gx<32; gx+=group) {
@@ -1074,6 +1126,9 @@ public final class VoxyPredictionBridge {
                 }
             }
         }
+        if (uniformAir) return NativeBlocks.EMPTY;
+        if (lod == 0) return populated == 0 ? NativeBlocks.EMPTY : NativeBlocks.PRESENT;
+        return NativeBlocks.UNCHECKED;
     }
     static boolean fullyCovered(RealColumn authority, int lod, int sx, int sy, int sz) {
         if (lod < 0 || lod > 4 || !authority.mayHaveCoverage(sx,sy,sz,lod)) return false;
@@ -1087,13 +1142,19 @@ public final class VoxyPredictionBridge {
 
     // No authority for air: scan contiguous native storage, not 32K vertical
     // one-voxel groups. Ignore metadata/light when skipping an all-air run.
-    private static void overlayBlocks(long[] target, long[] data) {
-        for (int i=0; i<32768; i+=8) {
+    // All callers supply whole eight-cell groups. Reuse the block-ID reduction
+    // for native occupancy instead of rescanning 32K cells after composition.
+    private static NativeBlocks overlayBlocks(long[] target, long[] data, int out, int start, int count) {
+        NativeBlocks blocks = NativeBlocks.EMPTY;
+        int delta = out - start;
+        for (int i=start; i<start+count; i+=8) {
             long bits = data[i] | data[i+1] | data[i+2] | data[i+3]
                     | data[i+4] | data[i+5] | data[i+6] | data[i+7];
             if (air(bits)) continue;
-            for (int j=i; j<i+8; j++) if (!air(data[j])) target[j]=data[j];
+            blocks = NativeBlocks.PRESENT;
+            for (int j=i; j<i+8; j++) if (!air(data[j])) target[j+delta]=data[j];
         }
+        return blocks;
     }
 
     static boolean air(long value) { return (value & (0xfffffL << 27)) == 0; }
@@ -1140,13 +1201,23 @@ public final class VoxyPredictionBridge {
             for (Context ctx : contexts()) if (ctx.source == source)
                 changed(ctx,minX,minY,minZ,maxX,maxY,maxZ,affects,false);
     }
+    public static void horizonChanged(Source source, int minX, int minY, int minZ, int maxX, int maxY, int maxZ,
+                                      java.util.function.LongPredicate affects) {
+        for (Context ctx : contexts()) if (ctx.source == source)
+            changed(ctx,minX,minY,minZ,maxX,maxY,maxZ,affects,false,VoxyMeshAudit.HORIZON);
+    }
     private static void changed(Context ctx,int minX,int minY,int minZ,int maxX,int maxY,int maxZ,
                                 java.util.function.LongPredicate affects,boolean real) {
+        changed(ctx,minX,minY,minZ,maxX,maxY,maxZ,affects,real,real ? VoxyMeshAudit.REAL : VoxyMeshAudit.PREDICTION);
+    }
+    private static void changed(Context ctx,int minX,int minY,int minZ,int maxX,int maxY,int maxZ,
+                                java.util.function.LongPredicate affects,boolean real,int cause) {
         for (var entry : ctx.requested.intersect(minX,minY,minZ,maxX,maxY,maxZ)) {
             long pos = entry.getKey();
             if(!affects.test(pos))continue;
             synchronized (ctx) {
                 if (ctx.closed || ctx.requested.get(pos) != entry.getValue()) continue;
+                ctx.audit.mark(pos, cause);
                 ctx.invalidate(pos, entry.getValue());
                 if (real) {
                     ctx.revokeInput(pos);
@@ -1259,6 +1330,8 @@ public final class VoxyPredictionBridge {
 Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                 Map.entry("meshTasksQueuedTotal", predictionQueued + nativeQueued + otherQueued),
                 Map.entry("meshResults", StrictVoxyPipeline.diagnostics()),
+                Map.entry("meshLifetime", StrictVoxyPipeline.lifetimeDiagnostics()),
+                Map.entry("meshAudit", VoxyMeshAudit.metrics()),
                 Map.entry("meshTasksQueued", Map.of("predictionNotification", predictionQueued,
                         "nativeSectionEvent", nativeQueued, "other", otherQueued)),
                 Map.entry("emptyAfterDelivery", emptyAfterDelivery.sum()),
@@ -1270,6 +1343,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
     }
 
     private static final class Context implements Mapper, RealColumn {
+        final VoxyMeshAudit audit = new VoxyMeshAudit();
         final VoxyNodeWarnings nodeWarnings = new VoxyNodeWarnings();
         final Object engine, mapper;
         final int skyLight;
@@ -1491,9 +1565,9 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                     try {
                         var raw=real==null?null:voxels.read(real);
                         realFaces[direction]=VoxySectionSignature.face(raw,face);
-                        if(owner.copyFace(neighbor,this,face,border[direction]))
+                        if(!uniformSolid(raw) && owner.copyFace(neighbor,this,face,border[direction]))
                             mergeRealFace(border[direction],raw,face,lod,nx,ny,nz,VoxyCompat.confirmedPredictionColumns(engine),(long)skyLight<<56);
-                        else for(int i=0;i<1024;i++)border[direction][i]=raw==null?0:raw.get(VoxyFaceData.index(face,i));
+                        else copyNativeFace(raw,face,border[direction],0);
                     } finally {if(real!=null)release.invoke(real);}
                 }
                 faces=VoxySectionSignature.faces(border);
@@ -1517,6 +1591,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                 // native-face cache could let another reader hide its stale border.
                 if(previous!=null && previous.realFaces!=null
                         && previous.realFaces[face^1].equals(VoxySectionSignature.face(real,face)))continue;
+                audit.neighbor(neighbor, face ^ 1, real);
                 invalidate(neighbor, token);
                 revokeInput(neighbor);
                 if (dirty.add(neighbor)) neighborRefreshes.increment();

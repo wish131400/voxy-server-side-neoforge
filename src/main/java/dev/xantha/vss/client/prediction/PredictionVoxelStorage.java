@@ -14,7 +14,7 @@ final class PredictionVoxelStorage implements AutoCloseable {
     static final int HEADER_BATCH_SIZE = 128;
     private static final int HEADER_BYTES = 36;
     private final Path path;
-    private final boolean regionOnly;
+    private volatile boolean regionOnly;
     private final boolean nativeAvailable;
     private final Object reads = new Object();
     private long reader;
@@ -38,15 +38,22 @@ final class PredictionVoxelStorage implements AutoCloseable {
             }
         }
         regionOnly = Files.exists(fallback);
-        available = databaseExists && !regionOnly;
+        // A failed WAL initialization can leave an empty file. Let the first
+        // writer initialize it in place; a cold read must not create a schema.
+        available = databaseExists && !regionOnly && !emptyDatabase(path);
         maintenance = available;
+    }
+
+    private static boolean emptyDatabase(Path file) {
+        try { return Files.size(file) == 0; }
+        catch (IOException unavailable) { return false; } // Do not treat an inaccessible DB as absent.
     }
 
     byte[][] headers(List<PredictionDiskCache.Key> keys) throws IOException {
         if (keys.size() > HEADER_BATCH_SIZE) throw new IllegalArgumentException("voxel header batch size");
         if (available && !keys.isEmpty()) {
             synchronized (reads) {
-                if (open) return readHeaders(reader(), packKeys(keys));
+                if (open && available) return readHeaders(reader(), packKeys(keys));
             }
         }
         return new byte[keys.size()][];
@@ -55,7 +62,7 @@ final class PredictionVoxelStorage implements AutoCloseable {
     byte[] payload(PredictionDiskCache.Key key) throws IOException {
         if (!available) return null;
         synchronized (reads) {
-            if (!open) return null;
+            if (!open || !available) return null;
             return readPayload(reader(), key.detail(), key.x(), key.z(), PredictionRegionStorage.MAX_RECORD_BYTES);
         }
     }
@@ -116,10 +123,31 @@ final class PredictionVoxelStorage implements AutoCloseable {
         return writer;
     }
 
+    static String databasePath(Path path) {
+        String absolute = path.toAbsolutePath().normalize().toString();
+        // SQLite also opens -journal, -wal and -shm. Use the same name for
+        // both connections, including when only the sidecars exceed MAX_PATH.
+        if (java.io.File.separatorChar != '\\' || absolute.length() < 240
+                || absolute.startsWith("\\\\?\\") || absolute.startsWith("\\\\.\\")) return absolute;
+        return absolute.startsWith("\\\\") ? "\\\\?\\UNC\\" + absolute.substring(2) : "\\\\?\\" + absolute;
+    }
+
+    // Only the serialized commit worker may change authority. Never expose
+    // an older region record previously shadowed by a SQLite update.
+    synchronized void isolate(PredictionRegionStorage regions) throws IOException {
+        synchronized (reads) {
+            Files.createDirectories(path.resolveSibling("voxels.region-only"));
+            regions.isolateVoxels();
+            regionOnly = true;
+            maintenance = false;
+            available = false;
+        }
+    }
+
     private long connect(boolean writable) throws IOException {
         if (!RustWorldgenBackend.available()) throw new IOException("native voxel database unavailable");
         try {
-            return openDatabase(path.toAbsolutePath().toString(), writable);
+            return openDatabase(databasePath(path), writable);
         } catch (LinkageError failure) {
             throw new IOException("loading native voxel database", failure);
         }

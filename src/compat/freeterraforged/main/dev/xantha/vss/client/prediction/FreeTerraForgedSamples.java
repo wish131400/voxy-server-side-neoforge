@@ -30,15 +30,22 @@ final class FreeTerraForgedSamples implements AutoCloseable {
         var future = new CompletableFuture<ClientColumnSample>();
         var previous = pending.putIfAbsent(key, future);
         if (previous != null) {
-            PredictionGridWait.yieldIfPending(previous);
-            waits.increment();
             long started = System.nanoTime();
-            try { return previous.join(); }
-            catch (CompletionException failure) {
+            boolean yielded = false;
+            try { return PredictionBackendReadiness.await(previous); }
+            catch (PredictionGridWait wait) {
+                yielded = true;
+                throw wait;
+            } catch (CompletionException failure) {
                 if (failure.getCause() instanceof RuntimeException runtime) throw runtime;
                 if (failure.getCause() instanceof Error error) throw error;
                 throw failure;
-            } finally { waitNanos.add(System.nanoTime() - started); }
+            } finally {
+                if (!yielded) {
+                    waits.increment();
+                    waitNanos.add(System.nanoTime() - started);
+                }
+            }
         }
         try {
             // An answer may have been published between the first lookup and becoming the owner.

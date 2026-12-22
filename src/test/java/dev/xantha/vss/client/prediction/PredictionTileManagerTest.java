@@ -9,6 +9,51 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.junit.jupiter.api.Test;
 
 class PredictionTileManagerTest {
+    private static ClientColumnSample point() {
+        return new ClientColumnSample(64, 64, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    }
+
+    @Test
+    void transitStopsAfterOneStripAndResumesWithoutReplayingIt() {
+        var samples = new ClientColumnSample[100];
+        var point = point();
+        var calls = new java.util.concurrent.atomic.AtomicInteger();
+        PredictionTileManager.LodPatch fill = (x, z, width, height) -> {
+            assertEquals(1, height);
+            assertTrue(width <= 8);
+            calls.incrementAndGet();
+            for (int i = z * 10 + x; i < z * 10 + x + width; i++) {
+                assertTrue(samples[i] == null);
+                samples[i] = point;
+            }
+        };
+        PredictionTileManager.sampleMissingLodPatches(samples, 10, true, () -> calls.get() == 0, fill);
+        assertEquals(1, calls.get());
+        assertEquals(8, java.util.Arrays.stream(samples).filter(java.util.Objects::nonNull).count());
+        PredictionTileManager.sampleMissingLodPatches(samples, 10, true, () -> true, fill);
+        assertEquals(20, calls.get());
+        assertTrue(java.util.Arrays.stream(samples).allMatch(value -> value == point));
+    }
+
+    @Test
+    void ordinaryLodSkipsCompletePatchesAndFindsLastHoleInClippedCorner() {
+        var samples = new ClientColumnSample[100];
+        java.util.Arrays.fill(samples, point());
+        samples[99] = null;
+        PredictionTileManager.sampleMissingLodPatches(samples, 10, false, () -> false,
+                (x, z, width, height) -> { throw new AssertionError("withdrawn"); });
+        PredictionTileManager.sampleMissingLodPatches(samples, 10, false, () -> true, (x, z, width, height) -> {
+            assertEquals(8, x);
+            assertEquals(8, z);
+            assertEquals(2, width);
+            assertEquals(2, height);
+            samples[99] = samples[0];
+        });
+        assertTrue(samples[99] == samples[0]);
+        PredictionTileManager.sampleMissingLodPatches(samples, 10, false, () -> true,
+                (x, z, width, height) -> { throw new AssertionError("already complete"); });
+    }
+
     @Test
     void sampleCropUsesTheInteriorGrid() {
         int sourceGridSize = 66;

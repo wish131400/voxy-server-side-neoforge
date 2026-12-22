@@ -48,7 +48,7 @@ class PredictionPreviewDemandTest {
             PredictionClientPreparation.WORKER.submit(() -> {}).get(5, TimeUnit.SECONDS);
             assertTrue(sent.isEmpty());
             PredictionTerrainHints.tick(dimension.location(), 0, 0, 512, System.nanoTime(), sent::add);
-            assertEquals(2, sent.size());
+            assertEquals(4, sent.size(), "one grid may use all four inbox slots");
             assertEquals(-516, sent.getFirst().x());
             assertEquals(1, PredictionTerrainHints.Gate.LOOKAHEAD.count.sum());
             assertEquals(508, sent.getFirst().z());
@@ -106,11 +106,20 @@ class PredictionPreviewDemandTest {
             method.invoke(manager, now);
             PredictionClientPreparation.WORKER.submit(() -> {}).get(5, TimeUnit.SECONDS);
             PredictionTerrainHints.tick(dimension.location(), 0, 0, 160, System.nanoTime(), sent::add);
-            assertEquals(2, sent.size());
+            assertEquals(4, sent.size(), "one grid may use all four inbox slots");
             assertEquals(572, sent.getFirst().x());
             assertEquals(-516, sent.getFirst().z());
             assertTrue(PredictionTerrainHints.Gate.OUTSIDE.count.sum() >= 2);
             for (int i = 0; i < 4; i++) PredictionTerrainHints.tick(dimension.location(), 0, 0, 160, System.nanoTime(), sent::add);
+            // Complete the first 9-page grid before reserving another 9 slots in the 12-page inbox.
+            assertEquals(9, sent.size());
+            for (var page : sent) {
+                var points = java.util.stream.IntStream.range(0, 64).filter(i -> (page.mask() & (1L << i)) != 0)
+                        .mapToObj(i -> new dev.xantha.vss.networking.payloads.TerrainHintS2CPayload.Point(
+                                i, 64, 64, 0, null, dimension.location()))
+                        .toList();
+                PredictionTerrainHints.accept(dimension.location(), page.x(), page.z(), page.step(), points, System.nanoTime());
+            }
             method.invoke(manager, now + 60_000_000L);
             PredictionClientPreparation.WORKER.submit(() -> {}).get(5, TimeUnit.SECONDS);
             for (int i = 0; i < 2; i++)

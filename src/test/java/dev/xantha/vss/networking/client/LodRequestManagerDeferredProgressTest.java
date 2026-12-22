@@ -345,8 +345,14 @@ class LodRequestManagerDeferredProgressTest {
     void frozenBodySkipsImpossibleReadsAndResumesWithoutLocalMotion() throws Exception {
         Fixture f = dedicated(8);
         f.manager.requireServerAnchor(true);
+        field("lastDimension").set(f.manager, net.minecraft.world.level.Level.OVERWORLD);
         f.manager.onServerAnchor(anchor(-962, 0, -1));
         assertFalse(f.manager.updateReadWindow(0, 0, 128));
+        assertEquals(anchor(0, 0, -1), f.manager.terrainAnchor());
+        f.manager.onServerAnchor(anchor(-2049, 0, -1));
+        org.junit.jupiter.api.Assertions.assertNull(f.manager.terrainAnchor());
+        f.manager.onServerAnchor(anchor(-1772, 0, -1));
+        assertEquals(anchor(0, 0, -1), f.manager.terrainAnchor());
         long pos = f.defer(9, false);
         assertEquals(0, f.drain(RequestWindow.shared(1, 0, 1, 1, 0), 96));
         assertTrue(f.queue.contains(pos));
@@ -375,6 +381,7 @@ class LodRequestManagerDeferredProgressTest {
         assertFalse(f.allowGeneration[0]);
         assertTrue(f.queue.contains(clipped));
         for(int i=0;i<60;i++) f.manager.ageServerAnchor();
+        org.junit.jupiter.api.Assertions.assertNull(f.manager.terrainAnchor());
         assertTrue(f.manager.updateReadWindow(0,0,128));
         assertEquals(1,f.drain(RequestWindow.shared(1,0,1,1,0),96));
         assertEquals(clipped,f.positions[0]);

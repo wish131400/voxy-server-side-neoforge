@@ -33,6 +33,8 @@ class RustNativeChunkFillTest {
         try(var sampler=PredictionFarDecorationNativeTest.sampler()) {
             flag.setBoolean(sampler,legacy);
             for(var bounds:new LevelHeightAccessor[]{LevelHeightAccessor.create(-64,384),
+                    // Cross two negative section boundaries, then test a single section reused across columns.
+                    LevelHeightAccessor.create(-33,18),LevelHeightAccessor.create(-48,16),
                     LevelHeightAccessor.create(-29,51),LevelHeightAccessor.create(320,16)}) {
                 // Subclasses must retain virtual ProtoChunk writes, including world coordinates.
                 var reference=new ProtoChunk(pos,UpgradeData.EMPTY,bounds,biomes,null) {

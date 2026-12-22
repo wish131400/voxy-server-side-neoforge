@@ -179,6 +179,74 @@ class PredictionVoxelCacheTest {
         }
     }
 
+    @Test void templateUpgradeSurvivesReentryButNeverMasqueradesAsExact() throws Exception {
+        var original = tile(key,32,true);
+        var v = original.data().voxyTile;
+        original.data().voxyTile = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
+                v.step(),v.columns(),v.features(),v.terrainBytes(),true,1,null,true);
+        original.data().completedTemplates = true;
+        var clipped = PredictionVoxelCache.persistable(original,new PredictionDecorationRange(true,1,0,0));
+        assertFalse(clipped.data().voxyTile.surfaceComplete());
+        assertSame(original,PredictionVoxelCache.persistable(original,new PredictionDecorationRange(true,8192,0,0)));
+        try (var disk = new PredictionDiskCache(directory,77); var lease = disk.lease(diskKey())) {
+            assertTrue(disk.writeVoxelsLater(lease,clipped,3,identity).get(5,TimeUnit.SECONDS));
+            assertTrue(disk.writeVoxelsLater(lease,original,3,identity).get(5,TimeUnit.SECONDS));
+        }
+        try (var disk = new PredictionDiskCache(directory,77); var lease = disk.lease(diskKey())) {
+            var saved = disk.readVoxels(lease,key,3,identity,true);
+            assertTrue(PredictionVoxelCache.improves(saved,clipped));
+            var restored = saved.restore(2,false);
+            assertTrue(restored.data().completedTemplates);
+            assertTrue(restored.data().voxyTile.template(1));
+            assertFalse(restored.data().voxyTile.needsDecorationRefinement());
+            assertEquals(v.features(),restored.data().voxyTile.features());
+            assertArrayEquals(original.data().cacheContentIdentity,restored.data().cacheContentIdentity);
+            var exact = disk.readVoxels(lease,key,3,identity,false);
+            assertFalse(exact.voxels().surfaceComplete());
+            assertEquals(1,exact.voxels().features().size());
+            assertNull(exact.cacheIdentity());
+        }
+    }
+
+    @Test void emptyTemplatesAreCompleteButMixedOrInvalidOnesAreNot() throws Exception {
+        var original = tile(key,32,true);
+        var v = original.data().voxyTile;
+        original.data().completedTemplates = true;
+        original.data().voxyTile = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
+                v.step(),v.columns(),List.of(),v.terrainBytes(),true,0,null,true);
+        try (var disk = new PredictionDiskCache(directory,77); var lease = disk.lease(diskKey())) {
+            assertTrue(disk.writeVoxelsLater(lease,original,3,identity).get(5,TimeUnit.SECONDS));
+            var saved = disk.readVoxels(lease,key,3,identity,true);
+            assertTrue(saved.completedTemplates());
+            assertEquals(0,saved.voxels().templateFeatures());
+        }
+        for (int step : new int[]{v.step(),v.step()+1}) {
+            var mixed = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),v.step(),
+                    v.columns(),v.features(),v.terrainBytes(),true,1,null,true,step,step == v.step() ? 0 : 1);
+            assertFalse(PredictionVoxelCache.validTemplates(mixed));
+        }
+    }
+
+    @Test void retainedCrownsSurviveTerrainUpgradeWithoutClaimingFinalDetail() throws Exception {
+        var fine = tile(key,32,true);
+        var v = fine.data().voxyTile;
+        fine.data().voxyTile = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
+                v.step(),v.columns(),v.features(),v.terrainBytes(),true,1,null,true,32,1);
+        fine.data().completedTemplates = true;
+        var saved = PredictionVoxelCache.persistable(fine,new PredictionDecorationRange(true,8192,0,0));
+        assertSame(fine,saved);
+        try (var disk = new PredictionDiskCache(directory,77); var lease = disk.lease(diskKey())) {
+            assertTrue(disk.writeVoxelsLater(lease,saved,3,identity).get(5,TimeUnit.SECONDS));
+        }
+        try (var disk = new PredictionDiskCache(directory,77); var lease = disk.lease(diskKey())) {
+            var restored = disk.readVoxels(lease,key,3,identity,true).restore(3,false);
+            assertTrue(restored.data().completedTemplates);
+            assertTrue(restored.data().voxyTile.needsDecorationRefinement());
+            assertEquals(32,restored.data().voxyTile.decorationStep());
+            assertEquals(v.features(),restored.data().voxyTile.features());
+        }
+    }
+
     @Test void warmRestoreKeepsTerrainFromAProvisionalDecorationTile() throws Exception {
         var original = tile(key,8,true);
         var voxels = original.data().voxyTile;

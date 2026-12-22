@@ -56,6 +56,10 @@ public final class VSSClientPacketHandlers {
         ClientConnectionIdentity.acceptServerIdentity(payload);
     }
 
+    public static void handleTerrainRegion(dev.xantha.vss.networking.payloads.TerrainRegionS2CPayload payload) {
+        runOnClientThread(() -> VSSClientNetworking.handleTerrainRegion(payload));
+    }
+
     public static void handleTerrainBatch(dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload payload) {
         runOnClientThread(() -> VSSClientNetworking.handleTerrainBatch(payload));
     }
@@ -127,6 +131,8 @@ public final class VSSClientPacketHandlers {
             dev.xantha.vss.client.prediction.ClientPredictionState.onLostCityHints(hints);
         } else if (payload instanceof StructureTemplateFragmentS2CPayload fragment) {
             handleStructureTemplateFragment(fragment);
+        } else if (payload instanceof dev.xantha.vss.networking.payloads.TerrainRegionS2CPayload region) {
+            VSSClientNetworking.handleTerrainRegion(region);
         }
     }
 

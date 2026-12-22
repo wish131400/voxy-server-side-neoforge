@@ -27,6 +27,18 @@ class PredictionIdleRefinementTest {
     private final VssLodLayout layout = VssLodLayout.of(8192, 2, true, true);
     private final PredictionTileKey root = new PredictionTileKey(Level.OVERWORLD, -2, -3, 4);
 
+    @Test void impossibleQuartetCannotStealThePromotionFromAnotherTile() {
+        var policy = new PredictionIdleRefinement();
+        var other = new PredictionTileKey(Level.OVERWORLD, 3, 0, 4);
+        var base = Map.of(root, 64, other, 32);
+        var blocked = PredictionTransitionPlan.children(root).get(2);
+        assertEquals(Map.of(other, 64), policy.update(base.keySet(), base, base, layout,
+                k -> !k.equals(blocked), k -> k.equals(root) ? 100 : 1, true, 0));
+        var next = policy.update(base.keySet(), base, Map.of(root, 64, other, 64), layout,
+                k -> true, k -> k.equals(root) ? 100 : 1, true, 2_000_000_000L);
+        assertTrue(next.keySet().containsAll(PredictionTransitionPlan.children(root)));
+    }
+
     @Test void idleNeedsStableHeadroomAndSettlesAgainAfterMovementOrPressure() {
         var policy = new PredictionIdleRefinement();
         assertFalse(policy.settled(0, true, 0, 0));

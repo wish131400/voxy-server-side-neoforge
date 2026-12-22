@@ -21,7 +21,13 @@ public final class ClientSplineLookup {
     }
 
     public static int findRange(float[] knots, float value) {
-        int lo = 0, hi = knots.length;
+        // Constant indices for short splines; keep C2ME's middle-first probe even for unordered knots.
+        int size = knots.length;
+        if (size == 2 || size == 3) {
+            if (value < knots[1]) return value < knots[0] ? -1 : 0;
+            return size == 2 || value < knots[2] ? 1 : 2;
+        }
+        int lo = 0, hi = size;
         while (hi - lo > 3) {
             int mid = (lo + hi) >>> 1;
             if (value < knots[mid]) hi = mid;

@@ -1146,4 +1146,20 @@ class PredictionVoxySourceTest {
             assertEquals(cells[9], cells[11]);
         }
     }
+
+    @Test void alternatingSideAndFullFootprintsDoNotInheritPreviousOwners() {
+        long pos = VoxyPredictionBridge.position(0, -1, 0, -1);
+        for (int mode : new int[]{1, 0, 2, 0}) try (var source = new PredictionVoxySource()) {
+            var base = tile(-1, -1, 0, 32, 1, 4);
+            var box = new PredictionVoxySource.Box(0, 4, 0, 32, 7, 32, Blocks.STONE.defaultBlockState());
+            source.put(mode == 0 ? base : new PredictionVoxySource.Tile(base.key(), -32, -32, 32, 32, 1,
+                    base.columns(), List.of(box), 320, true, mode == 2 ? 1 : 0));
+            long[][] planes = new long[6][];
+            for (int face : new int[]{0, 2, 4, 3, 1, 5}) planes[face] = source.face(pos, SKY, face);
+            long[] section = source.section(pos, SKY);
+            assertEquals(mode == 0 ? 0L : 1L, (section[5 << 10] >>> 27) & 0xfffffL);
+            for (int face = 0; face < 6; face++) for (int i = 0; i < 1024; i++)
+                assertEquals(section[dev.xantha.vss.compat.VoxyFaceData.index(face, i)], planes[face][i]);
+        }
+    }
 }

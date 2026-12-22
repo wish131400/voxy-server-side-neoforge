@@ -16,6 +16,8 @@ public final class VSSConstants {
     public static final int CAPABILITY_NEAR_GENERATION_ONLY = 1 << 5;
     public static final int CAPABILITY_TERRAIN_HINTS = 1 << 7;
     public static final int CAPABILITY_TERRAIN_BATCHES = 1 << 8;
+    public static final int CAPABILITY_TERRAIN_REGIONS = 1 << 9;
+    public static final int CAPABILITY_TERRAIN_WIDE = 1 << 10;
     public static final int CAPABILITY_SHARED_SYNC_WINDOW = 1 << 6;
     public static final long COLUMN_QUEUE_IDLE_TIMEOUT_NANOS = 120_000_000_000L;
     /** All distinct signed-byte section heights supported by the column format. */

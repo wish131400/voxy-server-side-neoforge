@@ -32,6 +32,19 @@ record PredictionNearPreload(int x, int z, int radius, Transit transit) {
         return playerCovers(left, top, span);
     }
 
+    @FunctionalInterface interface Column { boolean present(int x, int z); }
+
+    /** Partial player-window overlap is a scheduling hint only. Transit never proves ingress. */
+    boolean takingOver(PredictionTileKey key, int span, Column real) {
+        if (radius <= 0 || span <= 0 || span > 8) return false;
+        int left = key.tileX() * span, top = key.tileZ() * span;
+        int right = Math.min(left + span - 1, x + radius), bottom = Math.min(top + span - 1, z + radius);
+        for (int cz = Math.max(top, z - radius); cz <= bottom; cz++)
+            for (int cx = Math.max(left, x - radius); cx <= right; cx++)
+                if (real.present(cx, cz)) return true;
+        return false;
+    }
+
     boolean playerCovers(int left, int top, int span) {
         return radius > 0 && left >= x - radius && left + span - 1 <= x + radius
                 && top >= z - radius && top + span - 1 <= z + radius;

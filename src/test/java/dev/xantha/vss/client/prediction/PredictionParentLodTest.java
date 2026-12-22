@@ -34,6 +34,50 @@ class PredictionParentLodTest {
     }
     static final VssLodLayout LAYOUT = VssLodLayout.of(4096, 2, false, false);
 
+    @Test void mixedResolutionFootprintsKeepRidgesAndDoNotLeakAcrossQuadrants() {
+        var key = new PredictionTileKey(Level.OVERWORLD, -2, -1, 1);
+        var children = children(key);
+        var east = new PredictionTileKey(key.dimension(), -3, -2, 0);
+        var dense = PredictionVoxelFixtures.tile(-3, -2, 0, LAYOUT);
+        children.put(east, dense);
+        dense.samples()[31 * 65 + 15] = sample(123);
+        dense.samples()[31 * 65 + 16] = sample(142);
+        var result = PredictionParentLod.reduce(PredictionParentLod.capture(key, 8, LAYOUT, children, Set.of(), Map.of()));
+        assertEquals(64, result.samples()[24].surfaceY());
+        assertEquals(123, result.samples()[25].surfaceY());
+        assertEquals(142, result.samples()[26].surfaceY());
+        assertEquals(64, result.samples()[29].surfaceY());
+        assertFalse(result.samples()[25].reusableFor(false));
+    }
+
+    @Test void flatSecondReductionCannotEraseAnUnsealedChildEdge() {
+        var key = new PredictionTileKey(Level.OVERWORLD, -1, -1, 2);
+        var children = children(key);
+        var corner = new PredictionTileKey(key.dimension(), -2, -2, 1);
+        var fine = children(corner);
+        fine.get(new PredictionTileKey(key.dimension(), -4, -4, 0)).samples()[1] = sample(110);
+        var lower = PredictionParentLod.reduce(PredictionParentLod.capture(corner, 8, LAYOUT, fine, Set.of(), Map.of()));
+        assertFalse(lower.proof().sealedEdges());
+        children.get(corner).data().parentLod = lower.proof();
+        var upper = PredictionParentLod.reduce(PredictionParentLod.capture(key, 8, LAYOUT, children, Set.of(), Map.of()));
+        assertFalse(upper.proof().sealedEdges());
+        assertEquals(32 + lower.proof().error(), upper.proof().error());
+        assertSame(upper.samples()[11], upper.samples()[0]);
+    }
+
+    @Test void rejectUnfinishedOrHintedSourcesBeforeInvalidatingParent() {
+        var key = new PredictionTileKey(Level.OVERWORLD, 0, 0, 1);
+        var children = children(key);
+        var data = children.values().iterator().next().data();
+        data.hintedTerrain = true;
+        assertNull(PredictionParentLod.capture(key, 8, LAYOUT, children, Set.of(), Map.of()));
+        data.hintedTerrain = false;
+        data.surfacePending = true;
+        assertNull(PredictionParentLod.capture(key, 8, LAYOUT, children, Set.of(), Map.of()));
+        data.surfacePending = false;
+        assertNotNull(PredictionParentLod.capture(key, 8, LAYOUT, children, Set.of(), Map.of()));
+    }
+
     @Test void wallEvidenceDoesNotChangeSampleProvenance() {
         var captured = PredictionWallEvidence.inspectCaptured(withFlags(sample(96), ClientColumnSample.FLAG_CAPTURED),
                 -64, y -> y >= 80 || y < 64);

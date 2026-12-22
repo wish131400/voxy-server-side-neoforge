@@ -78,7 +78,9 @@ final class PredictionSurfaceRefinement {
         completeChunks(sampler,baseX,baseZ,step,grid,samples,current,System::nanoTime,32_000_000L,8);
     }
 
-    static void completeChunks(ClientTerrainSampler sampler, int baseX, int baseZ, int step, int grid,
+    // False means another *needed* chunk remains. Merely reaching the budget
+    // on the last useful chunk must not force a second worker admission.
+    static boolean completeChunks(ClientTerrainSampler sampler, int baseX, int baseZ, int step, int grid,
                                ClientColumnSample[] samples, BooleanSupplier current, LongSupplier clock,
                                long budgetNanos, int maxChunks) {
         long started=clock.getAsLong();
@@ -91,16 +93,16 @@ final class PredictionSurfaceRefinement {
             for(int zz=z;zz<endZ && !needed;zz++)for(int xx=x;xx<endX;xx++)
                 if(required(samples[zz*grid+xx])){needed=true;break;}
             if(!needed){x=endX;continue;}
-            if(completed>0 && (completed>=maxChunks || clock.getAsLong()-started>=budgetNanos))break;
+            if(completed>0 && (completed>=maxChunks || clock.getAsLong()-started>=budgetNanos))return false;
             // Third-party samplers may not poll until after generating a whole chunk.
             if (!current.getAsBoolean()) throw new java.util.concurrent.CancellationException();
             sampler.refineSurfaceChunk(baseX,baseZ,step,grid,samples,x,endX,z,endZ,current);
-            if (++completed >= maxChunks) return;
+            completed++;
             x=endX;
           }
-          if(completed>0 && (completed>=maxChunks || clock.getAsLong()-started>=budgetNanos))break;
           z=endZ;
         }
+        return true;
     }
     static boolean required(ClientColumnSample sample) {
         return sample==null || !sample.captured() && !(sample.reusableFor(false) && sample.volume()!=null);

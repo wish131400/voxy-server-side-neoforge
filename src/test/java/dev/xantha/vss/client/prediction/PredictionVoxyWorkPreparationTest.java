@@ -60,6 +60,7 @@ class PredictionVoxyWorkPreparationTest {
                 .toList(), work.nearbyRendererGrids());
         var turns = terrain.stream().filter(k -> !PredictionWorkOrder.nearbyVisibleDetail(k, layout,
                         distance.applyAsDouble(k), PredictionWorkView.VISIBLE))
+                .filter(k -> demand.containsKey(detail(k)) || k.lod() >= 4 || distance.applyAsDouble(k) <= 2048.0 * 2048)
                 .map(k -> new PredictionVoxyWorkPreparation.RendererTurn(k, demand.getOrDefault(detail(k), parents.get(k))))
                 .sorted(Comparator.comparingLong(PredictionVoxyWorkPreparation.RendererTurn::since)).toList();
         assertEquals(turns, work.rendererTurns());
@@ -87,7 +88,7 @@ class PredictionVoxyWorkPreparationTest {
             var input = new PredictionVoxyWorkPreparation.Input(layout, null, view, 0, 80, 0, 1000,
                     -64, 320, 512, 0, 0, targets, Set.of(), Set.of(), Set.of(dirty),
                     new RenderSnapshot(dimension, layout, residents, Map.of()), Map.of(), 0, established,
-                    Map.of(detail(nativeKey), 42L));
+                    Map.of(detail(nativeKey), 42L), Map.of(covered, 1L));
             var work = PredictionVoxyWorkPreparation.build(input);
             assertEquals(targets, new HashSet<>(work.terrain()));
             var priority = new HashSet<>(targets);

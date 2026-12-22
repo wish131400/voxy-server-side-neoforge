@@ -111,4 +111,15 @@ class StrictVoxyPipelineTest {
         old.uploaded();
         assertEquals(0, p.size());
     }
+    @Test void sampledLifetimeOnlyCountsCurrentAcceptedReplacements() {
+        var p=new StrictVoxyPipeline();
+        var before=StrictVoxyPipeline.lifetimeDiagnostics();
+        p.queued(0);var first=p.started(0);first.accepted(false);first.uploaded();
+        p.queued(0);p.started(0).rejected();
+        p.queued(0);var stale=p.started(0);p.queued(0);stale.accepted(false);stale.uploaded();
+        var cleared=p.started(0);cleared.accepted(true);cleared.uploaded();cleared.uploaded();
+        var after=StrictVoxyPipeline.lifetimeDiagnostics();
+        assertEquals(1L,after.get("meshSampleUploads")-before.get("meshSampleUploads"));
+        assertEquals(1L,after.get("meshSampleReplaced")-before.get("meshSampleReplaced"));
+    }
 }

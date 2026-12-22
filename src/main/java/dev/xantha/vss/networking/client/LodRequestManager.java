@@ -449,9 +449,15 @@ public final class LodRequestManager {
     }
 
     synchronized LodAnchorS2CPayload terrainAnchor() {
-        return serverAnchorRequired && !readsDetached && sessionConfig != null && serverAnchor != null
+        // The preview follows the camera-side player, never the other way around:
+        // outsideReadWindow and real generation must keep using the server heartbeat.
+        return serverAnchorRequired && sessionConfig != null && serverAnchor != null
+                && lastPlayerChunkX != Integer.MIN_VALUE && lastPlayerChunkZ != Integer.MIN_VALUE
+                && Math.abs((long)lastPlayerChunkX - serverAnchor.cx()) <= VSSConstants.MAX_CLIENT_LOD_DISTANCE_CHUNKS
+                && Math.abs((long)lastPlayerChunkZ - serverAnchor.cz()) <= VSSConstants.MAX_CLIENT_LOD_DISTANCE_CHUNKS
                 && anchorTicksRemaining > 0 && lastDimension == Level.OVERWORLD
-                && lastDimension.location().equals(serverAnchor.dimension()) ? serverAnchor : null;
+                && lastDimension.location().equals(serverAnchor.dimension())
+                ? new LodAnchorS2CPayload(serverAnchor.dimension(), lastPlayerChunkX, lastPlayerChunkZ, LodAnchorS2CPayload.UPDATE) : null;
     }
 
     // Mirror ColumnRequestBatchHandler's *read* envelope, not the much smaller
