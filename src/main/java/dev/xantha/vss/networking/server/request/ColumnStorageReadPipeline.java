@@ -10,6 +10,7 @@ import dev.xantha.vss.networking.server.runtime.DiskTaskRuntime;
 import dev.xantha.vss.networking.server.state.PlayerRequestRegistry;
 import dev.xantha.vss.networking.server.state.PlayerRequestState;
 import dev.xantha.vss.networking.server.storage.ColumnLodCache;
+import dev.xantha.vss.networking.server.storage.ColumnRegistryIdentity;
 import dev.xantha.vss.networking.server.storage.NbtSectionSerializer;
 import dev.xantha.vss.networking.server.storage.PersistentColumnLodStore;
 import dev.xantha.vss.networking.server.storage.PersistentColumnWriter;
@@ -25,6 +26,7 @@ import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
 import dev.xantha.vss.networking.payloads.VoxelColumnS2CPayload;
 import java.util.UUID;
 import java.util.concurrent.RejectedExecutionException;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -278,7 +280,8 @@ public final class ColumnStorageReadPipeline {
                                                 && rawDiskData.isDeliverable()
                                                 && rawDiskData.sectionBytes() != null
                                                 && rawDiskData.sizeBytes() > 0
-                                        ? EncodedColumnData.encode(rawDiskData, 0L)
+                                        ? ColumnRegistryIdentity.encode(rawDiskData, 0L,
+                                                readContext.level().registryAccess().registryOrThrow(Registries.BIOME))
                                         : null;
                                 completeNbtRead(
                                         completion,

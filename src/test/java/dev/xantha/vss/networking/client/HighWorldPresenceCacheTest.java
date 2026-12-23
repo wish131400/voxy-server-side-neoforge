@@ -13,9 +13,9 @@ import org.junit.jupiter.api.io.TempDir;
 class HighWorldPresenceCacheTest {
     @TempDir Path directory;
 
-    @Test void legacyByteAndNewShortManifestsBothLoadWithoutCountTruncation() throws Exception {
-        for (int version : new int[] {4, 5}) {
-            for (int count : version == 4 ? new int[] {24, 64} : new int[] {65, 80, 256}) {
+    @Test void currentManifestsLoadWithoutCountTruncationAndOlderFilesAreIgnored() throws Exception {
+        for (int version : new int[] {4, 5, 6}) {
+            for (int count : version == 4 ? new int[] {24, 64} : new int[] {24, 65, 80, 256}) {
                 Path path = directory.resolve("presence-" + version + "-" + count);
                 var manifest = ClientLodPresenceCache.encodeSectionManifest(HighWorldColumnFixtures.heights(count));
                 try (var out = new DataOutputStream(Files.newOutputStream(path))) {
@@ -29,7 +29,9 @@ class HighWorldPresenceCacheTest {
                 ((Map<?, ?>) scopes).clear();
                 var read = ClientLodPresenceCache.class.getDeclaredMethod("readCache", Path.class);
                 read.setAccessible(true); read.invoke(null, path);
-                var scope = ((Map<?, ?>) scopes).get("test"); assertNotNull(scope);
+                var scope = ((Map<?, ?>) scopes).get("test");
+                if (version < 6) { assertNull(scope); continue; }
+                assertNotNull(scope);
                 var dimension = ((Map<?, ?>) field(scope.getClass(), "dimensions", scope)).get("minecraft:overworld");
                 var region = ((Map<?, ?>) field(dimension.getClass(), "regions", dimension)).get(0L);
                 assertArrayEquals(manifest, ((byte[][]) field(region.getClass(), "sectionManifests", region))[0]);
@@ -49,7 +51,7 @@ class HighWorldPresenceCacheTest {
         var write = ClientLodPresenceCache.class.getDeclaredMethod("writeSnapshot", snapshot.getClass());
         write.setAccessible(true); assertEquals(true, write.invoke(null, snapshot));
         try (var in = new java.io.DataInputStream(Files.newInputStream(path))) {
-            assertEquals(0x56535043, in.readInt()); assertEquals(5, in.readInt()); assertEquals(1, in.readInt());
+            assertEquals(0x56535043, in.readInt()); assertEquals(6, in.readInt()); assertEquals(1, in.readInt());
             in.readUTF(); in.readInt(); in.readUTF(); in.readInt(); in.readLong(); in.readInt(); in.readUnsignedShort(); in.readLong();
             assertEquals(256, in.readUnsignedShort()); assertArrayEquals(manifest, in.readNBytes(256));
             assertEquals(-1, in.read());
