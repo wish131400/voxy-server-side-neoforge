@@ -9,6 +9,11 @@ import net.neoforged.fml.loading.FMLPaths;
  * <p>保存是同步操作，仅由加载或显式设置流程触发，不能在逐帧渲染中调用。
  */
 public abstract class JsonConfig {
+    // Shared JSON schema revision, independent of the mod release number.
+    public static final String CURRENT_CONFIG_VERSION = "v0.2.20";
+    protected static final String VERSION_HELP =
+            "配置结构版本，当前为 " + CURRENT_CONFIG_VERSION + "。升级时自动迁移，请勿手动修改。";
+
     protected abstract String getFileName();
     protected void validate() { }
     protected Map<String, String> getConfigHelp() { return Map.of(); }

@@ -8,7 +8,6 @@ import java.util.Map;
 public class VSSClientConfig extends JsonConfig {
     private static final String FILE_NAME = "vss-client-config.json";
     public static final String DEFAULT_PERFORMANCE_TIER = "low";
-    public static final String CURRENT_CONFIG_VERSION = PredictionConfigDefaults.VERSION;
     public static final int MAX_LOD_DISTANCE_CHUNKS = VSSConstants.MAX_CLIENT_LOD_DISTANCE_CHUNKS;
     public static final int MIN_PREDICTION_DISTANCE_BLOCKS = 1_024;
     public static final int MAX_PREDICTION_DISTANCE_BLOCKS = MAX_LOD_DISTANCE_CHUNKS * 16;
@@ -76,7 +75,7 @@ public class VSSClientConfig extends JsonConfig {
 
     private static Map<String, String> createConfigHelp() {
         Map<String, String> help = new LinkedHashMap<>();
-        help.put("configVersion", "配置结构版本，升级时自动迁移；当前版本 " + CURRENT_CONFIG_VERSION + "，请勿手动修改。");
+        help.put("configVersion", VERSION_HELP);
         help.put("receiveServerLods", "是否接收服务端发送的 Voxy LOD；默认 true。");
         help.put("enableLocalChunkIngestion", "是否将本地加载区块转换为 Voxy LOD；默认 true。关闭不影响接收服务端 LOD，也不会删除已缓存的远景。");
         help.put("lodDistanceChunks", "客户端请求 LOD 的半径，单位区块；默认 0；范围 0-"

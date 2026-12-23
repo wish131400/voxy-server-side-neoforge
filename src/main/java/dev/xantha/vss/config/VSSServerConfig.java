@@ -10,7 +10,6 @@ import java.util.Map;
 
 public class VSSServerConfig extends JsonConfig {
     private static final String FILE_NAME = "vss-server-config.json";
-    public static final String CURRENT_CONFIG_VERSION = "v0.2.14";
     public static final int SERVER_IDENTITY_LENGTH = ServerStorageIdentity.SERVER_IDENTITY_LENGTH;
     public static final int MAX_NODE_IDENTITY_LENGTH = ServerStorageIdentity.MAX_NODE_IDENTITY_LENGTH;
     public static final int MIN_LOD_DISTANCE_CHUNKS = 1;
@@ -163,7 +162,7 @@ public class VSSServerConfig extends JsonConfig {
 
     private static Map<String, String> createConfigHelp() {
         Map<String, String> help = new LinkedHashMap<>();
-        help.put("configVersion", "配置结构版本，升级时自动迁移；当前版本 " + CURRENT_CONFIG_VERSION + "，请勿手动修改。");
+        help.put("configVersion", VERSION_HELP);
         help.put("enabled", "是否启用服务端 VSS LOD 同步；默认 true。");
         help.put("debugLogging", "是否输出 VSS 调试日志；默认 false。");
         help.put("lodDistanceChunks", "服务端 LOD 半径，单位区块；默认 128；范围 1-" + MAX_LOD_DISTANCE_CHUNKS + "。");
@@ -212,9 +211,9 @@ public class VSSServerConfig extends JsonConfig {
         help.put("persistentColumnCacheMaxEntries", "持久化列缓存最大条目数；默认 2500000；范围 1024-10000000。");
         help.put("persistentColumnCacheWriteQueueLimit", "持久化缓存写入队列上限；默认 128；范围 1-10000。");
         help.put("persistentColumnInvalidationBatchSize", "持久化缓存失效处理批量大小；默认 2048；范围 1-" + VSSConstants.MAX_DIRTY_COLUMN_POSITIONS + "。");
-        help.put("serverIdentity", "Stable 8-character server code. Copy the same value to every node that shares one world.");
-        help.put("sharedWorld", "When true, nodes with the same serverIdentity share one client Voxy cache. Default: true.");
-        help.put("nodeIdentity", "Node code used only when sharedWorld is false. Leave empty to generate one automatically.");
+        help.put("serverIdentity", "由 8 个字符组成的固定服务器标识，首次启动时自动生成。共享同一世界的节点应使用相同的标识。");
+        help.put("sharedWorld", "是否让服务器标识相同的节点共用客户端的 Voxy 缓存，默认开启。");
+        help.put("nodeIdentity", "节点标识，仅在关闭世界共享时使用。留空时自动生成。");
         return help;
     }
 
@@ -346,12 +345,15 @@ public class VSSServerConfig extends JsonConfig {
     }
 
     private void migrateConfigVersion() {
-        if (!CURRENT_CONFIG_VERSION.equals(configVersion) && !enableChunkGeneration) {
+        // v0.2.14 completed all server migrations before the shared schema was introduced.
+        boolean needsLegacyMigration = !CURRENT_CONFIG_VERSION.equals(configVersion)
+                && !"v0.2.14".equals(configVersion);
+        if (needsLegacyMigration && !enableChunkGeneration) {
             generationNotice = true;
             VSSLogger.info("VSS retained enableChunkGeneration=false. To generate missing chunks, use /vss generation enable.");
         }
         // v0.2.13 already applied the bandwidth and worker migrations.
-        if (!CURRENT_CONFIG_VERSION.equals(configVersion) && !"v0.2.13".equals(configVersion)) {
+        if (needsLegacyMigration && !"v0.2.13".equals(configVersion)) {
             applyMemorySafeDefaultMigration();
             applyGenerationThroughputDefaultMigration();
             applyBandwidthAndGlobalGenerationDefaultMigration();
@@ -360,7 +362,7 @@ public class VSSServerConfig extends JsonConfig {
             applyStorageThroughputDefaults();
             applyBandwidthDecoupledDefaults();
         }
-        if (!CURRENT_CONFIG_VERSION.equals(configVersion) && !Boolean.TRUE.equals(pregenCacheDefaultsApplied)) {
+        if (needsLegacyMigration && !Boolean.TRUE.equals(pregenCacheDefaultsApplied)) {
             if (persistentColumnCacheMaxMiB == 1024) persistentColumnCacheMaxMiB = 10240;
             if (persistentColumnCacheMaxEntries == 250000) persistentColumnCacheMaxEntries = 2500000;
         }
