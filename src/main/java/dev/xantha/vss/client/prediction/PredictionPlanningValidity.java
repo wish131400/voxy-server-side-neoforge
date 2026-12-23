@@ -97,7 +97,10 @@ final class PredictionPlanningValidity {
                     || (oldDistance<=(double)request.surfaceRadius()*request.surfaceRadius())
                         !=(newDistance<=(double)live.surfaceRadius()*live.surfaceRadius())
                     || !Objects.equals(request.captureEpochs().get(key),live.captureEpochs().get(key))
-                    || !Objects.equals(before.residents().epochs().get(key),after.residents().epochs().get(key))
+                    // Keep absence and occlusion proofs strict. A child mask refresh alone does
+                    // not invalidate a still-identical resident without a visibility proof.
+                    || (before.residents().tiles().get(key) == null || request.visibility().proofs().containsKey(key))
+                        && !Objects.equals(before.residents().epochs().get(key),after.residents().epochs().get(key))
                     || before.dirty().contains(key)!=after.dirty().contains(key)
                     || before.surfaceReady().contains(key)!=after.surfaceReady().contains(key)
                     || before.surfaceDesired().contains(key)!=after.surfaceDesired().contains(key)

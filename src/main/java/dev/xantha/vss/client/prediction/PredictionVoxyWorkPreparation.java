@@ -70,7 +70,8 @@ final class PredictionVoxyWorkPreparation {
     record Result(Input input, ArrayDeque<PredictionTileKey> terrainQueue, PredictionSurfaceQueue<PredictionTileKey> plants,
                   PredictionSurfaceQueue<PredictionTileKey> previews, List<PredictionTileKey> promotions,
                   ArrayDeque<PredictionTileKey> nearbyQueue, ArrayDeque<PredictionTileKey> gridQueue,
-                  List<RendererTurn> rendererTurns) {
+                  List<RendererTurn> rendererTurns, ArrayDeque<PredictionTileKey> expansionQueue,
+                  ArrayDeque<PredictionTileKey> materialQueue) {
         List<PredictionTileKey> terrain() { return List.copyOf(terrainQueue); }
         List<PredictionTileKey> nearbyRendererTerrain() { return List.copyOf(nearbyQueue); }
         List<PredictionTileKey> nearbyRendererGrids() { return List.copyOf(gridQueue); }
@@ -186,7 +187,23 @@ final class PredictionVoxyWorkPreparation {
         }
         var gridQueue = new ArrayDeque<PredictionTileKey>(details.size());
         for (var level : grids) gridQueue.addAll(level);
-        return new Result(input, ordered, plants, previews, promotions, nearbyRenderer, gridQueue, List.copyOf(turns));
+        // Bounded turns consume these queues, not an extra pool. Rebuild order from the
+        // last terrain publication so frequent replans cannot keep returning the same head.
+        var expansion = new ArrayList<PredictionTileKey>();
+        var material = new ArrayList<PredictionTileKey>();
+        for (var candidate : details) {
+            var key = candidate.key();
+            if (candidate.grid()) {
+                if (candidate.distance() > (double) PredictionWorkOrder.SCOPED_RADIUS_BLOCKS
+                        * PredictionWorkOrder.SCOPED_RADIUS_BLOCKS) expansion.add(key);
+            } else if (!input.dirty().contains(key) && !input.preload().covers(key,input.layout())
+                    && (candidate.nearby() || candidate.requested() != null)) material.add(key);
+        }
+        Comparator<PredictionTileKey> oldest = Comparator.comparingLong(k -> input.parentSince().getOrDefault(k, Long.MAX_VALUE));
+        expansion.sort(oldest);
+        material.sort(oldest);
+        return new Result(input, ordered, plants, previews, promotions, nearbyRenderer, gridQueue,
+                List.copyOf(turns), new ArrayDeque<>(expansion), new ArrayDeque<>(material));
     }
 
     static boolean middleTurn(PredictionTileKey key, double distanceSquared) {

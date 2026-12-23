@@ -22,7 +22,7 @@ public enum PredictionPerformanceProfile {
             return poolSize(logicalProcessors);
         }
     },
-    /** Half of the machine by default: fast coverage while the game stays playable. */
+    /** Half of the machine: fast coverage while the game stays playable. */
     MEDIUM {
         @Override
         public int poolSize(int logicalProcessors) {
@@ -56,7 +56,7 @@ public enum PredictionPerformanceProfile {
     };
 
     /** Name persisted in vss-client-config.json. */
-    public static final String DEFAULT_NAME = "medium";
+    public static final String DEFAULT_NAME = VSSClientConfig.DEFAULT_PERFORMANCE_TIER;
 
     /** Lowercase JSON/GUI persistence name matching the enum constant. */
     public String configName() {
@@ -76,7 +76,7 @@ public enum PredictionPerformanceProfile {
                 case "custom" -> { return CUSTOM; }
             }
         }
-        return MEDIUM;
+        return LOW;
     }
 
     /** Maximum worker threads per dimension and base admission across dimensions. */

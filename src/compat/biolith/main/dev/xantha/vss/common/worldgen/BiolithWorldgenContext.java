@@ -109,6 +109,20 @@ public final class BiolithWorldgenContext {
         return new Climate.Parameter(row.get(from).getAsLong(), row.get(from + 1).getAsLong());
     }
 
+    /** Read only holder names for finished tiles; generation builds the climate tree separately. */
+    public static List<Holder<Biome>> cachePalette(JsonObject snapshot, Registry<Biome> biomes) {
+        boolean packed = snapshot.has("quantized_entries");
+        var rows = packed ? snapshot.getAsJsonArray("quantized_entries")
+                : snapshot.getAsJsonObject("entries").getAsJsonArray("biomes");
+        var ids = new LinkedHashSet<String>();
+        for (var row : rows) ids.add((packed ? row.getAsJsonArray().get(0)
+                : row.getAsJsonObject().get("biome")).getAsString());
+        var result = new LinkedHashSet<Holder<Biome>>();
+        for (String id : ids) result.add(biomes.getHolderOrThrow(biomeKey(id)));
+        result.addAll(additionalBiomes(snapshot, biomes));
+        return List.copyOf(result);
+    }
+
     /** Routing can emit replacement biomes absent from the climate parameter list. */
     public static List<Holder<Biome>> additionalBiomes(JsonObject snapshot, Registry<Biome> biomes) {
         var result=new LinkedHashSet<Holder<Biome>>();
@@ -125,6 +139,11 @@ public final class BiolithWorldgenContext {
 
     public static Routing restore(JsonObject snapshot, DynamicOps<JsonElement> ops,
                                   Registry<Biome> biomes, long seed) {
+        return restore(snapshot, ops, biomes, seed, decodeEntries(snapshot, ops, biomes));
+    }
+
+    public static Routing restore(JsonObject snapshot, DynamicOps<JsonElement> ops, Registry<Biome> biomes,
+                                  long seed, Climate.ParameterList<Holder<Biome>> entries) {
         try {
             String kind=snapshot.get("placement").getAsString();
             String type=switch(kind) {
@@ -172,7 +191,6 @@ public final class BiolithWorldgenContext {
                     map(placement,collection).put(target,group);
                 }
             }
-            var entries = decodeEntries(snapshot, ops, biomes);
             Object tree=null;
             for(Field field:Climate.ParameterList.class.getDeclaredFields())if(Arrays.stream(field.getType().getMethods()).anyMatch(m->m.getName().equals("biolith$searchTreeGet"))) {
                 field.setAccessible(true);tree=field.get(entries);break;

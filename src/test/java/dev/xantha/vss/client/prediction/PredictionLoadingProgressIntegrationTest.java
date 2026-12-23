@@ -21,6 +21,27 @@ class PredictionLoadingProgressIntegrationTest {
 
     @BeforeAll static void bootstrap() { ClientTerrainSamplerTest.bootstrapMinecraft(); }
 
+    @Test void childMaskDoesNotRevokeUnchangedParentWithoutOcclusionProof() throws Exception {
+        try (var manager = manager()) {
+            var queue = new java.util.ArrayDeque<Runnable>();
+            var pipeline = new PredictionPlanningPipeline(queue::add,
+                    (dimension,now) -> new PredictionExactCoverageIndex.View(Map.of()));
+            field("planning").set(manager, pipeline);
+            var key = nearKey();
+            plan(manager, key, 64);
+            field("scheduledLeaves").set(manager, List.of(key));
+            residents(manager).put(key, tile(manager, key, 64, false));
+            for (int i = 0; i < 100; ++i) {
+                assertTrue(pipeline.loading.request(loadingInput(manager)));
+                queue.removeFirst().run();
+                manager.markCoverageDirty(new PredictionTileKey(PROFILE.levelKey(), 0, 0, 0));
+                call(manager, "publishLoadingWork", new Class<?>[0]);
+                assertTrue(manager.loadingProgress().ready(95));
+            }
+            assertEquals(100L, field("loadingReadinessCommits").getLong(manager));
+        }
+    }
+
     @Test void fullNearPreviewDoesNotCompleteARealTargetAbove64() throws Exception {
         try (var manager = manager()) {
             var key = nearKey();

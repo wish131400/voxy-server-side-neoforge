@@ -7,6 +7,7 @@ import java.util.Map;
 
 public class VSSClientConfig extends JsonConfig {
     private static final String FILE_NAME = "vss-client-config.json";
+    public static final String DEFAULT_PERFORMANCE_TIER = "low";
     public static final String CURRENT_CONFIG_VERSION = PredictionConfigDefaults.VERSION;
     public static final int MAX_LOD_DISTANCE_CHUNKS = VSSConstants.MAX_CLIENT_LOD_DISTANCE_CHUNKS;
     public static final int MIN_PREDICTION_DISTANCE_BLOCKS = 1_024;
@@ -26,7 +27,7 @@ public class VSSClientConfig extends JsonConfig {
     public boolean offThreadSectionProcessing = true;
     public boolean enableXaeroMapBridge = true;
     /** Prediction resource preset: low, medium, high or custom. */
-    public volatile String performanceTier = "medium";
+    public volatile String performanceTier = DEFAULT_PERFORMANCE_TIER;
     /** Explicit prediction workers for the custom preset, bounded by available logical processors. */
     public volatile int predictionWorkerThreads = 0;
     /** CPU-set policy for VSS prediction workers; never changes game-thread affinity. */
@@ -87,7 +88,7 @@ public class VSSClientConfig extends JsonConfig {
         help.put("predictionCoreMode", "预测核心分配 system/reserve/performance/efficiency；默认 system。Windows 10/11 按系统核心性能等级识别；reserve 避开指定数量的最快物理核心，performance 使用其余大核，efficiency 仅使用小核。只影响 VSS 预测计算和缓存恢复线程；其他平台或无法识别时保持系统调度。");
         help.put("predictionReservedCores", "为游戏保留的物理大核数，包含对应的超线程；默认 2，0 不保留。用于 reserve/performance 模式，按可用物理核心数自动限制，至少保留一个可运行预测的核心。设置在工作线程下一项任务开始时生效。");
         help.put("predictionWorkerThreads", "自定义预测工作线程数；范围 1 到当前运行环境可用的最大逻辑线程数。仅 performanceTier=custom 时使用；0 使用中档默认数量。设置保存后生效。");
-        help.put("performanceTier", "预测性能档位 low/medium/high/custom；默认 medium。low 使用四分之一逻辑线程（至少 2，不超过本机可用数量），medium 使用一半，high 使用逻辑线程数减 2。custom 使用 predictionWorkerThreads。保存后更新工作线程额度，与本地真实区块生成共享并发。画质参数独立。");
+        help.put("performanceTier", "预测性能档位 low/medium/high/custom；默认 low（流畅优先）。low 使用四分之一逻辑线程（至少 2，不超过本机可用数量），medium 使用一半，high 使用逻辑线程数减 2。custom 使用 predictionWorkerThreads。保存后更新工作线程额度，与本地真实区块生成共享并发。画质参数独立。");
         help.put("enablePrediction", "预测远景总开关，控制预测 LOD 的显示与生成；Beta 功能，默认 true（开启）。只想暂停加载并保留已有远景，请关闭 enablePredictionLoading。");
         help.put("enablePredictionLoading", "是否继续加载预测远景；默认 true。关闭后暂停新区域生成、细化和成品缓存读取，已加载的预测 LOD 继续显示；重新开启后继续加载。仅影响客户端预测，不限制 Voxy 真实区块接收或 /vss chunky。");
         help.put("predictionDistanceBlocks", "预测远景半径，界面单位区块；默认 " + (PredictionConfigDefaults.DISTANCE_BLOCKS / 16) + "；范围 "
@@ -148,11 +149,12 @@ public class VSSClientConfig extends JsonConfig {
         predictionDecorationDistanceChunks = clamp(predictionDecorationDistanceChunks, 0, MAX_LOD_DISTANCE_CHUNKS);
         predictionPausedFps = clamp(predictionPausedFps, 0, 260);
         predictionBackgroundWorkers = clamp(predictionBackgroundWorkers, 1, 4);
-        if (performanceTier == null) performanceTier = "medium";
-        performanceTier = performanceTier.toLowerCase(java.util.Locale.ROOT);
-        if (!"low".equals(performanceTier) && !"high".equals(performanceTier) && !"custom".equals(performanceTier)) {
-            performanceTier = "medium";
-        }
+        performanceTier = switch (performanceTier == null ? "" : performanceTier.toLowerCase(java.util.Locale.ROOT)) {
+            case "medium" -> "medium";
+            case "high" -> "high";
+            case "custom" -> "custom";
+            default -> DEFAULT_PERFORMANCE_TIER;
+        };
         predictionCoreMode = normalizeCoreMode(predictionCoreMode);
         predictionReservedCores = clamp(predictionReservedCores, 0, 1024);
         predictionWorkerThreads = clamp(predictionWorkerThreads, 0, Math.max(1, Runtime.getRuntime().availableProcessors()));

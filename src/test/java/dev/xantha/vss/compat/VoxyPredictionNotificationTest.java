@@ -440,6 +440,38 @@ class VoxyPredictionNotificationTest {
         snapshot.release();
     }
 
+    @Test void residentCoverageOnlyFiltersPredictedSurfaceEdits() throws Exception {
+        set("keyPublication", true);
+        set("skyLight", 15);
+        var source = (VoxyPredictionBridge.Source) get("source");
+        var coverage = VoxyRealCoverage.of(engine);
+        for (int x = -2; x < 4; x++) for (int y = -2; y < 4; y++) for (int z = -2; z < 4; z++)
+            coverage.mark(x, y, z);
+        long key = VoxyPredictionBridge.position(0, 0, 0, 0);
+        var token = new VoxyFaceDependencies(1234);
+        versions().put(key, token);
+        token.begin(1234);
+        token.commit(1234, 63, true);
+        VoxyPredictionBridge.surfaceChanged(source, -16, -16, -16, 32, 32, 32, p -> true);
+        assertEquals(1234, token.get());
+        assertTrue(((Set<?>) get("dirty")).isEmpty());
+        VoxyPredictionBridge.realSectionCommitted(engine, 0, 0, 0);
+        assertFalse(token.hasCoveredMesh());
+        assertTrue(((Set<?>) get("dirty")).contains(key));
+
+        token.set(2345);
+        token.begin(2345);
+        token.commit(2345, 63, true);
+        VoxyPredictionBridge.horizonChanged(source, -16, -16, -16, 32, 32, 32, p -> true);
+        assertFalse(token.hasCoveredMesh());
+        token.set(3456);
+        token.begin(3456);
+        token.commit(3456, 63, true);
+        set("skyLight", 0);
+        VoxyPredictionBridge.surfaceChanged(source, -16, -16, -16, 32, 32, 32, p -> true);
+        assertFalse(token.hasCoveredMesh());
+    }
+
     @Test void fullyCoveredNativeSectionSkipsPredictionAndHandsBackItsReference() {
         var coverage=VoxyRealCoverage.of(engine);
         for(int x=0;x<8;x++)for(int z=0;z<8;z++)for(int y=0;y<8;y++)coverage.mark(x,y,z);

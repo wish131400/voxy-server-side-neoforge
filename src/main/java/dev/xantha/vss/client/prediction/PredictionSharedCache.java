@@ -39,6 +39,7 @@ final class PredictionSharedCache<K,V> {
                     V value = Objects.requireNonNull(build.get());
                     check.run();
                     synchronized (this) {
+                        if (pending.get(key) != flight) throw new java.util.concurrent.CancellationException();
                         ready.put(key, value);retainedBytes+=weight.applyAsLong(value);
                         while (ready.size()>capacity || retainedBytes>maxBytes) {
                             retainedBytes-=weight.applyAsLong(ready.remove(ready.keySet().iterator().next()));evictions++;
@@ -48,7 +49,7 @@ final class PredictionSharedCache<K,V> {
                     flight.complete(value);
                     return value;
                 } catch (RuntimeException | Error failure) {
-                    synchronized (this) { pending.remove(key); }
+                    synchronized (this) { pending.remove(key, flight); }
                     flight.completeExceptionally(failure);
                     throw failure;
                 }
@@ -75,6 +76,12 @@ final class PredictionSharedCache<K,V> {
                 }
             }
         }
+    }
+    synchronized void invalidate(K key) {
+        V old = ready.remove(key);
+        if (old != null) retainedBytes -= weight.applyAsLong(old);
+        // The old owner will signal its own waiters but cannot publish over a replacement.
+        pending.remove(key);
     }
     synchronized V peek(K key) {
         V value = ready.get(key);

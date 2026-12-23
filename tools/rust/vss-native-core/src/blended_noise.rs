@@ -32,6 +32,45 @@ pub struct BlendedNoise {
     y_multiplier: f64,
 }
 impl BlendedNoise {
+    // Maximum of two partial octave sums bounds every possible selector.
+    // Each gradient uses two axes; only Y can overshoot one, by at most
+    // smear * 1e-7 (sample_scaled's floor bias). Smooth interpolation is
+    // convex up to roundoff. The validated scales give bound < 3.
+    // After octave i, the remaining weights sum to 2^i - 1; 512*128 is
+    // the sample_inner divisor. Padding covers reversed FP summation.
+    // target only stops tightening early; it never replaces the bound.
+    pub(crate) fn raw_upper(&self, [x, y, z]: [i32; 3], target: f64) -> f64 {
+        let x = x as f64 * self.xz_multiplier;
+        let y = y as f64 * self.y_multiplier;
+        let z = z as f64 * self.xz_multiplier;
+        let smear = self.y_multiplier * self.parameters.smear_scale_multiplier;
+        let bound = 2.00001 + smear * 1.1e-7;
+        if bound < target {
+            return bound;
+        }
+        let mut a = 0.;
+        let mut b = 0.;
+        let mut upper = bound;
+        for i in (12..16).rev() {
+            let w = (1u32 << i) as f64;
+            let f = 1. / w;
+            let at = |n: &PerlinNoise| {
+                n.octave(i).map_or(0., |noise| {
+                    noise.sample_scaled(wrap(x * f), wrap(y * f), wrap(z * f), smear * f, y * f) * w
+                })
+            };
+            a += at(&self.min_limit);
+            b += at(&self.max_limit);
+            upper = (f64::max(a, b) + (w - 1.) * bound) / 65536. + 1e-9;
+            if upper < target {
+                break;
+            }
+        }
+        upper
+    }
+}
+
+impl BlendedNoise {
     pub fn new(random: &mut Random, parameters: BlendedParameters) -> Option<Self> {
         if !parameters.valid() {
             return None;

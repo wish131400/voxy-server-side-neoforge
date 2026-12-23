@@ -283,6 +283,8 @@ public class ClientTerrainSampler implements AutoCloseable {
         return profile;
     }
 
+    // Set once before publication, only for an untransformed decoder snapshot.
+    String decodedGeneratorHash;
     final void bindPredictionBackend(String diagnostics, String cacheNamespace) {
         predictionBackend = diagnostics;
         predictionCacheNamespace = cacheNamespace;
@@ -700,16 +702,34 @@ public class ClientTerrainSampler implements AutoCloseable {
 
     public ClientColumnSample samplePreview(int x, int z) {
         if (generator == null || biomeSource == null || climate == null) return sampleSurface(x, z);
-        int floor = previewSurfaceY(x, z);
+        return previewColumn(x, z, this::previewSurfaceY, false);
+    }
+
+    // Neither the primary probe nor material-rule neighbours may seed the normal height caches.
+    final ClientColumnSample sampleSparsePreview(int x, int z) {
+        if (customSurface != null || finalDensity == null || generator == null || biomeSource == null || climate == null)
+            return samplePreview(x, z);
+        return previewColumn(x, z, this::uncachedPreviewHeight, true);
+    }
+
+    private int uncachedPreviewHeight(int x, int z) {
+        if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+        return computeDensitySurfaceY(x, z);
+    }
+
+    private ClientColumnSample previewColumn(int x, int z, TerrainFunction heights, boolean sparse) {
+        int floor = heights.surfaceY(x, z);
         boolean empty = floor == floorY;
         var fluidState = generator.generatorSettings().value().defaultFluid();
         int fluid = !empty && floor < seaLevel && !fluidState.getFluidState().isEmpty()
                 ? (lavaOcean ? 2 : 1) : 0;
         int fluidY = fluid == 0 ? floor : seaLevel;
-        var biome = previewBiome(x, floor - 1, z);
+        var biome = sparse ? PredictionBiomeCache.sample(biomeSource, climate, x >> 2, (floor - 1) >> 2, z >> 2)
+                : previewBiome(x, floor - 1, z);
         boolean snow = biome.value().coldEnoughToSnow(new net.minecraft.core.BlockPos(x,
                 fluid == 0 ? floor : fluidY - 1, z));
-        int flags = ClientColumnSample.FLAG_APPROXIMATE | (empty ? ClientColumnSample.FLAG_NO_SURFACE : 0)
+        int flags = ClientColumnSample.FLAG_APPROXIMATE | (sparse ? ClientColumnSample.FLAG_SPARSE_PREVIEW : 0)
+                | (empty ? ClientColumnSample.FLAG_NO_SURFACE : 0)
                 | (snow ? (fluid == 1 ? ClientColumnSample.FLAG_SNOW | ClientColumnSample.FLAG_ICE
                 : ClientColumnSample.FLAG_SNOW) : 0);
         String path = biome.unwrapKey().map(k -> k.location().getPath()).orElse("");
@@ -717,7 +737,7 @@ public class ClientTerrainSampler implements AutoCloseable {
                 fluidY, fluid, PredictionMaterialPalette.representativeBlock(path, snow, lavaOcean, false), flags);
         // Bypass overrides that request exact columns/erosion/river correction.
         return empty || surfaceMaterials == null ? sample
-                : surfaceMaterials.resolvePreview(sample, x, z, this::previewSurfaceY);
+                : surfaceMaterials.resolvePreview(sample, x, z, heights);
     }
 
     int previewSurfaceY(int x, int z) {

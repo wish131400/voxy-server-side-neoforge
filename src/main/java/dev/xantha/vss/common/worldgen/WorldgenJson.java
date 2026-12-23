@@ -40,11 +40,11 @@ public final class WorldgenJson {
     /** Runtime reconstruction retains paths/epochs; persistent cache identity compares their content. */
     public static String cacheSha256(JsonElement value) {
         if (value == null || !value.isJsonObject()) return sha256(value == null ? JsonNull.INSTANCE : value);
-        var root=value.getAsJsonObject();
+        var root=BiolithCacheIdentity.project(value.getAsJsonObject());
         var runtime=root.get("vss_freeterraforged_runtime");
-        if (runtime == null || !runtime.isJsonObject()) return sha256(value);
+        if (runtime == null || !runtime.isJsonObject()) return sha256(root);
         var epoch=runtime.getAsJsonObject();
-        if (!epoch.has("schema") || epoch.get("schema").getAsInt()!=1) return sha256(value);
+        if (!epoch.has("schema") || epoch.get("schema").getAsInt()!=1) return sha256(root);
         var stable=root.deepCopy();
         epoch=stable.getAsJsonObject("vss_freeterraforged_runtime");
         if (epoch.has("tag_fingerprint")) epoch.remove("tag_sequence");
@@ -63,8 +63,21 @@ public final class WorldgenJson {
     private static void write(JsonWriter writer, JsonElement value) throws IOException {
         if (value.isJsonObject()) {
             writer.beginObject();
-            for (String key : value.getAsJsonObject().keySet().stream().sorted().toList()) {
-                writer.name(key);write(writer,value.getAsJsonObject().get(key));
+            var object = value.getAsJsonObject();
+            // Large climate snapshots repeat the same small, already sorted objects thousands of times.
+            String previous = null;
+            for (String key : object.keySet()) {
+                if (previous != null && previous.compareTo(key) > 0) {
+                    String[] keys = object.keySet().toArray(String[]::new);
+                    java.util.Arrays.sort(keys);
+                    for (String sorted : keys) { writer.name(sorted); write(writer, object.get(sorted)); }
+                    writer.endObject();
+                    return;
+                }
+                previous = key;
+            }
+            for (var entry : object.entrySet()) {
+                writer.name(entry.getKey()); write(writer, entry.getValue());
             }
             writer.endObject();
         } else if (value.isJsonArray()) {

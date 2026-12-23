@@ -109,25 +109,44 @@ final class PredictionSurfaceStructures {
     }
 
     void place(PredictionDecorationLevel level, int chunkX, int chunkZ, long decorationSeed, int step) {
-        if (templates == null || step < 0 || step >= setsByStep.size()) return;
+        place(level, chunkX, chunkZ, decorationSeed, step, touching(chunkX, chunkZ, chunkX, chunkZ, step, PredictionSurfaceStructures::checkCancelled));
+    }
+
+    List<StructureStart> touchingSurface(int x, int z, int endX, int endZ, Runnable check) {
+        return touching(x, z, endX, endZ, GenerationStep.Decoration.SURFACE_STRUCTURES.ordinal(), check);
+    }
+
+    void placeSurface(PredictionDecorationLevel level, int x, int z, long seed, List<StructureStart> starts) {
+        place(level, x, z, seed, GenerationStep.Decoration.SURFACE_STRUCTURES.ordinal(), starts);
+    }
+
+    private List<StructureStart> touching(int chunkX, int chunkZ, int endX, int endZ, int step, Runnable check) {
+        if (templates == null || step < 0 || step >= setsByStep.size()) return List.of();
         List<StructureStart> touching = new ArrayList<>();
         for (var holder : setsByStep.get(step)) {
             var placement = (RandomSpreadStructurePlacement) holder.value().placement();
             int spacing = placement.spacing();
-            for (int rz = Math.floorDiv(chunkZ - 8, spacing); rz <= Math.floorDiv(chunkZ + 8, spacing); rz++) {
-                for (int rx = Math.floorDiv(chunkX - 8, spacing); rx <= Math.floorDiv(chunkX + 8, spacing); rx++) {
-                    checkCancelled();
+            for (int rz = Math.floorDiv(chunkZ - 8, spacing); rz <= Math.floorDiv(endZ + 8, spacing); rz++) {
+                for (int rx = Math.floorDiv(chunkX - 8, spacing); rx <= Math.floorDiv(endX + 8, spacing); rx++) {
+                    check.run();
                     ChunkPos candidate = placement.getPotentialStructureChunk(context.profile().seed(), rx * spacing, rz * spacing);
-                    if (Math.abs(candidate.x - chunkX) > 8 || Math.abs(candidate.z - chunkZ) > 8) continue;
+                    if (candidate.x < chunkX - 8 || candidate.x > endX + 8
+                            || candidate.z < chunkZ - 8 || candidate.z > endZ + 8) continue;
                     StructureStart start = start(holder.value(), candidate);
                     if (start.isValid() && supported(start.getStructure()) && start.getStructure().step().ordinal() == step
                             && start.getBoundingBox().intersects(chunkX * 16, chunkZ * 16,
-                            chunkX * 16 + 15, chunkZ * 16 + 15)) touching.add(start);
+                            endX * 16 + 15, endZ * 16 + 15)) touching.add(start);
                 }
             }
         }
         touching.sort(java.util.Comparator.comparingInt((StructureStart start) -> indices.getOrDefault(start.getStructure(), 0))
                 .thenComparingLong(start -> start.getChunkPos().toLong()));
+        return touching;
+    }
+
+    private void place(PredictionDecorationLevel level, int chunkX, int chunkZ, long decorationSeed,
+                       int step, List<StructureStart> touching) {
+        if (touching.isEmpty()) return;
         WorldgenRandom random = new WorldgenRandom(new net.minecraft.world.level.levelgen.XoroshiroRandomSource(0));
         Structure previous = null;
         for (StructureStart start : touching) {

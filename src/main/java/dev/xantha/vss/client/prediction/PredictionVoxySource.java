@@ -281,6 +281,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         boolean busy;
         Tile[] owners=new Tile[1024],featureOwners=new Tile[1024],templateOwners=new Tile[1024];
         final ArrayList<Tile> featureTiles=new ArrayList<>(),templateTiles=new ArrayList<>();
+        PredictionFeatureProjection.Builder projector;
         final PredictionVoxyMaterials materials=new PredictionVoxyMaterials();
         final it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap<Column> mappedColumns=
                 new it.unimi.dsi.fastutil.objects.Reference2IntOpenHashMap<>();
@@ -349,7 +350,9 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         EMPTY = dev.xantha.vss.compat.VoxySectionData.compact(data); }
     private static final class SectionBuild {
         final java.util.concurrent.CompletableFuture<dev.xantha.vss.compat.VoxySectionData> result = new java.util.concurrent.CompletableFuture<>();
+        final PredictionSectionInputs inputs;
         boolean promote;
+        SectionBuild(PredictionSectionInputs inputs) { this.inputs = inputs; }
     }
     private static final class MappedSection {
         private final dev.xantha.vss.compat.VoxySectionData data;
@@ -358,16 +361,28 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         // without retaining a second dense array. Direct writes do not need this path.
         private PredictionVoxyHorizon projectionMask;
         private java.lang.ref.WeakReference<dev.xantha.vss.compat.VoxySectionData> projection;
-        MappedSection(dev.xantha.vss.compat.VoxySectionData data,VoxyPredictionBridge.Retention retention) {
+        private final PredictionSectionInputs inputs;
+        MappedSection(dev.xantha.vss.compat.VoxySectionData data,VoxyPredictionBridge.Retention retention,
+                      PredictionSectionInputs inputs) {
+            this.inputs = inputs;
             this.data=data; this.retention=retention;
         }
         dev.xantha.vss.compat.VoxySectionData data() { return data; }
         VoxyPredictionBridge.Retention retention() { return retention; }
-        long bytes() { return data.bytes(); }
+        long bytes() { return cost(data, inputs); }
+        static long cost(dev.xantha.vss.compat.VoxySectionData data, PredictionSectionInputs inputs) {
+            return data.bytes() + (inputs == null ? 0 : inputs.bytes());
+        }
     }
     private final Map<Long, SectionBuild> buildingSections = new HashMap<>();
     private int activeSectionBuilds;
     private final Map<Long, MappedSection> mapped = new HashMap<>();
+    // Invalidated sections are never readable hits (including face reads). They retain their
+    // original lease until eviction or handoff to a bounded, single-flight build.
+    private final LinkedHashMap<Long, MappedSection> patchBases = new LinkedHashMap<>();
+    private long patchBytes;
+    private final java.util.concurrent.atomic.LongAdder patchBuilds = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder patchColumns = new java.util.concurrent.atomic.LongAdder();
     private final PredictionSectionIndex cachedPositions=new PredictionSectionIndex();
     // One-shot traversal/notification reads cannot evict the repeatedly consumed
     // center and border sections. Both segments share the existing byte limit.
@@ -376,6 +391,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
     private long protectedBytes;
     private final int mappedLimit;
     private final long sectionLimit,columnLimit,faceLimit;
+    private final PredictionFeatureProjection projections = new PredictionFeatureProjection();
+    private final java.util.concurrent.atomic.LongAdder projectionBuilds = new java.util.concurrent.atomic.LongAdder();
     // Read-only access to the concurrent resident index, never a callback into the manager lock.
     private final Map<PredictionTileKey, PredictionTileManager.PredictionTile> visualResidents;
     PredictionVoxySource(Map<PredictionTileKey, PredictionTileManager.PredictionTile> residents) {
@@ -403,7 +420,30 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             probation.put(oldest.getKey(),oldest.getValue());
         }
     }
+    private MappedSection takeBase(long pos) {
+        var base = patchBases.remove(pos);
+        if (base != null) {
+            patchBytes -= base.bytes();
+            releaseMapped(base);
+        }
+        return base;
+    }
+    private void stageBase(long pos, MappedSection section) {
+        long limit = Math.min(8L << 20, sectionLimit / 8);
+        if (section.inputs == null || section.bytes() > limit) {
+            releaseMapped(section);
+            return;
+        }
+        while (patchBytes + section.bytes() > limit) takeBase(patchBases.keySet().iterator().next());
+        patchBases.put(pos, section);
+        patchBytes += section.bytes();
+    }
     private void evictMapped() {
+        if (!patchBases.isEmpty()) {
+            takeBase(patchBases.keySet().iterator().next());
+            mappedEvictions++;
+            return;
+        }
         var segment = probation.isEmpty() ? protectedMapped : probation;
         var iterator = segment.entrySet().iterator();
         var oldest = iterator.next();
@@ -415,13 +455,14 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         releaseMapped(oldest.getValue());
     }
     private void cacheMapped(long pos, SectionBuild build, dev.xantha.vss.compat.VoxySectionData data) {
-        long bytes = data.bytes();
+        long bytes = MappedSection.cost(data, build.inputs);
         if (bytes > sectionLimit) return;
-        while (mapped.size() >= mappedLimit || mappedBytes + bytes > sectionLimit) evictMapped();
+        projections.trim(sectionLimit - bytes);
+        while (mapped.size() + patchBases.size() >= mappedLimit || mappedBytes + bytes + projections.bytes() > sectionLimit) evictMapped();
         var retention = retainSection(bytes);
         if (retention == null) { cacheDenied++; return; }
         cacheInserted++;
-        var section = new MappedSection(data, retention);
+        var section = new MappedSection(data, retention, build.inputs);
         mapped.put(pos, section);
         cachedPositions.add(pos);
         probation.put(pos, section);
@@ -436,7 +477,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         var section = mapped.remove(pos);
         if (section != null) {
             cachedPositions.remove(pos);
-            releaseMapped(section);
+            stageBase(pos, section);
         }
     }
     private record Extent(int terrainMin, int terrainMax, int featureMin, int featureMax, int lightMin, int lightMax) {
@@ -1107,6 +1148,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             if(sameColumns)retainedColumnPublications++;
             if(rangeReduced)terrainRangeReductions++;
             if(old!=null && old.columns()!=tile.columns())retireColumns(old);
+            if (old != null && !sameFeatures) projections.retire(old.key());
             Extent after = prepared;
             tiles.put(tile.key(), tile); extents.put(tile.key(), after);
             // Publication is the completion event. Waiting for a later native retry keeps
@@ -1156,6 +1198,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             if (closed || !current.getAsBoolean()) return;
             if(tiles.get(key)!=old || !changeCurrent(input,old))continue;
             retireColumns(old);
+            projections.retire(key);
             tiles.remove(key); tileBytes -= old.bytes();
             featureBytes-=old.boxes().bytes();featureIndexBytes-=old.featureIndex().bytes();featureCount-=old.features().size();
             extents.remove(key);
@@ -1201,11 +1244,11 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         return decisions;
     }
     private void notifyChange(Footprint area, int[] height,java.util.function.LongPredicate change) {
-        if (height[0] < height[1]) VoxyPredictionBridge.changed(this,
+        if (height[0] < height[1]) VoxyPredictionBridge.surfaceChanged(this,
                 area.minX() - 16, height[0] - 16, area.minZ() - 16,
                 area.maxX() + 16, height[1] + 16, area.maxZ() + 16,change);
     }
-    synchronized long bytes() { return tileBytes + mappedBytes + columnBytes + faceBytes; }
+    synchronized long bytes() { return tileBytes + mappedBytes + columnBytes + faceBytes + projections.bytes(); }
     synchronized Map<String, Object> diagnostics() {
         return Map.ofEntries(Map.entry("voxelTiles",tiles.size()),Map.entry("terrainBytes",tileBytes-featureBytes-featureIndexBytes),
                 Map.entry("pendingRetirements",retirements.size()),
@@ -1218,6 +1261,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 Map.entry("horizonNotifications",horizonNotifications.sum()), Map.entry("cachedSections", mapped.size()), Map.entry("cacheHits", cacheHits.sum()), Map.entry("sectionBuilds", sectionBuilds.sum()), Map.entry("lightingBuilds", lightingBuilds.sum()),
                 Map.entry("coalescedReads", coalesced.sum()), Map.entry("emptyReads", emptyReads.sum()),
                 Map.entry("inFlightSections", activeSectionBuilds),
+                Map.entry("patchBuilds",patchBuilds.sum()), Map.entry("patchColumns",patchColumns.sum()),
+                Map.entry("projectionBytes", projections.bytes()), Map.entry("projectionHits", projections.hits()),
+                Map.entry("projectionBuilds", projectionBuilds.sum()),
+                Map.entry("patchBytes",patchBytes), Map.entry("patchBases",patchBases.size()),
                 Map.entry("mappedBytes", mappedBytes),Map.entry("sectionCacheLimit",sectionLimit),
                 Map.entry("cachedColumns",columnCachedCount),Map.entry("columnCacheLimit",columnLimit),Map.entry("faceCacheLimit",faceLimit), Map.entry("cacheEvictions", mappedEvictions), Map.entry("cacheInvalidations", mappedInvalidations),
                 Map.entry("uniformColumnReuses",uniformColumnReuses.sum()),
@@ -1296,6 +1343,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         section.retention().close();
     }
     private void clearMapped() { mapped.values().forEach(this::releaseMapped); mapped.clear(); probation.clear(); protectedMapped.clear();
+        patchBases.values().forEach(this::releaseMapped);
+        patchBases.clear();
+        patchBytes = 0;
+        projections.trim(0);
         buildingSections.clear();
         notifyAll();
         protectedBytes=0;
@@ -1559,6 +1610,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         List<Tile> snapshot = null;
         dev.xantha.vss.compat.VoxySectionData available = null;
         SectionBuild build = null;
+        MappedSection base = null;
         boolean illuminate = false;
         synchronized (this) {
             while (true) {
@@ -1609,7 +1661,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                     continue;
                 }
                 snapshot = candidates;
-                build = new SectionBuild();
+                var inputs = reach == 0 ? PredictionSectionInputs.capture(candidates, mapVersions,
+                        mapRevision, bx, bz, span / 32) : null;
+                base = takeBase(pos);
+                build = new SectionBuild(inputs);
                 buildingSections.put(pos, build);
                 cachedPositions.add(pos);
                 activeSectionBuilds++;
@@ -1629,7 +1684,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             if (scratch == null) scratch = new long[32768];
             dev.xantha.vss.compat.VoxySectionData result;
             try {
-                result = dev.xantha.vss.compat.VoxySectionData.compactCopy(buildSection(pos,mapper,snapshot,scratch,illuminate));
+                result = dev.xantha.vss.compat.VoxySectionData.compactCopy(buildSection(pos,mapper,snapshot,scratch,illuminate,base,build.inputs));
                 if(target!=null)directWrites.increment();
             } finally { if(target==null)SECTION_BUFFERS.offer(scratch); }
             synchronized (this) {
@@ -1645,11 +1700,20 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             throw failure;
         } finally {sectionBuildNanos.add(System.nanoTime()-started);}
     }
-    private long[] buildSection(long pos, VoxyPredictionBridge.Mapper mapper, List<Tile> snapshot, long[] result, boolean illuminate) {
+    private long[] buildSection(long pos, VoxyPredictionBridge.Mapper mapper, List<Tile> snapshot, long[] result,
+                                boolean illuminate, MappedSection base, PredictionSectionInputs inputs) {
         int lod = VoxyPredictionBridge.level(pos), step = 1 << lod, span = 32 << lod;
         int bx = VoxyPredictionBridge.x(pos) * span, by = VoxyPredictionBridge.y(pos) * span, bz = VoxyPredictionBridge.z(pos) * span;
         if (!illuminate) {
-            buildVolume(bx,by,bz,step,32,mapper,snapshot,result,null);
+            var dirty = base == null ? null : base.inputs.changes(inputs);
+            if (dirty == null) {
+                buildVolume(bx,by,bz,step,32,mapper,snapshot,result,null);
+            } else {
+                base.data().copyTo(result);
+                buildVolume(bx,by,bz,step,32,mapper,snapshot,result,null,-1,dirty);
+                patchBuilds.increment();
+                patchColumns.add(dirty.columns());
+            }
             return result;
         }
         // One bounded halo avoids dark seams when a lamp is just across a section/tile border.
@@ -1877,15 +1941,164 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                              List<Tile> snapshot, long[] result, PredictionVoxyLighting lighting) {
         buildVolume(bx,by,bz,step,width,mapper,snapshot,result,lighting,-1);
     }
+    private synchronized long[] projected(Tile tile, PredictionFeatureProjection.Key key,
+                                          VoxyPredictionBridge.Mapper mapper) {
+        // A worker can finish an old snapshot after its replacement has already been published.
+        if (closed || lastMapper != mapper || tiles.get(tile.key()) != tile) return null;
+        return projections.get(key);
+    }
+
+    private synchronized void cacheProjection(Tile tile, PredictionFeatureProjection.Key key,
+                                              VoxyPredictionBridge.Mapper mapper, long[] cells) {
+        if (closed || lastMapper != mapper || tiles.get(tile.key()) != tile) return;
+        long limit = Math.min(PredictionFeatureProjection.MAX_BYTES, sectionLimit / 8);
+        projections.put(key, cells, Math.min(limit, sectionLimit - mappedBytes), this);
+    }
+
+    private static void paintProjection(long[] cells, Tile tile, int contribution, int bx, int by, int bz,
+                                        int step, int x0, int x1, int z0, int z1, Tile[] owners,
+                                        Tile[] featureOwners, Tile[] templateOwners,
+                                        PredictionVoxyMaterials materials, long[] result) {
+        var boxes = tile.boxes();
+        for (long entry : cells) {
+            int index = (int) entry, x = index & 31, z = (index >> 5) & 31;
+            if (x < x0 || x >= x1 || z < z0 || z >= z1) continue;
+            int f = (int) (entry >>> 32);
+            boolean city = f < tile.cityFeatures();
+            if ((contribution & (city ? 1 : 2)) == 0) continue;
+            int column = (z - z0) * (x1 - x0) + x - x0;
+            if (city ? owners[column] != tile : tile.template(f) ? templateOwners[column] != tile
+                    : !vegetationVisible(tile, featureOwners[column], bx + x * step + step / 2,
+                            bz + z * step + step / 2)) continue;
+            // Biome comes from the original box anchor, not the projected cell centre.
+            int tx = Math.max(0, Math.min(tile.axis() - 1, Math.floorDiv(boxes.coordinate(f, 0), tile.step())));
+            int tz = Math.max(0, Math.min(tile.axis() - 1, Math.floorDiv(boxes.coordinate(f, 2), tile.step())));
+            BlockState state = boxes.state(f);
+            long value = materials.map(state, tile.columns()[tz * tile.axis() + tx].biome());
+            long cell = dev.xantha.vss.compat.VoxyFluidSurface.body(value, state, step);
+            int top = boxes.coordinate(f, 4);
+            if ((index >> 10) == Math.floorDiv(top - 1 - by, step))
+                cell = dev.xantha.vss.compat.VoxyFluidSurface.top(cell, state, top, step);
+            // Every discarded write had full sky. Preserve only the previous terrain/water shadow.
+            result[index] = (cell & ~SKY_MASK) | (result[index] & SKY_MASK);
+        }
+    }
+
+
+    // Keep feature-specific branches and their warm-up out of the hot terrain loop.
+    private void overlayFeatures(int bx, int by, int bz, int step, int width, int face,
+                                 int x0, int x1, int y0, int y1, int z0, int z1, boolean complete,
+                                 VoxyPredictionBridge.Mapper mapper, List<Tile> snapshot, long[] result,
+                                 PredictionVoxyLighting lighting, VolumeScratch scratch, Tile[] featureOwners) {
+        int area = (x1 - x0) * (z1 - z0);
+        Tile[] owners = scratch.owners, templateOwners = scratch.templateOwners;
+        var cachedMapper = scratch.materials;
+        // Establish contribution before querying/decompressing a forest inherited by
+        // a parent that no longer owns any of this section's sample columns.
+        var contributors=scratch.featureContributors;
+        for(int i=0;i<area;i++) {
+            var terrain=owners[i];var plants=featureOwners[i];
+            if(terrain!=null && terrain.cityFeatures()>0)contributors.merge(terrain,1,(a,b)->a|b);
+            if(plants!=null && plants.features().size()>plants.cityFeatures()+plants.templateFeatures())contributors.merge(plants,2,(a,b)->a|b);
+            Tile templates=templateOwners[i];
+            if(templates!=null && templates.hasVegetation())contributors.merge(templates,2,(a,b)->a|b);
+        }
+        for(Tile tile:snapshot)if(!tile.surfaceComplete() && tile.features().size()>tile.cityFeatures()+tile.templateFeatures()) {
+            int minX=Math.max(x0,-Math.floorDiv(bx+step/2-tile.baseX(),step));
+            int minZ=Math.max(z0,-Math.floorDiv(bz+step/2-tile.baseZ(),step));
+            int maxX=Math.min(x1,-Math.floorDiv(bx+step/2-tile.baseX()-tile.span(),step));
+            int maxZ=Math.min(z1,-Math.floorDiv(bz+step/2-tile.baseZ()-tile.span(),step));
+            boolean contributes=false;
+            for(int z=minZ;z<maxZ && !contributes;z++)for(int x=minX;x<maxX;x++)
+                if(vegetationVisible(tile,featureOwners[(z-z0)*(x1-x0)+x-x0],bx+x*step+step/2,bz+z*step+step/2)) {contributes=true;break;}
+            if(contributes)contributors.merge(tile,2,(a,b)->a|b);
+        }
+        boolean project = face < 0 && width == 32 && lighting == null && mapper.hasSkyLight()
+                && (step == 4 || step == 8 || step == 16) && mapper.fullSkyFeatures();
+        // Features retain their horizontal footprint; a one-block trunk must not fill a whole coarse sampling cell.
+        // Finer partial blocks override overlapping coarse blocks, never their unknown air.
+        for (int tileIndex=snapshot.size()-1;tileIndex>=0;tileIndex--) {
+            Tile tile=snapshot.get(tileIndex);
+            int contribution=contributors.getOrDefault(tile,0);
+            if(contribution==0) {if(!tile.features().isEmpty())skippedFeatureTiles.increment();continue;}
+            PredictionFeatureProjection.Key key = project && tile.features().size() >= PredictionFeatureProjection.MIN_BOXES
+                    ? new PredictionFeatureProjection.Key(tile.key(), bx, by, bz, step) : null;
+            long[] cells = key == null ? null : projected(tile, key, mapper);
+            if (cells == null) {
+                featureQueries.increment();
+                tile.featureIndex().intersect(
+                    bx+x0*step-tile.baseX(),by+y0*step,bz+z0*step-tile.baseZ(),
+                    bx+x1*step-tile.baseX(),by+y1*step,bz+z1*step-tile.baseZ(),scratch.hits);
+                if (key != null && scratch.hits.size() >= PredictionFeatureProjection.MIN_BOXES) {
+                    if (scratch.projector == null) scratch.projector = new PredictionFeatureProjection.Builder();
+                    cells = scratch.projector.project(tile, scratch.hits, bx, by, bz, step, x0, x1, z0, z1);
+                    if (cells != null) {
+                        projectionBuilds.increment();
+                        // A patch may consume a full projection, never publish its clipped subset.
+                        if (complete) cacheProjection(tile, key, mapper, cells);
+                    }
+                }
+            }
+            if (cells != null) {
+                paintProjection(cells, tile, contribution, bx, by, bz, step, x0, x1, z0, z1,
+                        owners, featureOwners, templateOwners, cachedMapper, result);
+                continue;
+            }
+            for(int selected=0;selected<scratch.hits.size();selected++) {
+            int featureIndex=scratch.hits.getInt(selected);
+            if((contribution & (featureIndex<tile.cityFeatures()?1:2))==0)continue;
+            var features=tile.boxes();
+            int fx=features.coordinate(featureIndex,0),fy=features.coordinate(featureIndex,1),fz=features.coordinate(featureIndex,2);
+            int ex=features.coordinate(featureIndex,3),ey=features.coordinate(featureIndex,4),ez=features.coordinate(featureIndex,5);
+            BlockState state=features.state(featureIndex);
+            boolean city=featureIndex<tile.cityFeatures();
+            boolean template=tile.template(featureIndex);
+            Tile[] selectedOwners = city ? owners : template ? templateOwners : featureOwners;
+            int minX=Math.max(x0,Math.floorDiv(tile.baseX()+fx-bx,step));
+            int minZ=Math.max(z0,Math.floorDiv(tile.baseZ()+fz-bz,step));
+            int maxX=Math.min(x1,-Math.floorDiv(bx-tile.baseX()-ex,step));
+            int maxZ=Math.min(z1,-Math.floorDiv(bz-tile.baseZ()-ez,step));
+            int minY=Math.max(y0,Math.floorDiv(fy-by,step)), maxY=Math.min(y1,-Math.floorDiv(by-ey,step));
+            if(minX>=maxX || minZ>=maxZ || minY>=maxY) continue;
+            int tx=Math.max(0,Math.min(tile.axis()-1,Math.floorDiv(fx,tile.step())));
+            int tz=Math.max(0,Math.min(tile.axis()-1,Math.floorDiv(fz,tile.step())));
+            long value=dev.xantha.vss.compat.VoxyFluidSurface.body(cachedMapper.map(state,tile.columns()[tz*tile.axis()+tx].biome()),state,step);
+            int surfaceY=Math.floorDiv(ey-1-by,step);
+            long surface=dev.xantha.vss.compat.VoxyFluidSurface.top(value,state,ey,step);
+            byte opacity = lighting == null ? 0 : lighting.opacity(state);
+            for(int z=minZ;z<maxZ;z++) for(int x=minX;x<maxX;x++) {
+                int columnIndex=(z-z0)*(x1-x0)+x-x0;
+                Tile selectedOwner=selectedOwners[columnIndex];
+                if(city || template ? selectedOwner!=tile : !vegetationVisible(tile,selectedOwner,
+                        bx+x*step+step/2,bz+z*step+step/2))continue;
+                for(int y=minY;y<maxY;y++) {
+                    int index=outputIndex(width,face,x,y,z);
+                    long cell=y==surfaceY ? surface : value;
+                    // Placement replaces the material, not the water column's light.
+                    if(lighting==null && (result[index]&SKY_MASK)<(cell&SKY_MASK))
+                        cell=(cell&~SKY_MASK)|(result[index]&SKY_MASK);
+                    result[index]=cell;
+                    if(lighting!=null) lighting.opacity[index]=opacity;
+                }
+            }
+        }
+        }
+    }
+
     private static int outputIndex(int width,int face,int x,int y,int z) {
         if(face<0)return (y*width+z)*width+x;
         return switch(face>>1) {case 0 -> y*32+z;case 1 -> z*32+x;default -> y*32+x;};
     }
     private void buildVolume(int bx, int by, int bz, int step, int width, VoxyPredictionBridge.Mapper mapper,
                              List<Tile> snapshot, long[] result, PredictionVoxyLighting lighting,int face) {
+        buildVolume(bx,by,bz,step,width,mapper,snapshot,result,lighting,face,null);
+    }
+    private void buildVolume(int bx, int by, int bz, int step, int width, VoxyPredictionBridge.Mapper mapper,
+                             List<Tile> snapshot, long[] result, PredictionVoxyLighting lighting, int face,
+                             PredictionSectionInputs.Rect dirty) {
         boolean sky = mapper.hasSkyLight();
         long air = sky ? SKY_MASK : 0;
-        Arrays.fill(result, air);
+        if (dirty == null) Arrays.fill(result, air);
         // Sky data is cached before clipping. Never mutate a cached array or a
         // coalesced future: each reader projects its own destination below.
         var window=sky ? null : horizon;
@@ -1901,6 +2114,14 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         int x0=face>=0 && face>>1==0 ? plane : 0,x1=face>=0 && face>>1==0 ? plane+1 : width;
         int z0=face>=0 && face>>1==2 ? plane : 0,z1=face>=0 && face>>1==2 ? plane+1 : width;
         int y0=face>=0 && face>>1==1 ? plane : 0,y1=face>=0 && face>>1==1 ? plane+1 : width;
+        if (dirty != null) {
+            // Rebuild entire vertical columns, including newly exposed air and inherited features.
+            x0 = dirty.minX(); x1 = dirty.maxX(); z0 = dirty.minZ(); z1 = dirty.maxZ();
+            for (int y=0; y<32; y++) for (int z=z0; z<z1; z++) {
+                int row = (y*32 + z)*32;
+                Arrays.fill(result, row+x0, row+x1, air);
+            }
+        }
         int area=(x1-x0)*(z1-z0);
         int baseY=Math.floorDiv(by,step);
         int layerStride=face<0 ? width*width : 32; // Y faces have only one layer.
@@ -2010,75 +2231,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 }
             }
         }
-        // Establish contribution before querying/decompressing a forest inherited by
-        // a parent that no longer owns any of this section's sample columns.
-        var contributors=scratch.featureContributors;
-        if (hasFeatures) for(int i=0;i<area;i++) {
-            var terrain=owners[i];var plants=featureOwners[i];
-            if(terrain!=null && terrain.cityFeatures()>0)contributors.merge(terrain,1,(a,b)->a|b);
-            if(plants!=null && plants.features().size()>plants.cityFeatures()+plants.templateFeatures())contributors.merge(plants,2,(a,b)->a|b);
-            Tile templates=templateOwners[i];
-            if(templates!=null && templates.hasVegetation())contributors.merge(templates,2,(a,b)->a|b);
-        }
-        for(Tile tile:snapshot)if(!tile.surfaceComplete() && tile.features().size()>tile.cityFeatures()+tile.templateFeatures()) {
-            int minX=Math.max(x0,-Math.floorDiv(bx+step/2-tile.baseX(),step));
-            int minZ=Math.max(z0,-Math.floorDiv(bz+step/2-tile.baseZ(),step));
-            int maxX=Math.min(x1,-Math.floorDiv(bx+step/2-tile.baseX()-tile.span(),step));
-            int maxZ=Math.min(z1,-Math.floorDiv(bz+step/2-tile.baseZ()-tile.span(),step));
-            boolean contributes=false;
-            for(int z=minZ;z<maxZ && !contributes;z++)for(int x=minX;x<maxX;x++)
-                if(vegetationVisible(tile,featureOwners[(z-z0)*(x1-x0)+x-x0],bx+x*step+step/2,bz+z*step+step/2)) {contributes=true;break;}
-            if(contributes)contributors.merge(tile,2,(a,b)->a|b);
-        }
-        // Features retain their horizontal footprint; a one-block trunk must not fill a whole coarse sampling cell.
-        // Finer partial blocks override overlapping coarse blocks, never their unknown air.
-        for (int tileIndex=snapshot.size()-1;tileIndex>=0;tileIndex--) {
-            Tile tile=snapshot.get(tileIndex);
-            int contribution=contributors.getOrDefault(tile,0);
-            if(contribution==0) {if(!tile.features().isEmpty())skippedFeatureTiles.increment();continue;}
-            featureQueries.increment();
-            tile.featureIndex().intersect(
-                bx+x0*step-tile.baseX(),by+y0*step,bz+z0*step-tile.baseZ(),
-                bx+x1*step-tile.baseX(),by+y1*step,bz+z1*step-tile.baseZ(),scratch.hits);
-            for(int selected=0;selected<scratch.hits.size();selected++) {
-            int featureIndex=scratch.hits.getInt(selected);
-            if((contribution & (featureIndex<tile.cityFeatures()?1:2))==0)continue;
-            var features=tile.boxes();
-            int fx=features.coordinate(featureIndex,0),fy=features.coordinate(featureIndex,1),fz=features.coordinate(featureIndex,2);
-            int ex=features.coordinate(featureIndex,3),ey=features.coordinate(featureIndex,4),ez=features.coordinate(featureIndex,5);
-            BlockState state=features.state(featureIndex);
-            boolean city=featureIndex<tile.cityFeatures();
-            boolean template=tile.template(featureIndex);
-            Tile[] selectedOwners = city ? owners : template ? templateOwners : featureOwners;
-            int minX=Math.max(x0,Math.floorDiv(tile.baseX()+fx-bx,step));
-            int minZ=Math.max(z0,Math.floorDiv(tile.baseZ()+fz-bz,step));
-            int maxX=Math.min(x1,-Math.floorDiv(bx-tile.baseX()-ex,step));
-            int maxZ=Math.min(z1,-Math.floorDiv(bz-tile.baseZ()-ez,step));
-            int minY=Math.max(y0,Math.floorDiv(fy-by,step)), maxY=Math.min(y1,-Math.floorDiv(by-ey,step));
-            if(minX>=maxX || minZ>=maxZ || minY>=maxY) continue;
-            int tx=Math.max(0,Math.min(tile.axis()-1,Math.floorDiv(fx,tile.step())));
-            int tz=Math.max(0,Math.min(tile.axis()-1,Math.floorDiv(fz,tile.step())));
-            long value=dev.xantha.vss.compat.VoxyFluidSurface.body(cachedMapper.map(state,tile.columns()[tz*tile.axis()+tx].biome()),state,step);
-            int surfaceY=Math.floorDiv(ey-1-by,step);
-            long surface=dev.xantha.vss.compat.VoxyFluidSurface.top(value,state,ey,step);
-            byte opacity = lighting == null ? 0 : lighting.opacity(state);
-            for(int z=minZ;z<maxZ;z++) for(int x=minX;x<maxX;x++) {
-                int columnIndex=(z-z0)*(x1-x0)+x-x0;
-                Tile selectedOwner=selectedOwners[columnIndex];
-                if(city || template ? selectedOwner!=tile : !vegetationVisible(tile,selectedOwner,
-                        bx+x*step+step/2,bz+z*step+step/2))continue;
-                for(int y=minY;y<maxY;y++) {
-                    int index=outputIndex(width,face,x,y,z);
-                    long cell=y==surfaceY ? surface : value;
-                    // Placement replaces the material, not the water column's light.
-                    if(lighting==null && (result[index]&SKY_MASK)<(cell&SKY_MASK))
-                        cell=(cell&~SKY_MASK)|(result[index]&SKY_MASK);
-                    result[index]=cell;
-                    if(lighting!=null) lighting.opacity[index]=opacity;
-                }
-            }
-        }
-        }
+        if (hasFeatures) overlayFeatures(bx, by, bz, step, width, face, x0, x1, y0, y1, z0, z1,
+                dirty == null, mapper, snapshot, result, lighting, scratch, featureOwners);
         // Ancestors cover much larger squares than the requested circle. Clip
         // their terrain and features together, including border-only reads.
         if(window!=null && !window.contains(bx,bz,(double)width*step))

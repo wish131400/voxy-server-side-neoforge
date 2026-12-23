@@ -7,6 +7,7 @@ use crate::{
 use serde_json::Value;
 mod top_cache;
 mod dry_air;
+mod dense_chunk;
 mod aquifer_nearby;
 pub(crate) use top_cache::TopCache;
 // Job-local coordinates/IDs are lookup keys, never an evaluation order.
@@ -161,15 +162,16 @@ impl Terrain {
     /// Preview-only exterior search. Raw density bypasses interpolation arrays,
     /// aquifers, ores and structure blending; exact columns never call this.
     pub fn preview_height(&self, x: i32, z: i32, scratch: &mut Scratch) -> i32 {
+        let correction = self.graph.preview_correction(self.final_density);
         let top = self.min_y + self.height - 1;
         let mut air = top + 1;
         let mut y = top;
         loop {
-            if self.graph.compute(self.final_density, [x, y, z], Mode::Raw, scratch) > 0. {
+            if self.graph.raw_positive(self.final_density, [x, y, z], scratch, correction) {
                 let mut solid = y;
                 while air - solid > 4 {
                     let middle = solid + (air - solid) / 2;
-                    if self.graph.compute(self.final_density, [x, middle, z], Mode::Raw, scratch) > 0. {
+                    if self.graph.raw_positive(self.final_density, [x, middle, z], scratch, correction) {
                         solid = middle;
                     } else {
                         air = middle;
@@ -593,6 +595,9 @@ impl Job<'_> {
         mut write: impl FnMut(i32, i32, i32, Substance),
     ) {
         let t = self.terrain;
+        if self.fill_dense_chunk(x0, z0, &mut write) {
+            return;
+        }
         if t.graph.requires_complete_column_order() {
             let first_x = x0.div_euclid(t.cell_width) * t.cell_width;
             let first_z = z0.div_euclid(t.cell_width) * t.cell_width;
@@ -973,6 +978,12 @@ impl Job<'_> {
         if !(t.graph.cell_range(t.final_density, base, top, &mut self.scratch).1 < 0.) {
             return false;
         }
+        self.dry_cell(base, false)
+    }
+
+    fn dry_cell(&mut self, base: [i32; 3], height_only: bool) -> bool {
+        let t = self.terrain;
+        let top = base[1] + t.cell_height - 1;
         if !t.aquifers {
             return t.global(base[1]).at(base[1]) == Substance::Air
                 && t.global(top).at(top) == Substance::Air;
@@ -986,7 +997,17 @@ impl Job<'_> {
             for gy in (base[1]+1).div_euclid(12)-1..=(top+1).div_euclid(12)+1 {
                 for gz in (base[2]-5).div_euclid(16)..=(base[2]+t.cell_width-1-5).div_euclid(16)+1 {
                     let q = self.aquifer_location([gx,gy,gz]);
-                    let f = self.status(q);
+                    let f = if height_only {
+                        // Only a pure height plan may be queried ahead of order.
+                        // fluid_full returns global at the centre before any
+                        // other offset or fluid noise when y - 12 > h + 8.
+                        if self.preliminary(q[0], q[2]) >= q[1] - 20 {
+                            return false;
+                        }
+                        t.global(q[1])
+                    } else {
+                        self.status(q)
+                    };
                     if !dry.include(f, base[1]) {
                         return false;
                     }
@@ -1035,6 +1056,9 @@ impl Job<'_> {
     }
     pub fn block(&mut self, p: [i32; 3]) -> Substance {
         let state = self.base_substance(p);
+        self.with_ore(p, state)
+    }
+    fn with_ore(&mut self, p: [i32; 3], state: Substance) -> Substance {
         let t = self.terrain;
         if state != Substance::Default || !t.ores {
             return state;

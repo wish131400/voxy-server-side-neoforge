@@ -20,13 +20,20 @@ final class FreeTerraForgedSamples implements AutoCloseable {
 
     FreeTerraForgedSamples(int capacity) { this.capacity = capacity; }
 
-    ClientColumnSample get(int x, int z, Supplier<ClientColumnSample> query) {
+    ClientColumnSample cached(int x, int z) {
         long key = (long) x << 32 | z & 0xffffffffL;
         synchronized (answers) {
             check();
             var cached = answers.getAndMoveToLast(key);
-            if (cached != null) { hits.increment(); return cached; }
+            if (cached != null) hits.increment();
+            return cached;
         }
+    }
+
+    ClientColumnSample get(int x, int z, Supplier<ClientColumnSample> query) {
+        var hit = cached(x, z);
+        if (hit != null) return hit;
+        long key = (long) x << 32 | z & 0xffffffffL;
         var future = new CompletableFuture<ClientColumnSample>();
         var previous = pending.putIfAbsent(key, future);
         if (previous != null) {

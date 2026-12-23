@@ -14,6 +14,8 @@
 /vss bandwidth set_mbps <mbps>
 /vss queue get
 /vss distance get
+/vss coop [get|enable|disable]
+/vss 协同 [查看|开启|关闭]
 /vss generation get
 /vss generation stats
 /vss generation set_player_concurrency <数量>
@@ -22,6 +24,8 @@
 /vss dirty get
 /vss farplayers get
 ```
+
+地形协同命令立即保存配置并刷新在线玩家会话。关闭后由客户端自行计算预览。可使用 `/vss help coop` 查看帮助。
 
 普通生成并发命令立即保存配置并刷新玩家会话限制。`set_player_concurrency` 在单人游戏中修改单人额度，在独立服务器中修改服务器的每玩家额度；它们控制普通玩家请求，显式 chunky 任务使用独立的速度优先路径。
 

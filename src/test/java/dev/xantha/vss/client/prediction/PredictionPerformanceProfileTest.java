@@ -5,6 +5,17 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 
 class PredictionPerformanceProfileTest {
+    @org.junit.jupiter.api.Test void smoothDefaultAndExplicitBalancedRemainDistinct() {
+        var config = new dev.xantha.vss.config.VSSClientConfig();
+        assertEquals("low", config.performanceTier);
+        assertEquals("low", PredictionPerformanceProfile.DEFAULT_NAME);
+        assertEquals(PredictionPerformanceProfile.LOW, PredictionPerformanceProfile.fromName(null));
+        assertEquals(PredictionPerformanceProfile.LOW, PredictionPerformanceProfile.fromName("invalid"));
+        assertEquals(4, PredictionPerformanceProfile.workers(config, 16));
+        config.performanceTier = "medium";
+        assertEquals(8, PredictionPerformanceProfile.workers(config, 16));
+    }
+
     @ParameterizedTest
     @ValueSource(ints = {1, 2, 4, 8, 16, 24, 32, 64, 128})
     void presetsLeaveGameHeadroomAndKeepRefinementInsideThePool(int processors) {

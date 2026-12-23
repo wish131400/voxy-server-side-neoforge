@@ -50,6 +50,9 @@ public record ClientColumnSample(
     public static final int FLAG_DISPLAY = 1 << 26;
     /** Basic coverage has not executed runtime surface hooks, even at the final grid resolution. */
     public static final int FLAG_SURFACE_PENDING = 1 << 16;
+    /** Renderable as preview, but must pass the current distance and step gate again on reuse. */
+    static final int FLAG_SPARSE_PREVIEW = 1 << 15;
+    boolean sparsePreview() { return (flags & FLAG_SPARSE_PREVIEW) != 0; }
     /** Session-local server preview. Never resume it as a retained or persisted point. */
     // Bits 21-22 encode exterior profile spacing, including exact four-block profiles.
     static final int FLAG_TERRAIN_HINT = 1 << 17;
@@ -87,9 +90,9 @@ public record ClientColumnSample(
                 && groundFeatureKind == 0 && underBlockIndex == deepBlockIndex && volume == null;
     }
     boolean reusableFor(boolean preview) {
-        return (flags & (FLAG_PARENT_LOD | FLAG_CAPTURE_MIP)) == 0 && !cityGround() && (preview || captured() || (!surfacePending() && !approximate() && (flags & FLAG_DISPLAY) == 0));
+        return !sparsePreview() && (flags & (FLAG_PARENT_LOD | FLAG_CAPTURE_MIP)) == 0 && !cityGround() && (preview || captured() || (!surfacePending() && !approximate() && (flags & FLAG_DISPLAY) == 0));
     }
-    boolean reusableForDisplay() { return (flags & (FLAG_PARENT_LOD | FLAG_CAPTURE_MIP)) == 0 && !cityGround() && (!approximate() || captured() || (flags & FLAG_DISPLAY) != 0); }
+    boolean reusableForDisplay() { return !sparsePreview() && (flags & (FLAG_PARENT_LOD | FLAG_CAPTURE_MIP)) == 0 && !cityGround() && (!approximate() || captured() || (flags & FLAG_DISPLAY) != 0); }
 
     ClientColumnSample withBiomeIndex(int index) {
         return index == biomeIndex ? this : new ClientColumnSample(surfaceY, fluidY, index, topBlockIndex,

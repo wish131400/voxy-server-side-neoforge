@@ -136,7 +136,7 @@ public class VSSServerConfig extends JsonConfig {
     /** Send the VSS worldgen profile used by the client-side prediction sampler. */
     @SerializedName("enablePredictionSync")
     public boolean enablePredictionSync = true;
-    public boolean enableTerrainHints = true;
+    public volatile boolean enableTerrainHints = true;
     public boolean enableMissingTerrainHints = true;
     public int persistentColumnCacheMaxMiB = 10240;
     public int persistentColumnCacheRetentionDays = 7;
@@ -204,7 +204,7 @@ public class VSSServerConfig extends JsonConfig {
         help.put("preloadCacheMaxPercent", "未被实时请求使用的预加载项最多占缓存比例；默认 25%；范围 0-50。");
         help.put("enablePersistentColumnCache", "是否启用世界持久化 .vcl 缓存；默认 true。");
         help.put("enableNetworkColumnCompression", "是否压缩网络 LOD 数据；默认 true。");
-        help.put("enableTerrainHints", "按客户端缺失网格共享主世界粗预览提示；不替代真实区块，启用列过滤时关闭。");
+        help.put("enableTerrainHints", "独立服务器地形协同开关，默认 true。用 /vss coop enable 或 disable 切换。关闭后客户端自行计算预览，真实区块同步和生成设置保持不变。启用列过滤时不可用。");
         help.put("enableMissingTerrainHints", "空闲时为缺少真实数据的远处主世界预览网格估算高度、水面和生物群系；不读取未知存档、不生成区块。");
         help.put("enablePredictionSync", "是否同步种子和维度生成元数据，让客户端生成远处预测地形；默认 true。");
         help.put("persistentColumnCacheMaxMiB", "持久化列缓存大小，单位 MiB；默认 10240（10 GiB）；范围 64-65536。");

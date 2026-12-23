@@ -93,7 +93,13 @@ final class PredictionVoxyChange implements LongPredicate {
             // Only complete placement proves that lower-priority plants cannot
             // contribute. A partial child must not hide its parent's invalidation.
             if(!peer.surfaceComplete())return false;
-            if(peer.surfaceComplete()!=tile.surfaceComplete() && !tile.approximateDecorations())return peer.surfaceComplete();
+            // Refined ground can retain coarser crowns. It cannot occlude a template
+            // with higher priority or one visible at a finer native sampling step.
+            if (peer.approximateDecorations()) {
+                if (peer.templatePriority() > tile.templatePriority()) return false;
+                int threshold = tile.approximateDecorations() ? Math.min(16, tile.decorationStep()) : 2;
+                if (Math.min(16, peer.decorationStep()) > threshold) return false;
+            } else if (!tile.surfaceComplete() && !tile.approximateDecorations()) return true;
         }
         return peer.step()<tile.step() || peer.step()==tile.step() && peer.key().lod()<tile.key().lod();
     }

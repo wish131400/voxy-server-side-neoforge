@@ -2,6 +2,7 @@ package dev.xantha.vss.networking.server.command;
 
 import com.mojang.brigadier.CommandDispatcher;
 import dev.xantha.vss.networking.server.VSSServerNetworking;
+import dev.xantha.vss.networking.server.hints.TerrainHintService;
 import dev.xantha.vss.networking.server.broadcast.FarPlayerBroadcaster;
 import dev.xantha.vss.networking.server.dirty.DirtyColumnBroadcaster;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
@@ -53,6 +54,14 @@ public final class VSSServerCommands {
                 .then(VSSChunkyCommands.build())
                 .then(diskCacheCommand("磁盘缓存"))
                 .then(diskCacheCommand("disk_cache"))
+                .then(Commands.literal("coop")
+                        .executes(context -> showCooperation(context.getSource(), false))
+                        .then(Commands.literal("get")
+                                .executes(context -> showCooperation(context.getSource(), false)))
+                        .then(Commands.literal("enable")
+                                .executes(context -> setCooperation(context.getSource(), true)))
+                        .then(Commands.literal("disable")
+                                .executes(context -> setCooperation(context.getSource(), false))))
                 .then(Commands.literal("stats")
                         .executes(context -> showStats(context.getSource())))
                 .then(Commands.literal("状态")
@@ -551,6 +560,36 @@ public final class VSSServerCommands {
         source.sendSuccess(() -> Component.translatable("vss.command.generation.stats")
                 .withStyle(ChatFormatting.GREEN)
                 .append(VSSServerNetworking.generationDiagnosticsComponent()), false);
+        return 1;
+    }
+
+    private static int setCooperation(CommandSourceStack source, boolean enabled) {
+        VSSServerConfig config = VSSServerConfig.CONFIG;
+        boolean changed = config.enableTerrainHints != enabled;
+        if (changed) {
+            config.enableTerrainHints = enabled;
+            config.normalizeAndSave();
+            // Cancel pending hints and renegotiate terrain capabilities for connected clients.
+            VSSServerNetworking.bumpAndRefreshSessionConfigs(source.getServer());
+        }
+        return showCooperation(source, changed);
+    }
+
+    private static int showCooperation(CommandSourceStack source, boolean broadcast) {
+        VSSServerConfig config = VSSServerConfig.CONFIG;
+        Component status;
+        if (!config.enableTerrainHints) {
+            status = Component.translatableWithFallback("vss.command.coop.off", "Terrain cooperation disabled.");
+        } else if (!source.getServer().isDedicatedServer() || !TerrainHintService.enabled(config)) {
+            status = Component.translatableWithFallback("vss.command.coop.unavailable",
+                    "Terrain cooperation enabled but unavailable on this server or with these sync settings.");
+        } else if (!config.enableMissingTerrainHints || !config.enableChunkGeneration) {
+            status = Component.translatableWithFallback("vss.command.coop.cached",
+                    "Terrain cooperation enabled for existing data only.");
+        } else {
+            status = Component.translatableWithFallback("vss.command.coop.on", "Terrain cooperation enabled.");
+        }
+        source.sendSuccess(() -> status, broadcast);
         return 1;
     }
 

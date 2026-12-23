@@ -179,6 +179,51 @@ class PredictionVoxelCacheTest {
         }
     }
 
+    @Test void structureRunsSurviveWarmRestoreOutsideTheCrownResolutionGate() throws Exception {
+        var original = tile(key,16,true);
+        var v = original.data().voxyTile;
+        var boxes = new ArrayList<>(v.features());
+        boxes.add(new PredictionVoxySource.Box(31,64,32,32,70,33,Blocks.COBBLESTONE.defaultBlockState()));
+        boxes.add(new PredictionVoxySource.Box(32,64,32,33,66,33,Blocks.AIR.defaultBlockState()));
+        original.data().voxyTile = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
+                v.step(),v.columns(),boxes,v.terrainBytes(),true,1,null,true,8,1);
+        original.data().completedTemplates = true;
+        try (var disk = new PredictionDiskCache(directory,77); var lease = disk.lease(diskKey())) {
+            assertTrue(disk.writeVoxelsLater(lease,original,3,identity).get(5,TimeUnit.SECONDS));
+            var restored = disk.readVoxels(lease,key,3,identity,true).voxels();
+            assertFalse(restored.templateFits(1));
+            assertTrue(restored.template(1));
+            assertFalse(restored.template(2));
+            assertEquals(boxes, restored.features());
+            assertEquals(1,disk.readVoxels(lease,key,3,identity,false).voxels().features().size());
+        }
+    }
+
+    @Test void crownsOnlyCacheReopensFineStructuresButPreservesCoarseAndTerrain() throws Exception {
+        try (var disk = new PredictionDiskCache(directory,77)) {
+            for (int axis : new int[]{8, 16, 32, 64}) {
+                var original = tile(key, axis, true);
+                var v = original.data().voxyTile;
+                original.data().voxyTile = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
+                        v.step(),v.columns(),v.features(),v.terrainBytes(),true,1,null,true);
+                original.data().completedTemplates = true;
+                var bytes = new java.io.ByteArrayOutputStream();
+                PredictionVoxelCache.write(new java.io.DataOutputStream(bytes),PredictionVoxelCache.Data.snapshot(original),
+                        3,identity,null,disk);
+                for (int version : new int[]{13,14}) {
+                    var restored = PredictionVoxelCache.read(new java.io.DataInputStream(
+                            new java.io.ByteArrayInputStream(bytes.toByteArray())),key,3,identity,null,disk,version);
+                    boolean reopen = version == 13 && axis >= 16;
+                    assertEquals(!reopen, restored.completedTemplates());
+                    assertEquals(!reopen, restored.voxels().surfaceComplete());
+                    assertEquals(reopen ? 1 : 2, restored.voxels().features().size());
+                    assertArrayEquals(original.heights(), restored.heights());
+                    if (reopen) assertNull(restored.cacheIdentity());
+                }
+            }
+        }
+    }
+
     @Test void templateUpgradeSurvivesReentryButNeverMasqueradesAsExact() throws Exception {
         var original = tile(key,32,true);
         var v = original.data().voxyTile;
@@ -193,6 +238,9 @@ class PredictionVoxelCacheTest {
             assertTrue(disk.writeVoxelsLater(lease,original,3,identity).get(5,TimeUnit.SECONDS));
         }
         try (var disk = new PredictionDiskCache(directory,77); var lease = disk.lease(diskKey())) {
+            // A reader in exact mode must not lower the quality recorded for the disk copy.
+            assertFalse(disk.readVoxels(lease,key,3,identity,false).completedTemplates());
+            assertFalse(disk.writeVoxelsLater(lease,clipped,3,identity).get(5,TimeUnit.SECONDS));
             var saved = disk.readVoxels(lease,key,3,identity,true);
             assertTrue(PredictionVoxelCache.improves(saved,clipped));
             var restored = saved.restore(2,false);
