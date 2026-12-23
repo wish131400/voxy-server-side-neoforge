@@ -494,6 +494,32 @@ class PredictionRegionStorageTest {
         }
     }
 
+    @Test void aStoppedBatchLeavesNoneOfItsLastRecords() throws Exception {
+        var mip = new PredictionDiskCache.Key(3,0,0,1); var other = new PredictionDiskCache.Key(3,40,0,1);
+        var leaf = new PredictionDiskCache.Key(3,1,0,0);
+        byte[] old = payload(1,128), fresh = payload(2,256);
+        var first = List.of(new PredictionRegionStorage.Payload(mip,fresh), new PredictionRegionStorage.Payload(other,fresh));
+        var last = List.of(new PredictionRegionStorage.Payload(leaf,fresh));
+        try (var store = new PredictionRegionStorage(root)) {
+            write(store,mip,old);
+            assertFalse(store.writeAll(first,last,() -> false));
+            assertArrayEquals(old,store.read(mip).bytes());
+            assertNull(store.read(other)); assertNull(store.read(leaf));
+            var once = new AtomicBoolean(true);
+            assertFalse(store.writeAll(first,last,() -> once.getAndSet(false)));
+            assertArrayEquals(fresh,store.read(mip).bytes());
+            assertArrayEquals(fresh,store.read(other).bytes());
+            assertNull(store.read(leaf));
+            assertTrue(store.writeAll(first,last,() -> true));
+        }
+        try (var store = new PredictionRegionStorage(root)) {
+            for (var key : List.of(mip,other,leaf)) {
+                assertArrayEquals(fresh,store.read(key).bytes());
+                assertArrayEquals(Arrays.copyOf(new InflaterInputStream(new ByteArrayInputStream(fresh)).readAllBytes(),36),store.header(key));
+            }
+        }
+    }
+
     @Test void legacyMigrationAndDeletionNeverResurrectOldFile() throws Exception {
         var key = PredictionDiskCache.Key.terrain(1,2,0);
         byte[] bytes = payload(2,1024);

@@ -28,8 +28,8 @@ class PredictionLoadingEfficiencyTest {
         assertTrue(latch.await(10,TimeUnit.SECONDS),"blocked test operation was not released");
     }
     private static void save(PredictionCapturedTerrain store,int x,PredictionCapturedTerrain.Node node) throws Exception {
-        var save=PredictionCapturedTerrain.class.getDeclaredMethod("save",PredictionDiskCache.Key.class,PredictionCapturedTerrain.Node.class);
-        save.setAccessible(true);save.invoke(store,new PredictionDiskCache.Key(3,x,0,0),node);
+        var save=PredictionCapturedTerrain.class.getDeclaredMethod("save",Map.class);
+        save.setAccessible(true);save.invoke(store,Map.of(new PredictionDiskCache.Key(3,x,0,0),node));
     }
     @Test void concurrentMissesShareOneDecodeAndClearDoesNotResurrectIt() throws Exception {
         var disk=disk();var entered=new CountDownLatch(1);var resume=new CountDownLatch(1);
@@ -53,7 +53,7 @@ class PredictionLoadingEfficiencyTest {
     }
     @Test void aNewCaptureWinsOverAnOlderDiskReadEvenAfterTheNewEntryIsEvicted() throws Exception {
         var disk=disk();var entered=new CountDownLatch(1);var resume=new CountDownLatch(1);var old=node(64);
-        when(disk.writeCapturedNode(any(),any())).thenReturn(true);
+        when(disk.commitCaptured(any())).thenReturn(true);
         when(disk.readCapturedNode(any())).thenAnswer(invocation->{entered.countDown();waitFor(resume);return old;});
         var store=new PredictionCapturedTerrain(disk,30_000);var pool=Executors.newSingleThreadExecutor();
         try {
