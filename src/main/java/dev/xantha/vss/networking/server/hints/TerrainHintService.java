@@ -33,8 +33,8 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.LevelHeightAccessor;
-import net.minecraft.world.level.biome.MultiNoiseBiomeSource;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 
 /** Server-thread demand scheduling, with global bounded background work and no generation requests. */
@@ -492,8 +492,12 @@ public final class TerrainHintService {
     }
 
     private static NoiseBasedChunkGenerator noiseGenerator(ServerPlayer player) {
-        var generator = player.serverLevel().getChunkSource().getGenerator();
-        return generator instanceof NoiseBasedChunkGenerator n && n.getBiomeSource() instanceof MultiNoiseBiomeSource
+        return noiseGenerator(player.serverLevel().getChunkSource().getGenerator());
+    }
+
+    /** The generator if its terrain and biomes can be estimated without a chunk; null otherwise. */
+    static NoiseBasedChunkGenerator noiseGenerator(ChunkGenerator generator) {
+        return generator instanceof NoiseBasedChunkGenerator n && NoiseBiomeSources.recognizes(n.getBiomeSource())
                 && n.generatorSettings().value().defaultFluid().is(Blocks.WATER) ? n : null;
     }
 
