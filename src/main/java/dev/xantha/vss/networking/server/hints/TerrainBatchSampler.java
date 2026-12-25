@@ -75,7 +75,7 @@ final class TerrainBatchSampler {
         }
     }
 
-    // Shares only noise values with the same world epoch. Return a sparse v2 slice; the queue owns the rest.
+    // Share predicted data only within the same world epoch. Return a sparse v2 slice; the queue owns the rest.
     Result predict(TerrainDemandQueue queue, Grid grid, long mask, NoiseBasedChunkGenerator noise,
                    RandomState random, LevelHeightAccessor heights) {
         return predict(queue, grid, mask, noise, random, heights, null);
@@ -83,6 +83,11 @@ final class TerrainBatchSampler {
 
     Result predict(TerrainDemandQueue queue, Grid grid, long mask, NoiseBasedChunkGenerator noise,
                    RandomState random, LevelHeightAccessor heights, TerrainRegionNoise epoch) {
+        if (queue.cancelled || mask == 0) return new Result(0, List.of(), null);
+        if (epoch != null) {
+            var cached = epoch.page(grid, mask);
+            if (cached != null) return new Result(mask, List.of(), cached, mask);
+        }
         TerrainRegionNoise.Estimate uncached = (x, z) -> TerrainHintSampler.estimatePoint(x, z, noise, random, heights);
         var lookup = epoch == null ? uncached : epoch.share(uncached);
         long start = System.nanoTime(), processed = 0, predicted = 0;
@@ -99,8 +104,11 @@ final class TerrainBatchSampler {
             predicted |= 1L << slot;
         }
         if (queue.cancelled || points.isEmpty()) return new Result(processed, List.of(), null);
-        return new Result(processed, List.of(), TerrainBatchS2CPayload.pack(
-                Level.OVERWORLD.location(), grid.x(), grid.z(), grid.step(), points), predicted);
+        var packet = TerrainBatchS2CPayload.pack(
+                Level.OVERWORLD.location(), grid.x(), grid.z(), grid.step(), points);
+        if (epoch != null && processed == mask && predicted == mask && !queue.cancelled)
+            epoch.remember(grid, mask, packet);
+        return new Result(processed, List.of(), packet, predicted);
     }
 
     Result sample(TerrainHintIndex index, TerrainDemandQueue queue, Grid grid, List<Target> targets,

@@ -13,8 +13,19 @@ final class PredictionVisualQuality {
 
     // Do not infer confidence from a low resolution or a flat silhouette alone.
     static boolean supported(ClientTerrainSampler sampler) {
-        return sampler.stagedSurface() && PredictionPreviewPlanner.hintBackend(sampler)
+        // Independent native display columns already include material rules.
+        // They can supply visual evidence without a Java surface stage.
+        return (sampler.stagedSurface() || sampler instanceof RustTerrainSampler rust && rust.independentDisplayPoints())
+                && PredictionPreviewPlanner.hintBackend(sampler)
                 && sampler.profile().generatorSettings().equals("minecraft:overworld");
+    }
+
+    // A raw preview cannot certify itself. At most one intermediate display
+    // pass may establish evidence before a speculative 64-cell upgrade.
+    static int trialAxis(int resident, int full, int ordinary, double projected, VssLodLayout layout) {
+        int trial = full / 2;
+        if (resident >= trial || ordinary > trial || !(projected > 0) || !Double.isFinite(projected)) return 0;
+        return PredictionScreenDetail.targetAxis(projected / .85, layout) <= trial ? trial : 0;
     }
 
     static double scale(PredictionWorkView view, PredictionTileKey key, VssLodLayout layout,

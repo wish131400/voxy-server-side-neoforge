@@ -295,7 +295,18 @@ final class PredictionFarDecoration {
     }
     private List<Choice> parsePlacedNew(PlacedFeature feature,int depth) {
         double count=1;
+        boolean surface = false;
+        PlacementModifier offset = null;
         for(var modifier:feature.placement()) {
+            if (modifier.getClass() == HeightmapPlacement.class) {
+                if (offset != null) return List.of();
+                surface = true;
+            }
+            if (modifier.getClass() == RandomOffsetPlacement.class) {
+                if (!surface || offset != null || depth != 0) return List.of();
+                offset = modifier;
+                continue;
+            }
             Boolean dimensionAllowed = PredictionDimensionFilter.allows(modifier, context.profile().dimension());
             if (dimensionAllowed != null) {
                 if (!dimensionAllowed) return List.of();
@@ -313,15 +324,20 @@ final class PredictionFarDecoration {
             } else if(type.equals("count") || type.equals("rarity_filter") || type.equals("noise_based_count") || type.equals("noise_threshold_count")) {
                 Double density=densities.get(modifier);
                 if(density==null) {
-                int n=type.startsWith("noise_")?2048:256;
-                double sum=0;
-                var random=RandomSource.create(0x46524152554c4553L);
-                for(int i=0;i<n;i++) {
-                    if((i&63)==0)checkCurrent();
-                    var pos=new BlockPos((int)mix(i*0x9e3779b97f4a7c15L),64,(int)mix(i*0xc2b2ae3d27d4eb4fL));
-                    sum+=PredictionFarPlacementCount.sample(modifier,random,pos);
-                }
-                density=sum/n;densities.put(modifier,density);
+                    var exact = PredictionFarPlacementCount.weightedDensity(modifier);
+                    if (exact.isPresent()) density = exact.getAsDouble();
+                    else {
+                        int n=type.startsWith("noise_")?2048:256;
+                        double sum=0;
+                        var random=RandomSource.create(0x46524152554c4553L);
+                        for(int i=0;i<n;i++) {
+                            if((i&63)==0)checkCurrent();
+                            var pos=new BlockPos((int)mix(i*0x9e3779b97f4a7c15L),64,(int)mix(i*0xc2b2ae3d27d4eb4fL));
+                            sum+=PredictionFarPlacementCount.sample(modifier,random,pos);
+                        }
+                        density = sum / n;
+                    }
+                    densities.put(modifier, density);
                 }
                 count*=density;
             } else if(!Set.of("in_square","biome","heightmap","surface_water_depth_filter","block_predicate_filter").contains(type)) {
@@ -329,6 +345,16 @@ final class PredictionFarDecoration {
             }
         }
         var result=parseConfigured(feature.feature().value(),depth+1);
+        if (offset != null) {
+            // Only approximate a patch of ground cover. Offset trees, submerged
+            // plants and complex features must keep their original placement.
+            if (result.isEmpty() || result.stream().flatMap(c -> c.models.stream())
+                    .anyMatch(model -> model.woody || model.height > 2 || model.spans.stream()
+                            .anyMatch(span -> !PredictionVegetationTraits.groundCover(span.state)))) return List.of();
+            double fraction = PredictionFarPlacementCount.groundFraction(feature, offset, this::checkCurrent);
+            if (fraction == 0) return List.of();
+            count *= fraction;
+        }
         double rate=count;
         return result.stream().map(c->new Choice(c.feature,c.weight*rate,c.models)).toList();
     }
@@ -412,7 +438,9 @@ final class PredictionFarDecoration {
                     }
                     spans.add(new Span(cell.x,cell.z,cell.y,cell.y+1,cell.state));
                 }
-                boolean woody=cells.stream().anyMatch(c->c.state.is(BlockTags.LOGS) || c.state.is(BlockTags.LEAVES));
+                // Fruit trees can use custom LeavesBlock variants without an explicit leaves tag.
+                boolean woody=cells.stream().anyMatch(c -> c.state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
+                        || c.state.is(BlockTags.LOGS) || c.state.is(BlockTags.LEAVES));
                 results.add(new Template(List.copyOf(spans),cells.stream().mapToInt(Cell::y).max().orElse(0)+1,woody,Set.copyOf(soils)));
             } catch(java.util.concurrent.CancellationException | PredictionWorkDeferred cancelled) {
                 throw cancelled;

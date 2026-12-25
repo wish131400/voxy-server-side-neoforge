@@ -55,6 +55,65 @@ class LostCityStreetPlanTest {
     }
     public record Slope(String getRotation) { }
 
+    enum StreetType { NORMAL, FULL, PARK }
+    public static class PlannedChunk extends Chunk {
+        public StreetType streetType = StreetType.FULL;
+        public PlannedChunk rampTo;
+        public static boolean hasRoadConnection(PlannedChunk a, PlannedChunk b) {
+            return a.level == b.level || a.rampTo == b || b.rampTo == a;
+        }
+    }
+
+    @Test void reselectionUsesExclusiveBoundWithoutChangingPlanner() throws Exception {
+        PlannedChunk street = new PlannedChunk();
+        street.w = new PlannedChunk();
+        var style = new Style(null, null);
+        for (int x = -16; x <= 16; x++) {
+            var layout = LostCityStreetPlan.read(street, style, x, 3, 0, true, name -> name);
+            assertEquals("end", layout.parts().get(0).template());
+        }
+        assertEquals(StreetType.FULL, street.streetType);
+        assertEquals("full", LostCityStreetPlan.read(street, style, 0, 0, 0, false, n -> n).parts().get(0).template());
+        street.primary = true;
+        assertEquals("full", LostCityStreetPlan.read(street, style, 0, 0, 0, true, n -> n).parts().get(0).template());
+    }
+
+    @Test void crossLevelConnectionRequiresAnActualRamp() throws Exception {
+        PlannedChunk lower = new PlannedChunk(), upper = new PlannedChunk();
+        lower.e = upper; upper.w = lower; upper.level = 1;
+        var style = new Style(null, null);
+        assertEquals(0, LostCityStreetPlan.read(upper, style, 0, 0, 0, true, n -> n).connections());
+        lower.rampTo = upper;
+        assertEquals(1, LostCityStreetPlan.read(upper, style, 0, 0, 0, true, n -> n).connections());
+        assertEquals(2, LostCityStreetPlan.read(lower, style, 0, 0, 0, true, n -> n).connections());
+    }
+
+    public record Variants(List<String> none, List<String> connector) {
+        public Variants getLargeStreetParts() { return this; }
+    }
+    static class Context {
+        private static long mixSeed(long seed, String dimension, int x, int z) {
+            return seed + dimension.length() + 31L * x + z;
+        }
+    }
+
+    @Test void variantsShareOnePrivateChunkSequenceAndSkipSingletons() throws Exception {
+        var seeds = LostCityStreetPlan.streetSeeds(Context.class, 42, "world", (x, z) -> -1);
+        long seed = seeds.at(-1, 9);
+        assertEquals(25, seed);
+        assertEquals(-1, LostCityStreetPlan.streetSeeds(Object.class, 42, "world", (x, z) -> -1).at(-1, 9));
+        Chunk street = new Chunk(); street.primary = true; street.plannedRoadType = "PRIMARY";
+        street.w = new Chunk(); street.n = new Chunk();
+        List<String> choices = List.of("a", "b", "c", "d", "e");
+        for (var main : List.of(List.of("road"), choices)) {
+            var expected = new Random(seed);
+            var layout = LostCityStreetPlan.read(street, new Variants(main, choices), -1, 9, seed, true, n -> n);
+            assertEquals(main.size() == 1 ? "road" : choices.get(expected.nextInt(5)), layout.parts().get(0).template());
+            assertEquals(choices.get(expected.nextInt(5)), layout.parts().get(1).template());
+            assertEquals(choices.get(expected.nextInt(5)), layout.parts().get(2).template());
+        }
+    }
+
     @Test void allSixteenConnectionMasksUseGeneratorTopologyAndRotation() {
         String[] shape = {"none","end","end","straight","end","bend","bend","t",
                 "end","bend","bend","t","straight","t","t","all"};

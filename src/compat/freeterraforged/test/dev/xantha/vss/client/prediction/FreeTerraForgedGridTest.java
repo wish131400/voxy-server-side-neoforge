@@ -73,9 +73,7 @@ class FreeTerraForgedGridTest {
     }
 
     private static void grid(PredictionTileManager manager,ClientColumnSample[] target,BooleanSupplier valid) throws Exception {
-        var method=PredictionTileManager.class.getDeclaredMethod("sampleGridFast",int.class,int.class,int.class,int.class,
-                ClientColumnSample[].class,boolean.class,boolean.class,boolean.class,BooleanSupplier.class);
-        method.setAccessible(true);method.invoke(manager,-64,64,4,18,target,false,false,false,valid);
+        manager.gridSampler.sampleGridFast(-64, 64, 4, 18, target, false, false, false, valid);
     }
 
     private static final class GridSampler extends ClientTerrainSampler {

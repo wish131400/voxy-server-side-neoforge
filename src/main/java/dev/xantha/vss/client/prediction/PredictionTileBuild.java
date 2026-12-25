@@ -418,8 +418,9 @@ final class PredictionTileBuild implements Runnable {
             preview = cellAxis < tileLayout.cellAxis(key.lod());
             displayGoal = resident != null && cellAxis > resident.cellAxis() && !diskHit && !cacheOnly
                     && !PredictionVisualQuality.control(key)
+                    && (preview || owner.sampler().stagedSurface())
                     && owner.visualTarget(key,resident,false) > 0;
-            basicSurface = !diskHit && derivedParent == null && (displayGoal || PredictionSurfaceRefinement.basicPass(owner.sampler().stagedSurface(),
+            basicSurface = !diskHit && derivedParent == null && (displayGoal && owner.sampler().stagedSurface() || PredictionSurfaceRefinement.basicPass(owner.sampler().stagedSurface(),
                     resident == null ? null : resident.samples(), cellAxis, buildTargetAxis));
             gridSize = cellAxis + VssLodLayout.SAMPLE_MARGIN * 2;
             stepBlocks = tileLayout.tileBlocks(key.lod()) / cellAxis;
@@ -529,7 +530,7 @@ final class PredictionTileBuild implements Runnable {
                         // upgrade with new server hints or let it mark surface rules complete.
                         if (displayGoal && !resumedGrid) owner.visualQuality.basicUpgrade();
                         batch = owner.gridSampler.sampleGridFast(baseBlockX, baseBlockZ, stepBlocks, gridSize, samples,
-                                (preview || displayGoal), !preview, basicSurface,
+                                (preview || displayGoal), !preview || displayGoal && !basicSurface, basicSurface,
                                 !cacheOnly && !displayGoal, gridCurrent);
                     } finally {
                         if (checkpointable) PredictionGridWait.leave();

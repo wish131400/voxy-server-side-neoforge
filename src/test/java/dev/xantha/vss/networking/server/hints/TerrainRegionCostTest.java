@@ -167,6 +167,21 @@ class TerrainRegionCostTest {
         assertNull(jobs.noise());
     }
 
+    @Test void batchesCanPrimeRegionsAndRetainAnAlignedParentGrid() {
+        assertNull(jobs.batchNoise(world, 10L, random, null));
+        var epoch = jobs.batchNoise(world, 10L, random, generator);
+        var batch = epoch.share(TerrainRegionCostTest::point);
+        for (int z = -48; z < 48; z++) for (int x = -48; x < 48; x++)
+            batch.at(x * 8, z * 8);
+        jobs.bind(world, 10L, random, generator);
+        assertSame(epoch, jobs.noise());
+        for (int z = -48; z < 48; z++) for (int x = -48; x < 48; x++)
+            assertEquals(point(x * 8, z * 8), batch.at(x * 8, z * 8));
+        assertTrue(epoch.reused.sum() > 9000);
+        assertNotSame(epoch, jobs.batchNoise(world, 11L, random, generator));
+        assertNull(jobs.noise().share((x,z) -> null).at(0, 0));
+    }
+
     @Test void sharedNoiseRetainsExactCoordinatesAndRetriesMissingValues() {
         var epoch = new TerrainRegionNoise(world, 10L, random, generator);
         assertFalse(epoch.matches(world, 11L, random, generator));

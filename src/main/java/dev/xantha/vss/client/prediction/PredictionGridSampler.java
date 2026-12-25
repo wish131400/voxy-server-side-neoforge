@@ -87,21 +87,46 @@ final class PredictionGridSampler {
                                                 int stepBlocks, int gridSize, ClientColumnSample[] samples, boolean preview, boolean display, boolean basicSurface, boolean allowPreviewSeeds,
                                                 java.util.function.BooleanSupplier captureCurrent) {
         if (!captureCurrent.getAsBoolean()) return samples;
-        boolean floating = owner.sampler().floatingTerrain();
         boolean staged = owner.sampler().stagedSurface();
-        if (staged && !basicSurface) {
-            // Sparse basic columns establish the new grid immediately. Full hooks improve it in bounded slices.
-            sampleGridFast(baseBlockX,baseBlockZ,stepBlocks,gridSize,samples,true,false,true,captureCurrent);
-            if (!captureCurrent.getAsBoolean()) return samples;
-            for(int i=0;i<samples.length;i++)if(samples[i]!=null && !samples[i].reusableFor(false))
-                samples[i]=PredictionSurfaceRefinement.basic(samples[i]);
-            PredictionSurfaceRefinement.completeGridSlice(owner.sampler(),baseBlockX,baseBlockZ,stepBlocks,gridSize,samples,captureCurrent);
-            return samples;
-        }
-        if (basicSurface) {
+        boolean initialPreview = preview && allowPreviewSeeds && !display;
+        if (staged || basicSurface) {
             owner.sampler().reuseSurfaceGrid(baseBlockX, baseBlockZ, stepBlocks, gridSize, samples, captureCurrent);
             if (!captureCurrent.getAsBoolean()) return samples;
         }
+        if (staged && !basicSurface) {
+            // A filtered LOD grid warms the regions needed by its surface hooks. Run
+            // it first when dense. Sparse holes and other height grids need no warm-up.
+            boolean grid = owner.sampler().supportsLodGrid();
+            boolean volume = owner.sampler().floatingTerrain() || owner.sampler().basicInteriorTerrain();
+            boolean previewFirst = volume || grid && stepBlocks < 16;
+            if (!previewFirst) PredictionSurfaceRefinement.completeGridSlice(owner.sampler(),
+                    baseBlockX, baseBlockZ, stepBlocks, gridSize, samples, captureCurrent);
+            if (!captureCurrent.getAsBoolean()) return samples;
+            if (volume || missingLodSamples(samples, 0, gridSize, gridSize, gridSize)) {
+                // Even at the target resolution the surface wrapper marks holes pending.
+                // Only its temporary fill may use the camera. Hooks always run in full.
+                boolean pendingGrid = grid && owner.sampler() instanceof PredictionSurfaceTerrainSampler;
+                fillGrid(baseBlockX, baseBlockZ, stepBlocks, gridSize, samples, true, false, true,
+                        false, initialPreview || pendingGrid && allowPreviewSeeds, captureCurrent);
+                if (!captureCurrent.getAsBoolean()) return samples;
+            }
+            for (int i = 0; i < samples.length; i++) {
+                if (samples[i] != null && !samples[i].reusableFor(false))
+                    samples[i] = PredictionSurfaceRefinement.basic(samples[i]);
+            }
+            if (previewFirst) PredictionSurfaceRefinement.completeGridSlice(owner.sampler(),
+                    baseBlockX, baseBlockZ, stepBlocks, gridSize, samples, captureCurrent);
+            return samples;
+        }
+        return fillGrid(baseBlockX, baseBlockZ, stepBlocks, gridSize, samples, preview, display,
+                basicSurface, initialPreview, initialPreview, captureCurrent);
+    }
+
+    private ClientColumnSample[] fillGrid(int baseBlockX, int baseBlockZ, int stepBlocks, int gridSize,
+            ClientColumnSample[] samples, boolean preview, boolean display, boolean basicSurface,
+            boolean allowHints, boolean allowSparse, java.util.function.BooleanSupplier captureCurrent) {
+        boolean floating = owner.sampler().floatingTerrain();
+        boolean staged = owner.sampler().stagedSurface();
         if ((basicSurface ? owner.sampler().basicInteriorTerrain() : owner.sampler().interiorTerrain()) || floating) {
             long revision = owner.meshRevision.get();
             for (int z = 0; z < gridSize; z++) for (int x = 0; x < gridSize; x++) {
@@ -121,8 +146,7 @@ final class PredictionGridSampler {
             }
             return samples;
         }
-        boolean initialPreview = preview && allowPreviewSeeds && !display;
-        boolean hintPreview = initialPreview && !owner.sampler().supportsLodGrid()
+        boolean hintPreview = allowHints && !owner.sampler().supportsLodGrid()
                 && stepBlocks >= 4 && PredictionTerrainHints.supportedStep(stepBlocks, gridSize - 2 * VssLodLayout.SAMPLE_MARGIN) && Integer.bitCount(stepBlocks) == 1;
         if (hintPreview) {
             if (PredictionTerrainHints.demandEnabled()) Gate.GRID.hit();
@@ -141,7 +165,7 @@ final class PredictionGridSampler {
             // FTF can finish each filtered region across the full tile. Other backends keep small batches.
             if (owner.sampler().sampleLodGridRequest(baseBlockX - VssLodLayout.SAMPLE_MARGIN * stepBlocks,
                     baseBlockZ - VssLodLayout.SAMPLE_MARGIN * stepBlocks, stepBlocks,
-                    gridSize, samples, preview, new PredictionGridRequest(initialPreview ? owner.gridOrigin : null, () -> {
+                    gridSize, samples, preview, new PredictionGridRequest(allowSparse ? owner.gridOrigin : null, () -> {
                         if (owner.closed || owner.paused || Thread.currentThread().isInterrupted() || owner.meshRevision.get() != revision)
                             throw new java.util.concurrent.CancellationException();
                         return captureCurrent.getAsBoolean();

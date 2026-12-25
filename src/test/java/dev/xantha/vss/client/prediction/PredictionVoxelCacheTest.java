@@ -210,10 +210,10 @@ class PredictionVoxelCacheTest {
                 var bytes = new java.io.ByteArrayOutputStream();
                 PredictionVoxelCache.write(new java.io.DataOutputStream(bytes),PredictionVoxelCache.Data.snapshot(original),
                         3,identity,null,disk);
-                for (int version : new int[]{13,14,15}) {
+                for (int version = 13; version <= PredictionVoxelCache.TEMPLATE_VERSION; version++) {
                     var restored = PredictionVoxelCache.read(new java.io.DataInputStream(
                             new java.io.ByteArrayInputStream(bytes.toByteArray())),key,3,identity,null,disk,version);
-                    boolean reopen = version < 15;
+                    boolean reopen = version < PredictionVoxelCache.TEMPLATE_VERSION;
                     assertEquals(!reopen, restored.completedTemplates());
                     assertEquals(!reopen, restored.voxels().surfaceComplete());
                     assertEquals(reopen ? 1 : 2, restored.voxels().features().size());

@@ -59,4 +59,12 @@ class PredictionVisualQualityTest {
 
 
 
+    @Test void rawTrialsMustAdvanceAndRespectProjectionAndOrdinaryDemand() {
+        var layout = VssLodLayout.of(65536, 6, true, false);
+        assertEquals(32, PredictionVisualQuality.trialAxis(16, 64, 16, 1, layout));
+        assertEquals(0, PredictionVisualQuality.trialAxis(32, 64, 16, 1, layout));
+        assertEquals(0, PredictionVisualQuality.trialAxis(16, 64, 64, 1, layout));
+        assertEquals(0, PredictionVisualQuality.trialAxis(16, 64, 16, 4096, layout));
+        assertEquals(0, PredictionVisualQuality.trialAxis(16, 64, 16, Double.NaN, layout));
+    }
 }

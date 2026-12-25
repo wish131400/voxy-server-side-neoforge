@@ -20,7 +20,7 @@ final class PredictionVoxelCache {
     static final int VERSION = 12;
     // Only final templates use this schema. Bump it if placement semantics change.
     static final int CROWNS_ONLY_VERSION = 13;
-    static final int TEMPLATE_VERSION = 15;
+    static final int TEMPLATE_VERSION = 17;
     static boolean templateVersion(int version) {
         return version >= CROWNS_ONLY_VERSION && version <= TEMPLATE_VERSION;
     }
@@ -401,7 +401,7 @@ final class PredictionVoxelCache {
         if (templates && !validTemplates(tile)) throw new IOException("invalid template partition or resolution");
         var data = new Data(tile,heights,ground,samples,bounds,null,refinement,templates);
         if (in.read() != -1) throw new IOException("voxel record has trailing data");
-        // Versions 13 and 14 scattered plants without checking the displayed substrate.
+        // Older templates lack substrate checks or offset ground-cover patches.
         // Keep the terrain, samples and city hints, then rebuild the decoration layer.
         if (templates && version < TEMPLATE_VERSION)
             return data.forMode(false);

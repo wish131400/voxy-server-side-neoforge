@@ -126,6 +126,58 @@ class PredictionSurfaceRefinementTest {
         }
     }
 
+    @Test void stagedUpgradeOnlyPreviewsHolesAndKeepsExactColumns() throws Exception {
+        var profile=new DimensionProfile(Level.OVERWORLD.location(),42,-64,384,"noise","overworld",1);
+        var previews = new AtomicInteger();
+        var hooks = new AtomicInteger();
+        var origin = new PredictionGridRequest.Origin(0, 0);
+        var requests = new ArrayList<PredictionGridRequest.Origin>();
+        var sampler = new ClientTerrainSampler(42, profile) {
+            @Override boolean stagedSurface() { return true; }
+            @Override boolean basicInteriorTerrain() { return false; }
+            @Override boolean supportsLodGrid() { return true; }
+            @Override boolean sampleLodGridRequest(int x, int z, int step, int size, ClientColumnSample[] target,
+                    boolean preview, java.util.function.BooleanSupplier valid) {
+                requests.add(PredictionGridRequest.sparseOrigin(preview, step, valid));
+                for (int i = 0; i < target.length; i++) if (target[i] == null) {
+                    previews.incrementAndGet();
+                    target[i] = PredictionSurfaceRefinement.basic(PredictionVoxelFixtures.sample(64));
+                }
+                return true;
+            }
+            @Override ClientColumnSample sampleInterior(int x, int z) {
+                hooks.incrementAndGet();
+                return completeColumn(80);
+            }
+        };
+        try (var manager = new PredictionTileManager(Level.OVERWORLD, sampler, new PredictionMemoryBudget(
+                512L * PredictionMemoryBudget.MIB, 0, () -> Long.MAX_VALUE, System::nanoTime, 1),
+                null, PredictionCpuBudget.fixed(1))) {
+            manager.gridOrigin = origin;
+            var samples = new ClientColumnSample[16];
+            manager.gridSampler.sampleGridFast(2048, 0, 16, 4, samples, true, false, false, true, () -> true);
+            assertEquals(List.of(origin), requests);
+            assertTrue(hooks.get() > 0 && hooks.get() <= 8);
+            assertEquals(16, previews.get() + hooks.get());
+            assertEquals(previews.get(), Arrays.stream(samples).filter(ClientColumnSample::surfacePending).count());
+            for (int i = 0; i < 16 && PredictionSurfaceRefinement.pending(samples); i++)
+                manager.gridSampler.sampleGridFast(2048, 0, 16, 4, samples, true, false, false, true, () -> true);
+            assertEquals(16, hooks.get());
+            assertEquals(1, requests.size());
+            for (var sample : samples) assertEquals(80, sample.surfaceY());
+            manager.gridSampler.sampleGridFast(2048, 0, 16, 4, new ClientColumnSample[16], true, false, false, false, () -> true);
+            manager.gridSampler.sampleGridFast(2048, 0, 16, 4, new ClientColumnSample[16], false, true, false, true, () -> true);
+            manager.gridOrigin = null;
+            manager.gridSampler.sampleGridFast(2048, 0, 16, 4, new ClientColumnSample[16], true, false, false, true, () -> true);
+            assertEquals(Arrays.asList(origin, null, null, null), requests);
+            // A dense filtered grid must warm its region before the first hook.
+            int previous = previews.get();
+            manager.gridSampler.sampleGridFast(2048, 0, 8, 4, new ClientColumnSample[16], true, false, false, true, () -> true);
+            assertEquals(previous + 16, previews.get());
+            assertNull(requests.get(4));
+        }
+    }
+
     @Test void firstGridAvoidsHooksThenCompletionReplacesEveryPendingColumn() throws Exception {
         var profile=new DimensionProfile(Level.OVERWORLD.location(),42,-64,384,"noise","overworld",1);
         var basicCalls=new AtomicInteger();var hookCalls=new AtomicInteger();

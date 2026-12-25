@@ -42,6 +42,25 @@ class FreeTerraForgedRegionsTest {
         assertNull(FreeTerraForgedRegions.get(a, 0));
     }
 
+    @Test void consecutiveReadersShareTheLastChunkEvenAfterPromotionAndReplacement() {
+        var owner = new FreeTerraForgedRegions();
+        Object context = new Object(), first = new Object(), second = new Object(), replacement = new Object();
+        try (var task = owner.request(context)) {
+            assertNull(FreeTerraForgedRegions.get(context, 0));
+            FreeTerraForgedRegions.put(context, 0, first);
+            assertSame(first, FreeTerraForgedRegions.get(context, 0));
+            FreeTerraForgedRegions.put(context, -1L, second);
+            assertSame(first, FreeTerraForgedRegions.get(context, 0));
+            assertSame(first, FreeTerraForgedRegions.get(context, 0));
+            FreeTerraForgedRegions.put(context, 0, replacement);
+            assertSame(replacement, FreeTerraForgedRegions.get(context, 0));
+            assertSame(second, FreeTerraForgedRegions.get(context, -1L));
+            assertSame(replacement, FreeTerraForgedRegions.get(context, 0));
+        }
+        assertEquals(6L, owner.performanceSnapshot().get("hits").longValue());
+        assertEquals(3L, owner.performanceSnapshot().get("sameChunkHits").longValue());
+    }
+
     @Test void boundsRetainedChunksAndKeepsRecentlyUsedChunk() {
         var owner = new FreeTerraForgedRegions(); var context = new Object();
         try (var task = owner.request(context)) {

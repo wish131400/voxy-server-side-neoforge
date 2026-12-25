@@ -96,6 +96,23 @@ class LostCityPlanningReaderTest {
         }));
     }
 
+    @Test void generationMarkersLeaveThePavementVisible() throws Exception {
+        var palette = new Palette(Map.of('c', Blocks.COMMAND_BLOCK.defaultBlockState(),
+                'r', Blocks.REPEATING_COMMAND_BLOCK.defaultBlockState(), 'h', Blocks.CHAIN_COMMAND_BLOCK.defaultBlockState(),
+                'g', Blocks.GLASS.defaultBlockState()));
+        int stone = Block.getId(Blocks.STONE.defaultBlockState());
+        Object markings = surfaceInput(new SurfacePart(new String[]{"crhg"}, 4, 1), palette, 1, 0, true);
+        var model = surfaceModel(Collections.nCopies(256, stone), List.of(markings));
+        for (int x = 0; x < 3; x++) {
+            assertEquals(stone, topState(model, x, 1, 0));
+            assertEquals(-1, topState(model, x, 2, 0));
+        }
+        assertEquals(Block.getId(Blocks.GLASS.defaultBlockState()), topState(model, 3, 2, 0));
+        Method material = LostCityPlanningReader.class.getDeclaredMethod("material", Object.class, Object.class, Block.class);
+        material.setAccessible(true);
+        assertEquals(stone, material.invoke(null, palette, 'c', Blocks.STONE));
+    }
+
     @Test void surfaceOverlaysPreserveAirClearHardAirAndRotateStatesAndPositions() throws Exception {
         LostCityPlanningReader.clear();
         int stone = Block.getId(Blocks.STONE.defaultBlockState()), leaves = Block.getId(Blocks.OAK_LEAVES.defaultBlockState());

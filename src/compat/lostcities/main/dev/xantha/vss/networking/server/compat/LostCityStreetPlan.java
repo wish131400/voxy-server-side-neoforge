@@ -15,6 +15,45 @@ final class LostCityStreetPlan {
 
     private LostCityStreetPlan() { }
 
+    private static final ClassValue<Optional<Method>> CONNECTION = new ClassValue<>() {
+        @Override protected Optional<Method> computeValue(Class<?> type) {
+            try {
+                Method method = type.getMethod("hasRoadConnection", type, type);
+                if (Modifier.isStatic(method.getModifiers()) && method.getReturnType() == boolean.class)
+                    return Optional.of(method);
+            } catch (NoSuchMethodException ignored) { }
+            return Optional.empty();
+        }
+    };
+
+    interface StreetSeeds { long at(int cx, int cz); }
+
+    static StreetSeeds streetSeeds(ClassLoader loader, long seed, Object dimension) {
+        // Older generators share mutable random state. Keep their preview deterministic.
+        StreetSeeds fallback = (x, z) -> seed + x * 132_897_987_541L + z * 341_873_128_712L;
+        if (dimension == null) return fallback;
+        try {
+            Class<?> context = Class.forName("mcjty.lostcities.worldgen.GenerationContext", false, loader);
+            return streetSeeds(context, seed, dimension, fallback);
+        } catch (ClassNotFoundException | LinkageError | SecurityException missing) {
+            return fallback;
+        }
+    }
+
+    static StreetSeeds streetSeeds(Class<?> context, long seed, Object dimension, StreetSeeds fallback) {
+        try {
+            Method mix = context.getDeclaredMethod("mixSeed", long.class, dimension.getClass(), int.class, int.class);
+            if (!Modifier.isStatic(mix.getModifiers()) || mix.getReturnType() != long.class || !mix.trySetAccessible())
+                return fallback;
+            return (x, z) -> {
+                try { return (long) mix.invoke(null, seed, dimension, x, z); }
+                catch (ReflectiveOperationException | LinkageError unavailable) { return fallback.at(x, z); }
+            };
+        } catch (NoSuchMethodException missing) {
+            return fallback;
+        }
+    }
+
     // 7.4+ reselect non-elevated street types using this coordinate seed during
     // generation; 7.3 keeps the selected planner type. Check the shipped class
     // rather than assuming a mod-version string or changing the shared planner.
@@ -32,13 +71,17 @@ final class LostCityStreetPlan {
         }
     }
 
-    static Layout read(Object chunk, Object style, int cx, int cz, long seed,
+    static Layout read(Object chunk, Object style, int cx, int cz, long streetSeed,
                        boolean reselect, Parts assets) throws ReflectiveOperationException {
         boolean elevated = yes(call(chunk, "isElevatedParkSection"));
-        String type = String.valueOf(field(chunk, "streetType"));
+        Object plannedType = field(chunk, "streetType");
+        String type = String.valueOf(plannedType);
         if (!elevated && reselect && !yes(call(chunk, "isHierarchicalOpen"))) {
-            // In supported releases NORMAL/FULL precede PARK and the sentinel.
-            type = new Random(cz * 155_557_723L + cx * 45_555_558_379L).nextInt(2) == 0 ? "NORMAL" : "FULL";
+            // The generator uses the exclusive upper bound values().length - 2.
+            // With NORMAL, FULL, PARK this always chooses NORMAL.
+            Object[] types = plannedType instanceof Enum<?> e ? e.getDeclaringClass().getEnumConstants() : null;
+            type = types == null || types.length < 3 ? "NORMAL" : String.valueOf(types[types.length == 3
+                    ? 0 : new Random(cz * 155_557_723L + cx * 45_555_558_379L).nextInt(0, types.length - 2)]);
         }
         if (elevated) type = "PARK";
         Object profile = field(chunk, "profile"), effective = call(chunk, "getEffectiveCitySettings");
@@ -46,12 +89,15 @@ final class LostCityStreetPlan {
         boolean border = setting(effective, "parkBorder", style, "getParkBorder", profile, "PARK_BORDER", true);
         int connections = 0, roadConnections = 0, adjacent = 0;
         Object[] neighbours = {call(chunk, "getXmin"), call(chunk, "getXmax"), call(chunk, "getZmin"), call(chunk, "getZmax")};
-        boolean extendsRoad = road(chunk), canPlace = canPlace(chunk);
+        Method connection = CONNECTION.get(chunk.getClass()).orElse(null);
+        boolean canPlace = canPlace(chunk);
         for (int d = 0; d < 4; d++) {
             Object other = neighbours[d];
             if (other == null) continue;
-            boolean connected = extendsRoad && road(other)
-                    && number(call(chunk, "getCityLevel"), 0) == number(call(other, "getCityLevel"), 0);
+            // The planner also accepts a slope pointing across a level boundary from either side.
+            boolean connected = connection != null && chunk.getClass().isInstance(other)
+                    ? (boolean) connection.invoke(null, chunk, other)
+                    : road(chunk) && road(other) && number(call(chunk, "getCityLevel"), 0) == number(call(other, "getCityLevel"), 0);
             if (connected) roadConnections |= 1 << d;
             if (connected && (!yes(call(chunk, "isPrimaryRoad")) || yes(call(other, "isPrimaryRoad")))
                     || bridge(other, d < 2 ? "hasXBridge" : "hasZBridge", field(chunk, "provider"))) connections |= 1 << d;
@@ -73,12 +119,13 @@ final class LostCityStreetPlan {
             if (!park && streetParts != null) {
                 Road road = "FULL".equals(type) ? new Road("full", 0) : slope == null ? road(connections)
                         : new Road("stair", turns(call(slope, "getRotation")));
-                Object main = selected(call(streetParts, road.shape), assets, seed, cx, cz);
+                Random variants = new Random(streetSeed);
+                Object main = selected(call(streetParts, road.shape), assets, variants);
                 add(parts, main, 0, road.turns, chunk, false);
                 if (main != null && "NORMAL".equals(type) && slope == null && yes(call(chunk, "isPrimaryRoad"))) {
                     for (int d = 0; d < 4; d++) if ((roadConnections & 1 << d) != 0
                             && !yes(call(neighbours[d], "isPrimaryRoad")))
-                        add(parts, selected(call(streetParts, "connector"), assets, seed, cx, cz), 0,
+                        add(parts, selected(call(streetParts, "connector"), assets, variants), 0,
                                 new int[]{0, 2, 1, 3}[d], chunk, false);
                 }
             }
@@ -98,12 +145,11 @@ final class LostCityStreetPlan {
     private static int turns(Object rotation) {
         return switch (String.valueOf(rotation)) { case "ROTATE_90" -> 1; case "ROTATE_180" -> 2; case "ROTATE_270" -> 3; default -> 0; };
     }
-    private static Object selected(Object names, Parts assets, long seed, int cx, int cz) throws ReflectiveOperationException {
+    private static Object selected(Object names, Parts assets, Random variants) throws ReflectiveOperationException {
         if (!(names instanceof List<?> list) || list.isEmpty()) return null;
-        // Road variants use a mutable generator RNG and are not retained in
-        // the plan. Use a stable member of the correct style/shape instead.
-        return assets.get(String.valueOf(list.get(new Random(seed + cx * 132_897_987_541L
-                + cz * 341_873_128_712L).nextInt(list.size()))));
+        // Singletons never advance the chunk sequence. Decorations outside the plan may still consume draws.
+        int index = list.size() == 1 ? 0 : variants.nextInt(list.size());
+        return assets.get(String.valueOf(list.get(index)));
     }
 
     static Road road(int c) {

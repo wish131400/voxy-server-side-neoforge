@@ -528,7 +528,7 @@ public final class TerrainHintService {
                 request.retryAt = server.getTickCount() + 2;
             } else {
                 var random = level.getChunkSource().randomState();
-                var epoch = noise != null && regions.matches(level, level.getSeed(), random, noise) ? regions.noise() : null;
+                var epoch = regions.batchNoise(level, level.getSeed(), random, noise);
                 var heights = LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
                 flights.add(new Flight(player.getUUID(), inbox, request, 0, CompletableFuture.supplyAsync(() ->
                         SAMPLER.predict(inbox.queue, grid, mask, noise, random, heights, epoch), pool)));
@@ -574,7 +574,7 @@ public final class TerrainHintService {
             return;
         }
         var random = level.getChunkSource().randomState();
-        var epoch = noise != null && regions.matches(level, level.getSeed(), random, noise) ? regions.noise() : null;
+        var epoch = regions.batchNoise(level, level.getSeed(), random, noise);
         var heights = LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
         var biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
         flights.add(new Flight(player.getUUID(), inbox, request, unknown, CompletableFuture.supplyAsync(() ->

@@ -88,9 +88,14 @@ final class PredictionFarDecorations {
                     ? structures().tile(base, captured, current)
                     : complete && !templatesOnly && !base.surfaceComplete() ? vegetation().tileForRendering(base.baseX(),base.baseZ(),base.span(),1,trees,captured,current)
                     : PredictionVegetation.Tile.EMPTY;
-            if (trees && regenerate && (templatesOnly || !complete && base.step()>=4)) session.usePreviewGround();
-            else if (trees && regenerate && !complete && ground != null && terrain instanceof RustTerrainSampler rust)
-                session.useAnchorGrid(rust, ground);
+            if (trees && regenerate) {
+                // Java has no batched anchor sampler. Reuse this tile's materials and biomes
+                // at every spacing instead of running the density graph for each candidate.
+                if (templatesOnly || !(terrain instanceof RustTerrainSampler rust) || !complete && base.step() >= 4)
+                    session.usePreviewGround();
+                else if (!complete && ground != null)
+                    session.useAnchorGrid(rust, ground);
+            }
             var scattered=trees && regenerate ? session.generateForDisplay(base.baseX(),base.baseZ(),base.span(),Math.min(16,base.step())) : null;
             var retained=base.withVegetation(fallback,cities,complete);
             if(scattered!=null) {

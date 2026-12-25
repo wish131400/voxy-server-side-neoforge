@@ -4,6 +4,19 @@ import org.junit.jupiter.api.Test;
 import net.minecraft.world.level.Level;
 import dev.xantha.vss.client.prediction.PredictionTileManager.PredictionTileKey;
 class PredictionCaptureRefreshTest {
+    @Test void interruptedWideGridWaitsForNeighboursButHasABoundedRetry() {
+        var refresh = new PredictionCaptureRefresh();
+        var key = new PredictionTileKey(Level.OVERWORLD, 1, 2, 3);
+        refresh.changed(key, 1, true);
+        assertTrue(refresh.defer(key, 50_000_001L));
+        assertFalse(refresh.defer(key, 100_000_001L));
+        for (long t = 60_000_001L; t < 500_000_001L; t += 60_000_000L) refresh.changed(key, t, true);
+        assertFalse(refresh.defer(key, 500_000_001L));
+        refresh.clear();
+        refresh.changed(key, 510_000_001L, false);
+        assertFalse(refresh.defer(key, 510_000_002L));
+    }
+
     @org.junit.jupiter.api.BeforeAll static void bootstrap() { ClientTerrainSamplerTest.bootstrapMinecraft(); }
     @Test void burstsWaitForQuietButContinuousTrafficCannotStarveRefresh() {
         var refresh = new PredictionCaptureRefresh();

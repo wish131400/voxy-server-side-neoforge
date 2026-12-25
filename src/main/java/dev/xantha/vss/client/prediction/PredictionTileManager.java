@@ -493,8 +493,9 @@ public final class PredictionTileManager implements AutoCloseable {
                 var key=fairGenerationAdmission ? voxyDetailWork.removeLast() : voxyDetailWork.removeFirst();
                 if (!voxyDetail(key)) continue;
                 if (pending.contains(key)) { deferred.add(key); continue; }
-                boolean surface=surfaceBuildReady(key) && (!terrainBuildNeeded(key) || farTemplatePreview(key));
-                if (!surface && !terrainBuildNeeded(key)) continue;
+                boolean terrain = terrainBuildNeeded(key);
+                boolean surface = surfaceBuildReady(key) && (!terrain || farTemplatePreview(key));
+                if (!surface && !terrain) continue;
                 var admission=enqueue(key,cx,cz,surface);
                 if (admission == Admission.QUEUED) return admission;
                 if (admission == Admission.CPU_BUSY) {
@@ -690,11 +691,14 @@ public final class PredictionTileManager implements AutoCloseable {
             for (int checked=0; checked<count; checked++) {
                 var key=lane == 0 ? visibleSurfaceWork.peekFirst() : voxyDetailWork.peekFirst();
                 if (key == null) break;
-                boolean surface=lane == 0 || !terrainBuildNeeded(key) && surfaceBuildReady(key);
-                if (!pending.contains(key) && (lane == 0 ? visibleSurface(key) && surfaceBuildReady(key)
-                        : voxyDetail(key) && (terrainBuildNeeded(key) || surfaceBuildReady(key))))
-                    return new BuildRequest(key,surface,workPriority(key,surface),
-                            PredictionWorkOrder.orderingDistance(key,layout,cameraBlockX,cameraBlockZ,buildFocus));
+                if (!pending.contains(key) && (lane == 0 ? visibleSurface(key) : voxyDetail(key))) {
+                    // A terrain check also evaluates the resident's visual evidence.
+                    // Reuse it within this selection only. Enqueue still revalidates.
+                    boolean surface = lane == 0 || !terrainBuildNeeded(key);
+                    if (!surface || surfaceBuildReady(key))
+                        return new BuildRequest(key,surface,workPriority(key,surface),
+                                PredictionWorkOrder.orderingDistance(key,layout,cameraBlockX,cameraBlockZ,buildFocus));
+                }
                 if (lane == 0) visibleSurfaceWork.removeFirst();
                 else {
                     voxyDetailWork.removeFirst();
@@ -1249,16 +1253,20 @@ public final class PredictionTileManager implements AutoCloseable {
     }
 
     private boolean nearbyDetailWaiting() {
+        return nearbyDetailWaiting(Integer.MAX_VALUE);
+    }
+
+    private boolean nearbyDetailWaiting(int belowLod) {
         int checked=0;
         for(var key:voxyDetailWork) {
             if(checked++==64)break;
-            if (voxyDetail(key) && canReserveNearby(key, false)) return true;
+            if (key.lod() < belowLod && voxyDetail(key) && canReserveNearby(key, false)) return true;
         }
         checked=0;
         for(var request:preparedWork) {
             if(checked++==64)break;
             var key=request.key();
-            if (desiredKeys.contains(key) && canReserveNearby(key, request.surface())) return true;
+            if (key.lod() < belowLod && desiredKeys.contains(key) && canReserveNearby(key, request.surface())) return true;
         }
         return false;
     }
@@ -2986,7 +2994,13 @@ public final class PredictionTileManager implements AutoCloseable {
             // invalidating disk leases and edit flags; the last barrier release gets a fresh epoch.
             boolean merge = captureHandoff.blocked(key) && urgentDirty(key) && !pending.contains(key)
                     && !storedTiles.contains(key) && (!worldEdit || invalidatedSurfaces.contains(key));
-            captureRefresh.changed(key, now);
+            // A capture invalidating a resident wide grid has already cost one build.
+            // Coalesce its retry with incoming neighbours, without delaying the epoch change.
+            boolean interruptedGrid = unifiedVoxy && !worldEdit && key.lod() >= 3
+                    && pending.contains(key) && ready.containsKey(key)
+                    && !surfacePending.contains(key) && !cachePending.contains(key)
+                    && !PredictionWorkOrder.scoped(key, layout, buildFocus);
+            captureRefresh.changed(key, now, interruptedGrid);
             if (merge) { coalescedCaptureChanges++; continue; }
             invalidate = true;
             advanceCaptureEpoch(key);
@@ -3384,16 +3398,38 @@ public final class PredictionTileManager implements AutoCloseable {
         if (data.hintedTerrain) return Reason.HINT;
         if (data.visualEvidence.structure() || data.voxyTile.cityFeatures() != 0)
             return Reason.STRUCTURE;
-        if (!data.visualEvidence.materialSafe())
-            return Reason.GEOMETRY;
         if (needsExactSurface(key) || !surfaceReady.contains(key) && !farTemplatePreview(key)
                 && (surfaceDesired.contains(key) || needsFarSurface(key) || voxyDetailSurface(key)))
             return Reason.SURFACE;
+        if (!data.visualEvidence.materialSafe()) return Reason.GEOMETRY;
         return null;
+    }
+
+    private boolean stableVisualParent(PredictionTileKey key) {
+        if (key.lod() + 1 >= layout.levelCount()) return false;
+        var parent = new PredictionTileKey(key.dimension(), key.tileX() >> 1, key.tileZ() >> 1, key.lod() + 1);
+        var tile = ready.get(parent);
+        return tile != null && !tile.scopeOnly() && !dirtyTiles.contains(parent) && tile.data() != null
+                && !tile.data().hintedTerrain && tile.data().voxyTile.cityFeatures() == 0;
     }
 
     int visualTarget(PredictionTileKey key, PredictionTile tile, boolean record) {
         Reason protection = visualProtection(key,tile);
+        if (protection != null && protection != Reason.GEOMETRY)
+            return visualQuality.bypass(protection,record);
+        if (!sampler.stagedSurface()) {
+            var relief = tile.data().visualEvidence;
+            if (relief.coast() || relief.needsRefinement() || tile.data().parentLod != null
+                    || !stableVisualParent(key))
+                return visualQuality.bypass(Reason.GEOMETRY,record);
+            if (protection == Reason.GEOMETRY && voxyDetail(key)) {
+                int trial = PredictionVisualQuality.trialAxis(tile.cellAxis(), layout.cellAxis(key.lod()),
+                        ordinaryTargets.getOrDefault(key,0), visualScale(key) * layout.tileBlocks(key.lod()), layout);
+                // This goal always exceeds the current grid, so a raw preview
+                // never pauses refinement. Re-evaluate the published display grid.
+                if (trial > 0) return trial;
+            }
+        }
         if (protection != null) return visualQuality.bypass(protection,record);
         double scale = visualScale(key);
         if (!(scale > 0) || !Double.isFinite(scale)) return visualQuality.bypass(Reason.PROJECTION,record);
@@ -3458,6 +3494,18 @@ public final class PredictionTileManager implements AutoCloseable {
         return nearbyDetailWaiting();
     }
 
+    // A wide grid can keep a worker in native display sampling for several seconds.
+    // Leave capacity for missing terrain and finer grids while they are making progress.
+    // LOD2 also runs the full native display pass without staged surface rules.
+    static int wideGridLevel(boolean stagedSurface) { return stagedSurface ? 3 : 2; }
+
+    private long lastLocalAdmission;
+    static int wideGridLimit(int workers, int headroom, boolean covered, long sinceLocal) {
+        int available = Math.max(1, Math.min(workers, headroom));
+        if (sinceLocal < 0 || sinceLocal >= 500_000_000L) return available;
+        return Math.max(1, available / (covered ? 2 : 3));
+    }
+
     private PredictionBuildLifecycle.Slots tryReserveBuildSlots(PredictionTileKey key,boolean surface,boolean farCompletion) {
         boolean nearWaiting = reserveForNearby(key, surface);
         if (!unifiedVoxy || nearWaiting) {
@@ -3481,7 +3529,21 @@ public final class PredictionTileManager implements AutoCloseable {
                 && activeFarCompletions.get() >= Math.max(1,surfaceLimit-1)) {
             metrics.admissionReasons[PredictionBuildMetrics.ADMIT_NO_SURFACE_SLOT].increment();return null;
         }
-        return builds.reserve(surface, farCompletion, farPreview);
+        int wideLevel = wideGridLevel(sampler != null && sampler.stagedSurface());
+        boolean wideGrid = unifiedVoxy && !surface && key.lod() >= wideLevel && ready.containsKey(key)
+                && !dirtyTiles.contains(key) && !PredictionWorkOrder.scoped(key, layout, buildFocus);
+        if (wideGrid) {
+            int active = builds.wideGrids();
+            int limit = wideGridLimit(executor.getCorePoolSize(), headroom.limit(), coverageEstablished(), 0);
+            // A long-running fine grid can outlive the recent-admission window.
+            // Lend slots back only when the bounded queue scan finds no ready local work.
+            if (active >= limit && (active >= wideGridLimit(executor.getCorePoolSize(), headroom.limit(),
+                    coverageEstablished(), System.nanoTime() - lastLocalAdmission) || nearbyDetailWaiting(wideLevel))) {
+                metrics.admissionReasons[PredictionBuildMetrics.ADMIT_NO_DETAIL_SLOT].increment();
+                return null;
+            }
+        }
+        return builds.reserve(surface, farCompletion, farPreview, wideGrid);
     }
 
     private void refreshMediumCoverage(List<PredictionTileKey> leaves) {
@@ -3974,7 +4036,10 @@ public final class PredictionTileManager implements AutoCloseable {
         try {
             var build = new PredictionTileBuild(this, key, stage, idle, scoped, cpuReservation, buildSlots);
             selectedExecutor.execute(new PredictionTask(key, priority, distance, surface, build, cpuReservation, buildSlots));
-            if (!cacheOnly) generationEnqueues++;
+            if (!cacheOnly) {
+                generationEnqueues++;
+                if (unifiedVoxy && !surface && (current == null || key.lod() < wideGridLevel(sampler != null && sampler.stagedSurface()))) lastLocalAdmission = System.nanoTime();
+            }
             if (surface) {
                 surfaceHandoffs.remove(key);
                 visibleSurfaceWork.remove(key);

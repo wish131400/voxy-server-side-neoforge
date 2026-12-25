@@ -365,8 +365,13 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     private int previewTerrainHeight(int x, int z) {
         ByteBuffer input = terrainHeightInput.get(), output = terrainHeightOutput.get();
         input.putInt(0, x).putInt(4, z);
+        handle();
+        long epoch = tints.generation();
+        if (previewRows.readOne(input, output, epoch)) return output.getInt(0);
         if (timers.previewPoints(handle(), input, output, 1) != 1)
             throw new IllegalStateException("Incomplete preview terrain height");
+        handle();
+        previewRows.scatter(input, output, 1, 0, epoch);
         return output.getInt(0);
     }
 

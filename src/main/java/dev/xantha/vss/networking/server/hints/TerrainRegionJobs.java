@@ -62,6 +62,13 @@ final class TerrainRegionJobs {
     boolean matches(Object world, long seed, Object random, Object generator) {
         return noise != null && noise.matches(world, seed, random, generator);
     }
+    // Older clients can request batches without ever submitting a region.
+    // Capture the epoch on the server thread before dispatching the worker.
+    TerrainRegionNoise batchNoise(Object world, long seed, Object random, Object generator) {
+        if (generator == null) return null;
+        bind(world, seed, random, generator);
+        return noise;
+    }
     TerrainRegionNoise noise() { return noise; }
 
     long joins, hits, cancelled, completed, delivered, failed;

@@ -11,8 +11,11 @@ final class PredictionCaptureRefresh {
     private record Burst(long first, long latest, boolean repeated) { }
     private final Map<PredictionTileKey, Burst> bursts = new HashMap<>();
     void changed(PredictionTileKey key, long now) {
+        changed(key, now, false);
+    }
+    void changed(PredictionTileKey key, long now, boolean interruptedGrid) {
         Burst old = bursts.get(key);
-        bursts.put(key, old == null ? new Burst(now, now, false) : new Burst(old.first(), now, true));
+        bursts.put(key, old == null ? new Burst(now, now, interruptedGrid) : new Burst(old.first(), now, true));
     }
     boolean defer(PredictionTileKey key, long now) {
         Burst burst = bursts.get(key);

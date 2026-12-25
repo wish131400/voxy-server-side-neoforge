@@ -43,6 +43,8 @@ final class LostCityPlanningReader {
         Method cityLevel = chunkApi.getMethod("getCityLevel"), floors = chunkApi.getMethod("getNumFloors");
         Object plannerLock = level == null ? null : LostCityPlannerAccess.lock(loader, level.dimension());
         LostCityLegacyPalettes legacy = plannerLock instanceof Class<?> ? new LostCityLegacyPalettes(loader, level) : null;
+        var streetSeeds = LostCityStreetPlan.streetSeeds(loader, level == null ? 0 : level.getSeed(),
+                level == null ? null : level.dimension());
         boolean reselect;
         try { reselect = LostCityStreetPlan.reselectsStreets(loader); }
         catch (java.io.IOException failure) { throw new ReflectiveOperationException("Lost Cities street contract", failure); }
@@ -67,7 +69,7 @@ final class LostCityPlanningReader {
                 // getCityStyle can also enter the modern staged planner.
                 Object style = hasBuilding || city ? optional(chunk, "getCityStyle") : null;
                 LostCityStreetPlan.Layout street = !hasBuilding && city
-                        ? LostCityStreetPlan.read(chunk, style, cx, cz, level == null ? 0 : level.getSeed(), reselect,
+                        ? LostCityStreetPlan.read(chunk, style, cx, cz, streetSeeds.at(cx, cz), reselect,
                                 name -> part(loader, level, legacy, name)) : null;
                 return new CityPlanning(style, street);
             });
@@ -432,8 +434,14 @@ final class LostCityPlanningReader {
     }
 
     private static long bytes(Template template) { return 256L + template.states.length * 4L + template.model.quadCount() * 12L; }
+    // Lost Cities palettes can use command blocks as temporary generation markers.
+    private static boolean previewAir(BlockState state) {
+        return state == null || state.isAir() || state.is(Blocks.COMMAND_BLOCK)
+                || state.is(Blocks.CHAIN_COMMAND_BLOCK) || state.is(Blocks.REPEATING_COMMAND_BLOCK);
+    }
+
     static int previewState(BlockState state) {
-        return state == null || state.isAir() ? -1 : state.is(Blocks.STRUCTURE_VOID) ? -2
+        return previewAir(state) ? -1 : state.is(Blocks.STRUCTURE_VOID) ? -2
                 : state.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock ? -2 : Block.getId(state);
     }
     static void clear() {
@@ -451,7 +459,7 @@ final class LostCityPlanningReader {
     private static int material(Object palette, Object character, Block fallback) throws ReflectiveOperationException {
         if (palette == null || !(character instanceof Character c)) return Block.getId(fallback.defaultBlockState());
         BlockState state = (BlockState) palette.getClass().getMethod("get", char.class, Random.class).invoke(palette, c, new Random(c));
-        return state == null || state.isAir() ? Block.getId(fallback.defaultBlockState()) : Block.getId(state);
+        return previewAir(state) ? Block.getId(fallback.defaultBlockState()) : Block.getId(state);
     }
     private static Method method(Object object, String name, Class<?>... types) {
         try { return object.getClass().getMethod(name, types); } catch (NoSuchMethodException missing) { return null; }

@@ -35,4 +35,19 @@ class PredictionPreviewRowsTest {
         var input = buffer(8).putLong(0, Long.MIN_VALUE);
         assertEquals(0, new PredictionPreviewRows().gather(input, buffer(5120), 1, 0));
     }
+    @Test void scalarAndBatchShareRawRecordsButReloadRejectsLateWrites() {
+        var cache = new PredictionPreviewRows();
+        var input = buffer(8).putLong(0, -123456789L);
+        var output = buffer(40);
+        compute(input, output, 1);
+        cache.scatter(input, output, 1, 0, 0);
+        var copy = buffer(40);
+        assertTrue(cache.readOne(input, copy, 0));
+        assertEquals(output, copy);
+        assertEquals(1, cache.gather(input, buffer(5120), 1, 0));
+        cache.clear(1);
+        cache.scatter(input, output, 1, 0, 0);
+        assertFalse(cache.readOne(input, copy, 1));
+        assertFalse(cache.readOne(input, copy, 0));
+    }
 }

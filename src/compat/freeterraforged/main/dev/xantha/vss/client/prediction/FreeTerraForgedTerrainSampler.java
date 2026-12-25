@@ -98,6 +98,7 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
                 "sparse", sparseSamples == null ? java.util.Map.of() : sparseSamples.performanceSnapshot(),
                 "exact", exactSamples.performanceSnapshot(), "preview", previewSamples.performanceSnapshot(),
                 "filteredStorage", cells == null ? java.util.Map.of() : cells.performanceSnapshot(),
+                "taskChunks", cells == null ? java.util.Map.of() : cells.requestPerformance(),
                 "columnSurfaceRuleNanos", surfaceRuleNanos.sum()));
     }
 

@@ -10,6 +10,33 @@ import org.junit.jupiter.api.*;
 
 class PredictionVoxyViewDemandTest {
 
+    @Test void wideGridLimitFollowsHeadroomAndLendsUnusedSlotsBack() {
+        assertEquals(2, PredictionTileManager.wideGridLevel(false));
+        assertEquals(3, PredictionTileManager.wideGridLevel(true));
+        assertEquals(2, PredictionTileManager.wideGridLimit(8, 8, false, 0));
+        assertEquals(4, PredictionTileManager.wideGridLimit(8, 8, true, 0));
+        assertEquals(1, PredictionTileManager.wideGridLimit(8, 3, true, 1));
+        assertEquals(1, PredictionTileManager.wideGridLimit(1, 8, false, 1));
+        assertEquals(5, PredictionTileManager.wideGridLimit(8, 5, false, 500_000_000L));
+        assertEquals(4, PredictionTileManager.wideGridLimit(4, 8, true, 800_000_000L));
+    }
+
+    @Test void wideGridReservationClosesExactlyOnce() {
+        var active = new java.util.concurrent.atomic.AtomicInteger();
+        var builds = new PredictionBuildLifecycle<>(new PredictionTileStates<Integer>(11, 1), active,
+                new java.util.concurrent.atomic.AtomicInteger(), new java.util.concurrent.atomic.AtomicInteger(),
+                new java.util.concurrent.atomic.AtomicInteger());
+        var wide = builds.reserve(false, false, false, true);
+        var near = builds.reserve(false, false, false);
+        assertEquals(1, builds.wideGrids());
+        wide.close();
+        wide.close();
+        assertEquals(0, builds.wideGrids());
+        assertEquals(1, active.get());
+        near.close();
+        assertEquals(0, active.get());
+    }
+
     @Test void settledExtraSplitsRespectFocusWithoutRemovingPeripheralCoverage() {
         var input = input(32,80,0,70,0,4096);
         var normal = PredictionVoxyViewDemand.build(input);

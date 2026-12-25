@@ -6,6 +6,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 /** Reservations follow a task across priority changes and may be released exactly once. */
 final class PredictionBuildLifecycle<K> {
     private final PredictionTileStates<K> states;
+    private final AtomicInteger wideGrids = new AtomicInteger();
     private final AtomicInteger details, surfaces, completions, previews;
 
     PredictionBuildLifecycle(PredictionTileStates<K> states, AtomicInteger details, AtomicInteger surfaces,
@@ -18,11 +19,18 @@ final class PredictionBuildLifecycle<K> {
     }
 
     Slots reserve(boolean surface, boolean farCompletion, boolean farPreview) {
+        return reserve(surface, farCompletion, farPreview, false);
+    }
+
+    int wideGrids() { return wideGrids.get(); }
+
+    Slots reserve(boolean surface, boolean farCompletion, boolean farPreview, boolean wideGrid) {
+        if (wideGrid) wideGrids.incrementAndGet();
         details.incrementAndGet();
         if (surface) surfaces.incrementAndGet();
         if (farCompletion) completions.incrementAndGet();
         if (farPreview) previews.incrementAndGet();
-        return new Slots(this, surface, farCompletion, farPreview);
+        return new Slots(this, surface, farCompletion, farPreview, wideGrid);
     }
 
     void finish(K key) {
@@ -32,9 +40,10 @@ final class PredictionBuildLifecycle<K> {
 
     static final class Slots implements AutoCloseable {
         private final PredictionBuildLifecycle<?> owner;
-        final boolean surface, farCompletion, farPreview;
+        final boolean surface, farCompletion, farPreview, wideGrid;
         private final AtomicBoolean held = new AtomicBoolean(true);
-        Slots(PredictionBuildLifecycle<?> owner, boolean surface, boolean farCompletion, boolean farPreview) {
+        Slots(PredictionBuildLifecycle<?> owner, boolean surface, boolean farCompletion, boolean farPreview, boolean wideGrid) {
+            this.wideGrid = wideGrid;
             this.owner = owner;
             this.surface = surface;
             this.farCompletion = farCompletion;
@@ -45,6 +54,7 @@ final class PredictionBuildLifecycle<K> {
             if (surface) owner.surfaces.decrementAndGet();
             if (farCompletion) owner.completions.decrementAndGet();
             if (farPreview) owner.previews.decrementAndGet();
+            if (wideGrid) owner.wideGrids.decrementAndGet();
             owner.details.decrementAndGet();
         }
     }

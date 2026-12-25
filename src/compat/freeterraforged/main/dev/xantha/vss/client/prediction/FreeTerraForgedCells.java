@@ -17,6 +17,10 @@ final class FreeTerraForgedCells implements AutoCloseable {
         return java.util.Map.of("requests", storageReads.sum(), "nanos", storageNanos.sum());
     }
 
+    java.util.Map<String, Long> requestPerformance() {
+        return regions.performanceSnapshot();
+    }
+
     private Object readStorage(int x, int z) throws Throwable {
         if (!PredictionPerformanceMonitor.active()) return (Object) provide.invokeExact(x >> 4, z >> 4);
         long started = System.nanoTime();

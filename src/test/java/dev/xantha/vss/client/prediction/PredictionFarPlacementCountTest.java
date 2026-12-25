@@ -11,6 +11,16 @@ import org.junit.jupiter.api.*;
 class PredictionFarPlacementCountTest {
     @BeforeAll static void bootstrap() { dev.xantha.vss.testutil.TerrainPredictionFixtures.bootstrap(); }
 
+    @Test void rareFruitTreeDensityUsesExactWeightsWithoutChangingOtherCounts() {
+        var values = net.minecraft.util.random.SimpleWeightedRandomList
+                .<net.minecraft.util.valueproviders.IntProvider>builder()
+                .add(net.minecraft.util.valueproviders.ConstantInt.of(0), 19)
+                .add(net.minecraft.util.valueproviders.ConstantInt.of(1), 1).build();
+        var count = CountPlacement.of(new net.minecraft.util.valueproviders.WeightedListInt(values));
+        assertEquals(0.05, PredictionFarPlacementCount.weightedDensity(count).orElseThrow(), 1e-12);
+        assertTrue(PredictionFarPlacementCount.weightedDensity(CountPlacement.of(UniformInt.of(1,12))).isEmpty());
+    }
+
     @Test void nominalDensityMatchesOriginalRulesAndRandomConsumption() throws Exception {
         var modifiers=List.of(CountPlacement.of(7),CountPlacement.of(UniformInt.of(1,12)),
                 NoiseBasedCountPlacement.of(20,80,0),NoiseThresholdCountPlacement.of(-0.5,2,12),
