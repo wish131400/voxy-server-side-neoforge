@@ -100,6 +100,88 @@ mod exterior_tests {
         (full_time, shell_time)
     }
     #[test]
+    fn eroded_prefix_matches_complete_columns_at_chunk_edges_and_underwater() {
+        let mut doc = document();
+        doc["biome_source"]["biome"] = json!("minecraft:eroded_badlands");
+        let world = World::new(303030, 0, doc).unwrap();
+        for i in 0..64 {
+            let x = (i * 173 - 9000) & !15;
+            let z = (10000 - i * 97) & !15;
+            compare(&world, x + (i & 15), z + (i * 7 & 15));
+        }
+    }
+    #[test]
+    fn iceberg_prefix_matches_complete_columns_at_edges_under_ice_and_on_land() {
+        for name in ["minecraft:frozen_ocean", "minecraft:deep_frozen_ocean"] {
+            let mut doc = document();
+            doc["biome_source"]["biome"] = json!(name);
+            let world = World::new(303030, 0, doc).unwrap();
+            for i in 0..64 {
+                let x = (i * 173 - 9000) & !15;
+                let z = (10000 - i * 97) & !15;
+                compare(&world, x + (i & 15), z + (i * 7 & 15));
+            }
+        }
+    }
+    #[test]
+    fn iceberg_fluid_cap_preserves_slope_and_declines_exposed_rock() {
+        let mut doc = document();
+        doc["settings"]["aquifers_enabled"] = json!(false);
+        doc["settings"]["ore_veins_enabled"] = json!(false);
+        doc["settings"]["surface_rule"] = json!({"type":"minecraft:sequence","sequence":[
+            {"type":"minecraft:condition","if_true":{"type":"minecraft:steep"},
+                "then_run":{"type":"minecraft:block","result_state":{"Name":"minecraft:sand"}}},
+            {"type":"minecraft:condition","if_true":{"type":"minecraft:y_above",
+                "anchor":{"absolute":90},"surface_depth_multiplier":0,"add_stone_depth":false},
+                "then_run":{"type":"minecraft:block","result_state":{"Name":"minecraft:air"}}}
+        ]});
+        for (end, chunks) in [(80, 0), (200, 1)] {
+            doc["settings"]["noise_router"]["final_density"] = json!({
+                "type":"minecraft:y_clamped_gradient","from_y":0,"to_y":end,
+                "from_value":1.0,"to_value":-1.0});
+            for name in ["minecraft:frozen_ocean", "minecraft:plains"] {
+                doc["biome_source"]["biome"] = json!(name);
+                let world = World::new(303030, 0, doc.clone()).unwrap();
+                let oracle = World::new(303030, 0, doc.clone()).unwrap();
+                for (x, z) in [(-1, -1), (-16, -1), (-1, -16), (-9, -8)] {
+                    let mut job = world.terrain.job(-16, -16, false).unwrap();
+                    let column = world.generate_surface_point_depth(x, z, &mut job, true).unwrap();
+                    let expected = oracle.surface_columns(-1, -1).unwrap();
+                    assert_eq!(column.values, expected[((x & 15) * 16 + (z & 15)) as usize].values);
+                    assert_eq!(world.work[0].load(Ordering::Relaxed), chunks, "{name} {end} {x} {z}");
+                }
+            }
+        }
+    }
+    #[test]
+    fn iceberg_prefix_keeps_tied_biome_selection() {
+        let mut doc = document();
+        let entry = |name: &str| json!({"biome": name, "parameters": {
+            "temperature":0, "humidity":0, "continentalness":0, "erosion":0,
+            "depth":0, "weirdness":0, "offset":0
+        }});
+        doc["biome_source"] = json!({"type":"minecraft:multi_noise", "biomes":[
+            entry("minecraft:frozen_ocean"), entry("minecraft:cold_ocean")
+        ]});
+        let world = World::new(303030, 0, doc).unwrap();
+        for (x,z) in [(-17, -1), (0, 0), (15, 15), (8123, -7999)] {
+            compare(&world, x, z);
+        }
+    }
+    #[test]
+    fn preview_water_jobs_reset_when_crossing_chunk_boundaries() {
+        let world = World::new(303030, 0, document()).unwrap();
+        let points: Vec<_> = (0..64).map(|i| (i * 173 - 9000, 10000 - i * 97)).collect();
+        let batch = world.preview_points(&points).unwrap();
+        let mut wet = 0;
+        for (point, row) in points.into_iter().zip(batch) {
+            let expected = world.preview_points(&[point]).unwrap();
+            assert_eq!(row.values, expected[0].values, "preview {point:?}");
+            if row.values[2] == 1 { wet += 1; }
+        }
+        assert!(wet > 1);
+    }
+    #[test]
     fn exterior_preserves_ceiling_depth_and_surface_removal_rules() {
         let mut doc = document();
         doc["settings"]["aquifers_enabled"] = json!(false);
@@ -970,20 +1052,28 @@ impl World {
         }
         let t = &self.terrain;
         // Adjacent wet samples share aquifer locations and status calculations.
-        let mut water_job = None;
+        let mut water_job: Option<Job<'_>> = None;
         let mut water_chunk = None;
+        if points.is_empty() { return Ok(Vec::new()); }
+        // Retain graph-specific cell dimensions. Reset all per-point memo
+        // state between coordinates but keep the allocation for this batch.
+        let (x0, z0) = points[0];
+        let mut scratch = t.graph.scratch(x0 & !15, z0 & !15, t.cell_width, t.cell_height)?;
         let mut result = Vec::with_capacity(points.len());
-        for &(x, z) in points {
+        for (index, &(x, z)) in points.iter().enumerate() {
             self.check_active()?;
-            // Per-point scratch bounds caches and prevents order-sensitive
-            // biome samplers from leaking state across unrelated chunks.
-            let mut scratch = t.graph.scratch(x & !15, z & !15, t.cell_width, t.cell_height)?;
+            if index != 0 { scratch.reset_chunk(x & !15, z & !15); }
             let floor = t.preview_height(x, z, &mut scratch);
             let (fluid_y, fluid) = t.preview_fluid(floor);
             if fluid == 1 {
                 let chunk = (x >> 4, z >> 4);
                 if water_chunk != Some(chunk) {
-                    water_job = Some(t.job(x, z, false)?);
+                    // Sparse ocean previews move to a new chunk nearly every sample.
+                    // Reset aquifer state but reuse the job's backing allocations.
+                    match &mut water_job {
+                        Some(job) if !t.graph.requires_complete_column_order() => job.reset_display_chunk(x, z)?,
+                        _ => water_job = Some(t.job(x, z, false)?),
+                    }
                     water_chunk = Some(chunk);
                 }
                 if !water_job.as_mut().unwrap().preview_has_water(x, fluid_y - 1, z) {
@@ -1084,6 +1174,17 @@ impl World {
         job: &mut Job<'_>,
         exterior: bool,
     ) -> Result<SurfaceColumn> {
+        self.surface_depth_impl(x, z, job, exterior, true)
+    }
+
+    fn surface_depth_impl(
+        &self,
+        x: i32,
+        z: i32,
+        job: &mut Job<'_>,
+        exterior: bool,
+        allow_prefix: bool,
+    ) -> Result<SurfaceColumn> {
         let generation = self.color_generation.load(Ordering::Acquire);
         let t = &self.terrain;
         let x0 = x & !15;
@@ -1132,6 +1233,17 @@ impl World {
                 None
             }
         };
+        // Icebergs add ice or snow in a top-down pass. Blocks below the
+        // retained prefix cannot change a previous write or a neighbour's
+        // highest non-air block. Erosion can also stop at default rock or water.
+        let prefix_safe = |name: &str, top: Option<Substance>| {
+            matches!(name, "minecraft:frozen_ocean" | "minecraft:deep_frozen_ocean")
+                || (Surface::eroded_biome(name)
+                    && matches!(top, Some(Substance::Default | Substance::Water)))
+        };
+        let independent = allow_prefix && exterior && job.beard.is_none() && !job.display
+            && !t.graph.requires_complete_column_order();
+        let mut geometry_prefix = false;
         let mut truncated = if exterior {
             job.surface_bottom(x, z)
         } else {
@@ -1159,11 +1271,12 @@ impl World {
                     };
                     let y = top.map_or(t.min_y, |(y, _)| y + 1);
                     // Later neighbours have not had any surface geometry applied.
-                    // Earlier badlands/icebergs need their actual column contents;
-                    // all other neighbours are observed solely through height().
+                    // Earlier neighbours only need deeper contents if geometry
+                    // can consult them before establishing the resulting height.
                     let needs_geometry = if (xx, zz) < (x, z) {
                         let (name, _) = biome([xx, if t.graph.legacy { 0 } else { y }, zz])?;
                         Surface::geometry_biome(name)
+                            && !(independent && prefix_safe(name, top.map(|(_, block)| block)))
                     } else {
                         false
                     };
@@ -1182,7 +1295,9 @@ impl World {
                         let mut found = false;
                         let mut first_non_air = true;
                         let mut truncate_allowed = true;
-                        let mut y = t.min_y + t.height - 1;
+                        // The failed exterior pass normally already found this boundary.
+                        let boundary = if independent { job.surface_top(x, z) } else { None };
+                        let mut y = boundary.map_or(t.min_y + t.height - 1, |(y, _)| y);
                         while y >= t.min_y {
                             if !found {
                                 if let Some(bottom) = job.proven_air_bottom([x, y, z]) {
@@ -1193,7 +1308,10 @@ impl World {
                             let block = {
                                 let _prof =
                                     crate::prof::Scope::new(&crate::prof::SURFACE.centre_block);
-                                job.block([x, y, z])
+                                match boundary {
+                                    Some((height, block)) if height == y => block,
+                                    _ => job.block([x, y, z]),
+                                }
                             };
                             {
                                 let _prof =
@@ -1205,7 +1323,11 @@ impl World {
                                 first_non_air = false;
                                 let (name, _) =
                                     biome([x, if t.graph.legacy { 0 } else { y + 1 }, z])?;
-                                truncate_allowed = !Surface::geometry_biome(name);
+                                // Other biome routers cannot certify a unique
+                                // colour leaf, so skip the speculative short pass.
+                                geometry_prefix = independent && prefix_safe(name, Some(block))
+                                    && matches!(self.source, BiomeSource::Fixed(_) | BiomeSource::Multi(..));
+                                truncate_allowed = geometry_prefix || !Surface::geometry_biome(name);
                             }
                             if !found && block.solid() {
                                 found = true;
@@ -1234,6 +1356,10 @@ impl World {
                 }
             }
         }
+        let mut used_fluid_cap = false;
+        let complete = || -> Result<SurfaceColumn> {
+            Ok(self.surface_columns(x >> 4, z >> 4)?[((x & 15) * 16 + (z & 15)) as usize])
+        };
         // SurfaceSystem traverses X then Z. Only earlier neighbours have had
         // badlands/iceberg geometry applied when steepness is evaluated.
         {
@@ -1242,20 +1368,27 @@ impl World {
                 if (xx, zz) < (x, z) {
                     let top = v.height(xx, zz, false);
                     let (name, _) = biome([xx, if t.graph.legacy { 0 } else { top }, zz])?;
-                    if !self.surface.sparse_safe_at(&v.palette, name, &t.graph, xx, zz) {
-                        return Ok(
-                            self.surface_columns(x >> 4, z >> 4)?[((x & 15) * 16 + (z & 15)) as usize]
-                        );
-                    }
+                    // Material rules skip fluids and air, so even an air-writing
+                    // rule below a fluid cap cannot lower the neighbour's height.
+                    // Icebergs grow top-down after materials; keep that pass for
+                    // the actual slope. Erosion may add editable solids first.
+                    let capped = independent
+                        && !Surface::eroded_biome(name)
+                        && top > t.min_y
+                        && self.palette.fluid(v.get([xx, top - 1, zz]));
+                    let mut safe = self.surface.sparse_safe_at(&v.palette, name, &t.graph, xx, zz);
                     self.surface
                         .geometry_column(job, &mut v, xx, zz, &self.colors, &mut biome)?;
                     let top = v.height(xx, zz, false);
                     if top > t.min_y {
                         let (name, _) = biome([xx, top - 1, zz])?;
-                        if !self.surface.sparse_safe_at(&v.palette, name, &t.graph, xx, zz) {
-                            return Ok(self.surface_columns(x >> 4, z >> 4)?
-                                [((x & 15) * 16 + (z & 15)) as usize]);
+                        safe &= self.surface.sparse_safe_at(&v.palette, name, &t.graph, xx, zz);
+                    }
+                    if !safe {
+                        if !capped {
+                            return complete();
                         }
+                        used_fluid_cap = true;
                     }
                 }
             }
@@ -1269,8 +1402,26 @@ impl World {
             let _prof = crate::prof::Scope::new(&crate::prof::SURFACE.record);
             self.column_record(&mut v, x, z, &mut scratch, &mut last)?
         };
+        // A full chunk visits other biomes first. Only skip it if no
+        // material, geometry or tint lookup depends on R-tree tie order.
+        if used_fluid_cap && cache.keys().any(|&q| {
+            self.source.unambiguous(&t.graph, q, &mut scratch).is_none()
+        }) {
+            return complete();
+        }
+        // Dropping deep cave queries can also change the previous R-tree leaf.
+        let ambiguous = (used_fluid_cap || (geometry_prefix && truncated.is_some())) && {
+            let [floor, water, fluid, ..] = result.values;
+            let y = if fluid == 0 { floor } else { water - 1 };
+            let mut q = zoom_quart(self.zoom_seed, [x, y, z]);
+            q[1] = q[1].clamp(t.min_y >> 2, (t.min_y + t.height - 1) >> 2);
+            self.source.unambiguous(&t.graph, q, &mut scratch).is_none()
+        };
+        if used_fluid_cap && ambiguous {
+            return complete();
+        }
         if let Some((bottom, padding)) = truncated {
-            if result.values[0] - 7 < bottom + padding {
+            if ambiguous || result.values[0] - 7 < bottom + padding {
                 crate::prof::hit(&crate::prof::SURFACE.truncated_rebuilds);
                 // A surface rule can remove solid blocks or turn them into
                 // water. Never publish an output whose material crosses the
@@ -1278,7 +1429,10 @@ impl World {
                 let mut full = t.job(x0, z0, false)?;
                 full.beard = job.beard;
                 full.prepare_surface_columns(&[(x, z)]);
-                return self.generate_surface_point_depth(x, z, &mut full, false);
+                // A geometry column originally consulted its top biome during
+                // the exterior march. Keep that lookup before the neighbours
+                // to preserve tie-breaking, but disable the shortened march.
+                return self.surface_depth_impl(x, z, &mut full, geometry_prefix, false);
             }
         }
         self.store_surface_result(x,z,result,generation)

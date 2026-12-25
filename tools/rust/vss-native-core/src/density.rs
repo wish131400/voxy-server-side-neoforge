@@ -22,6 +22,7 @@ mod horizontal_climate;
 #[cfg(test)]
 mod horizontal_climate_tests;
 mod corner_cache;
+mod sky_cache;
 mod height_plan;
 mod surface_plan;
 pub(crate) use surface_plan::Sign as SurfaceSign;
@@ -119,6 +120,7 @@ pub struct Graph {
     arithmetic_plan: arithmetic_plan::Plan,
     shared_corner_safe: Vec<bool>,
     shared_corners: std::sync::Arc<shared_corners::Pool>,
+    sky_cache: sky_cache::SkyCache,
     column_plan: ColumnPlan,
     surface_plan: Option<surface_plan::SurfacePlan>,
     stateful_columns: bool,
@@ -372,6 +374,7 @@ impl Graph {
             arithmetic_plan: arithmetic_plan::Plan::default(),
             shared_corner_safe: vec![],
             shared_corners: std::sync::Arc::new(shared_corners::Pool::default()),
+            sky_cache: sky_cache::SkyCache::default(),
             column_plan: ColumnPlan::empty(),
             surface_plan: None,
             stateful_columns: false,
@@ -505,6 +508,7 @@ impl Graph {
         // Root additions may change routing or exposed cache dependencies.
         self.shared_corners.close();
         self.shared_corners = std::sync::Arc::new(shared_corners::Pool::default());
+        self.sky_cache = sky_cache::SkyCache::default();
     }
 
     pub(crate) fn close_shared_corners(&self) {
@@ -536,6 +540,7 @@ impl Graph {
             arithmetic_plan: arithmetic_plan::Plan::default(),
             shared_corner_safe: vec![],
             shared_corners: std::sync::Arc::new(shared_corners::Pool::default()),
+            sky_cache: sky_cache::SkyCache::default(),
             column_plan: ColumnPlan::empty(),
             surface_plan: None,
             stateful_columns: false,
@@ -667,6 +672,8 @@ impl Graph {
         Ok(Scratch {
             origin_x,
             origin_z,
+            sky_corners: [i32::MAX; 25],
+            sky_finished: 0,
             span: 16,
             width,
             height,
@@ -1360,6 +1367,8 @@ pub struct Scratch {
     pub(crate) climate_targets: crate::climate::targets::Targets,
     origin_x: i32,
     origin_z: i32,
+    sky_corners: [i32; 25],
+    sky_finished: u32,
     pub span: i32,
     width: i32,
     height: i32,
@@ -1397,6 +1406,8 @@ impl Scratch {
     /// reset values before changing it, including fallback traversal state.
     pub(crate) fn reset_chunk(&mut self, x: i32, z: i32) {
         self.release_shared_corners();
+        self.sky_corners.fill(i32::MAX);
+        self.sky_finished = 0;
         self.origin_x = x;
         self.origin_z = z;
         self.span = 16;
@@ -1940,3 +1951,5 @@ pub fn end_islands(noise: &SimplexNoise, x: i32, z: i32) -> f64 {
 #[cfg(test)]
 #[path = "density/legacy_optimization_tests.rs"]
 mod legacy_optimization_tests;
+
+pub(crate) mod sky;

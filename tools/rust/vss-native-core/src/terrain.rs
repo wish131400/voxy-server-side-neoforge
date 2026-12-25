@@ -64,6 +64,7 @@ impl Fluid {
     }
 }
 pub struct Terrain {
+    sky: Option<crate::density::sky::Sky>,
     pub graph: Graph,
     pub min_y: i32,
     pub height: i32,
@@ -227,6 +228,7 @@ impl Terrain {
         Ok(Self {
             min_y,
             height,
+            sky: graph.compile_sky(cell_width, cell_height),
             cell_width,
             cell_height,
             sea_level: integer(s, "sea_level")?,
@@ -876,8 +878,22 @@ impl Job<'_> {
         // lower unknown cells still use the original descending interval search.
         let horizontal = (x.div_euclid(t.cell_width), z.div_euclid(t.cell_width));
         let ceiling = self.reuse_density_cells.then(|| self.density_ceiling.get(&horizontal).copied()).flatten();
+        // Use an existing whole-cell proof first. Otherwise enter the
+        // compiled air scan directly, then continue from its first unknown
+        // cell without restarting at the top of the world.
+        let start = ceiling.unwrap_or_else(|| {
+            let top = t.min_y + t.height;
+            if self.display {
+                if let Some(plan) = t.sky {
+                    return plan.ceiling(
+                        &t.graph, &mut self.scratch, [x, z], t.min_y, top, self.reuse_density_cells,
+                    );
+                }
+            }
+            top
+        });
         let mut proved_ceiling = ceiling.is_some();
-        for bottom in (t.min_y..ceiling.unwrap_or(t.min_y+t.height)).step_by(t.cell_height as usize).rev() {
+        for bottom in (t.min_y..start).step_by(t.cell_height as usize).rev() {
             if self.reuse_density_cells {
                 let base = [x.div_euclid(t.cell_width)*t.cell_width, bottom,
                     z.div_euclid(t.cell_width)*t.cell_width];
@@ -1900,3 +1916,6 @@ mod fluid_bound_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod sky_tests;

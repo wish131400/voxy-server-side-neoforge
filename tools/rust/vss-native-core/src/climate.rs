@@ -504,6 +504,37 @@ impl BiomeSource {
         })
     }
 
+    /// A previous leaf may win an exact tie. Shortcuts skipping earlier
+    /// columns may only use a biome shared by every nearest leaf.
+    pub(crate) fn unambiguous<'a>(
+        &'a self,
+        g: &Graph,
+        quart: [i32; 3],
+        scratch: &mut Scratch,
+    ) -> Option<&'a str> {
+        fn agrees(node: &Node, tree: &ParameterTree, target: &[i64; 7], best: i64, name: &str) -> bool {
+            if node.distance(target) > best {
+                return true;
+            }
+            match node.leaf {
+                Some(i) => tree.values[i] == name,
+                None => node.children.iter().all(|n| agrees(n, tree, target, best, name)),
+            }
+        }
+        match self {
+            Self::Fixed(name) => Some(name),
+            Self::Multi(tree, ids) => {
+                let target = targets::sample(g, ids, quart.map(|v| v.wrapping_mul(4)), scratch);
+                let mut chosen = None;
+                let name = tree.search(target, &mut chosen);
+                let best = tree.leaves[chosen?].distance(&target);
+                agrees(&tree.root, tree, &target, best, name).then_some(name)
+            }
+            _ => None,
+        }
+    }
+
+
     pub fn sample<'a>(
         &'a self,
         g: &Graph,

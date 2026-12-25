@@ -95,6 +95,66 @@ impl DisplayColumns {
 }
 
 impl World {
+    /// The surface pass visits blocks from the top down. With open water
+    /// at sea level the iceberg prefix has no dependency on the sea floor,
+    /// slope or neighbours. Prove both biome lookups independent of R-tree
+    /// history before skipping those earlier queries.
+    fn iceberg_record(
+        &self,
+        x: i32,
+        z: i32,
+        job: &mut Job<'_>,
+        scratch: &mut crate::density::Scratch,
+    ) -> Result<Option<SurfaceColumn>> {
+        let t = &self.terrain;
+        let sea = t.sea_level;
+        if job.display || job.beard.is_some() || t.graph.legacy
+            || t.graph.requires_complete_column_order() || sea - 6 < t.min_y
+        {
+            return Ok(None);
+        }
+        let mut biome = |y| {
+            let mut q = zoom_quart(self.zoom_seed, [x, y, z]);
+            q[1] = q[1].clamp(t.min_y >> 2, (t.min_y + t.height - 1) >> 2);
+            self.source.unambiguous(&t.graph, q, scratch)
+        };
+        let Some(name @ ("minecraft:frozen_ocean" | "minecraft:deep_frozen_ocean")) = biome(sea)
+        else {
+            return Ok(None);
+        };
+        let Some((top, Substance::Water)) = job.surface_top(x, z) else {
+            return Ok(None);
+        };
+        if top + 1 != sea {
+            return Ok(None);
+        }
+        let b = self.biomes.get(name).ok_or("missing frozen ocean biome")?;
+        let melt = self.colors.temperature(b, [x, 63, z]) > 0.1;
+        let min = self.surface.min_surface(job, x, z, self.surface.depth(&t.graph, x, z));
+        let mut v = Volume::new([x, t.min_y, z], [1, t.height as usize, 1], self.palette.clone())?;
+        // The deepest material is six below the first solid block. Tentatively
+        // fill that prefix with water, then verify only the part actually read.
+        for y in sea - 6..sea {
+            v.set([x, y, z], self.base_ids[Substance::Water as usize]);
+        }
+        self.surface.frozen(&t.graph, &mut v, x, z, sea, min.max(sea - 6), sea, melt);
+        let floor = v.height(x, z, false);
+        if floor <= sea || v.incomplete
+            || (floor - 7..sea - 1).any(|y| job.block([x, y, z]) != Substance::Water)
+        {
+            return Ok(None);
+        }
+        let Some(color) = biome(floor) else {
+            return Ok(None);
+        };
+        let materials = [1, 2, 7].map(|dy| v.get([x, floor - dy, z]));
+        if self.palette.fluid(materials[0]) || self.palette.is_air(materials[0]) {
+            return Ok(None);
+        }
+        Ok(Some(self.record_surface_biome(x, z, floor, floor, 0, materials, color)?))
+    }
+
+
     fn display_hint_eligible(&self, name: &str) -> bool {
         !Surface::eroded_biome(name) && (self.display_biomes.contains(name)
             || self.surface.display_may_be_safe(&self.palette, name))
@@ -139,6 +199,7 @@ impl World {
         }
         let mut result = vec![SurfaceColumn { values: [0; 10] }; 64];
         let known = Self::restore_probes(observed, &mut result);
+        let known = self.flat_interiors(&points, &mut result, known, missing)?;
         let indices: Vec<_> = (0..64).filter(|&i| missing & !known & (1u64 << i) != 0).collect();
         let requests: Vec<_> = indices.iter().map(|&i| points[i]).collect();
         for (i, value) in indices.into_iter().zip(self.display_points(&requests)?) {
@@ -193,6 +254,7 @@ impl World {
         }
         let mut result = vec![SurfaceColumn { values: [0; 10] }; points.len()];
         let known = Self::restore_probes(observed, &mut result);
+        let known = self.flat_interiors(points, &mut result, known, u64::MAX)?;
         let group_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[3]);
         let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
         let mut cached = known;
@@ -223,6 +285,9 @@ impl World {
         // and rotating the eight-chunk dense-query cache for every such point.
         let sparse_batch = groups.len() >= 8 && groups.values().all(|indices| indices.len() <= 4);
         let mut sparse_work: Option<Job<'_>> = None;
+        // Keep tie-aware quart lookups across special columns in this batch.
+        // A regular display hit never needs this exact-surface workspace.
+        let mut fallback_biomes = None;
         for ((cx, cz), mut indices) in groups {
             self.check_active()?;
             let hint_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[4]);
@@ -311,8 +376,16 @@ impl World {
                             let _fallback_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[7]);
                             let display = job.display;
                             job.display = false;
-                            self.prepare_exterior_columns(&mut job, &[(x, z)]);
-                            let row = self.generate_surface_point(x, z, &mut job, scratch)?;
+                            // Only consult exact caches after the display policy declined.
+                            let row = if let Some(row) = self.cached_surface_point(x, z)? {
+                                row
+                            } else if let Some(row) = self.iceberg_record(x, z, &mut job, scratch)? {
+                                self.store_surface_result(x, z, row, generation)?
+                            } else {
+                                // Ordered graphs already left via surface_points.
+                                let biomes = fallback_biomes.get_or_insert_with(exterior::SurfaceBiomes::default);
+                                self.generate_surface_cached(x, z, &mut job, scratch, biomes)?
+                            };
                             job.display = display;
                             row
                         }
@@ -504,6 +577,72 @@ impl World {
         }
         mask
     }
+
+    // A mixed 8x8 window can still contain flat, uniform 4x4 quadrants.
+    // Only reuse all ten fields when all nine local probes agree. These
+    // fills join the local mask, never the cache of independent samples.
+    fn flat_interiors(
+        &self,
+        points: &[(i32, i32)],
+        rows: &mut [SurfaceColumn],
+        known: u64,
+        missing: u64,
+    ) -> Result<u64> {
+        if known == 0 || points.len() != 64 || points[1].0 - points[0].0 != 4 {
+            return Ok(known);
+        }
+        let mut filled = known;
+        let mut work = None;
+        let t = &self.terrain;
+        for base in [0, 4, 32, 36] {
+            let quadrant = 0x0f0f0f0fu64 << base;
+            let mut probes = known & quadrant;
+            let mut holes = missing & quadrant & !known;
+            if probes.count_ones() != 9 || holes == 0 {
+                continue;
+            }
+            let row = rows[probes.trailing_zeros() as usize];
+            if row.values[3] != DISPLAY || row.values[2] != 0 || row.values[0] <= t.sea_level {
+                continue;
+            }
+            while probes != 0 && rows[probes.trailing_zeros() as usize].values == row.values {
+                probes &= probes - 1;
+            }
+            if probes != 0 {
+                continue;
+            }
+            if work.is_none() {
+                work = Some(self.take_raw_work()?);
+            }
+            let scratch = work.as_mut().unwrap();
+            let mut biome = |i: usize| {
+                let (x, z) = points[i];
+                let mut q = zoom_quart(self.zoom_seed, [x, row.values[0], z]);
+                q[1] = q[1].clamp(t.min_y >> 2, (t.min_y + t.height - 1) >> 2);
+                self.source.unambiguous(&t.graph, q, scratch)
+            };
+            let Some(name) = biome((known & quadrant).trailing_zeros() as usize) else {
+                continue;
+            };
+            if Surface::geometry_biome(name) {
+                continue;
+            }
+            while holes != 0 {
+                let i = holes.trailing_zeros() as usize;
+                let (x, z) = points[i];
+                if biome(i) == Some(name) && self.display_biome_at(name, x, z) {
+                    rows[i] = row;
+                    filled |= 1u64 << i;
+                }
+                holes &= holes - 1;
+            }
+        }
+        if let Some(scratch) = work {
+            self.return_raw_work(scratch)?;
+        }
+        Ok(filled)
+    }
+
 
     fn adaptive_display_grid(&self, points: &[(i32, i32)], observed: &mut Option<(u64,Vec<SurfaceColumn>)>) -> Result<Option<Vec<SurfaceColumn>>> {
         if points.len() != 64
@@ -701,6 +840,73 @@ impl World {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn iceberg_prefix_matches_complete_columns_including_water_and_snow() {
+        let mut doc = crate::backend::exterior_tests::document();
+        doc["biome_source"]["biome"] = json!("minecraft:frozen_ocean");
+        let world = World::new(303030, 0, doc).unwrap();
+        let t = &world.terrain;
+        let mut scratch = t.graph.raw_scratch().unwrap();
+        let mut hits = 0;
+        for i in 0..1024 {
+            let (x, z) = (i * 173 - 9000, 10000 - i * 97);
+            let mut job = t.job(x & !15, z & !15, false).unwrap();
+            if let Some(row) = world.iceberg_record(x, z, &mut job, &mut scratch).unwrap() {
+                let mut full = t.job(x & !15, z & !15, false).unwrap();
+                let exact = world.generate_surface_point_depth(x, z, &mut full, false).unwrap();
+                assert_eq!(row.values, exact.values, "iceberg {x} {z}");
+                hits += 1;
+                if hits == 24 {
+                    break;
+                }
+            }
+        }
+        assert!(hits >= 8, "no meaningful ice coverage: {hits}");
+    }
+
+    #[test]
+    fn iceberg_rejects_tied_climates() {
+        let mut doc = crate::backend::exterior_tests::document();
+        let entry = |name: &str| json!({"biome": name, "parameters": {
+            "temperature":0, "humidity":0, "continentalness":0, "erosion":0,
+            "depth":0, "weirdness":0, "offset":0
+        }});
+        doc["biome_source"] = json!({"type":"minecraft:multi_noise", "biomes":[
+            entry("minecraft:frozen_ocean"), entry("minecraft:cold_ocean")
+        ]});
+        let world = World::new(303030, 0, doc).unwrap();
+        let g = &world.terrain.graph;
+        let mut scratch = g.raw_scratch().unwrap();
+        assert!(world.source.unambiguous(g, [0, 15, 0], &mut scratch).is_none());
+    }
+
+    #[test]
+    fn display_quadrants_keep_seams_and_skip_mixed_or_unrequested_cells() {
+        let world = World::new(42, 0, crate::backend::exterior_tests::document()).unwrap();
+        let points: Vec<_> = (0..64).map(|i| (i % 8 * 4, i / 8 * 4)).collect();
+        let mut rows = [SurfaceColumn { values: [0; 10] }; 64];
+        let mut known = 0;
+        for i in 0..64 {
+            let (x, z) = (i % 8, i / 8);
+            if x == 0 || x == 7 || z == 0 || z == 7
+                || ((x == 3 || x == 4) && (z == 3 || z == 4))
+                || ((x == 2 || x == 5) && (z == 2 || z == 5))
+            {
+                rows[i].values = [80, 80, 0, DISPLAY, 1, 1, 1, 0, 0, 0];
+                known |= 1u64 << i;
+            }
+        }
+        rows[7].values[4] = 2;
+        let mask = world.flat_interiors(&points, &mut rows, known, (1 << 9) | (1 << 14)).unwrap();
+        assert_eq!(mask, known | (1 << 9));
+        assert_eq!(rows[9].values, rows[0].values);
+        assert_eq!(rows[7].values[4], 2);
+        assert_eq!(rows[14].values, [0; 10]);
+        assert_eq!(rows[10].values, [0; 10]);
+    }
+
+
     #[test]
     fn visual_columns_ignore_exact_cache_warmup_and_eviction() {
         let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/worldgen");
