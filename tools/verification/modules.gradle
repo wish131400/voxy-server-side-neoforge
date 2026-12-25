@@ -114,5 +114,44 @@ tasks.register('verifyModules') {
     description = 'Required module dependency checks and CPU handoff regressions.'
     dependsOn tasks.named('architectureTest'), tasks.named('moduleRegressionTest'), tasks.named('columnFilterTest'), tasks.named('predictionStructureCompatTest')
 }
-tasks.named('test', Test).configure { exclude '**/architecture/*Test.class', '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class' }
+// Run fixture-only fluid checks once, even when both Voxy matrices are requested.
+tasks.register('voxyFluidTransitionsTest', Test) {
+    group = 'verification'
+    description = 'Checks fluid transition geometry without an external Voxy JAR.'
+    dependsOn tasks.named('testClasses')
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    useJUnitPlatform()
+    include '**/VoxyFluidTransitionsTest.class'
+}
+
+tasks.named('test', Test).configure {
+    exclude '**/architecture/*Test.class', '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class'
+    // The profile writer needs an isolated directory, supplied by planningConsumerTest.
+    exclude '**/PredictionDemandProfileTest.class'
+    if (providers.gradleProperty('vssBenchmarks').getOrElse('false').toBoolean()) {
+        systemProperty 'vss.benchmarks', 'true'
+        systemProperty 'vss.editedTerrainResults', layout.buildDirectory.file('results/edited-terrain-benchmark.json').get().asFile.absolutePath
+    } else {
+        exclude '**/PredictionEditedTerrainBenchmark.class'
+    }
+}
 tasks.named('check').configure { dependsOn tasks.named('verifyModules') }
+
+// Prefer isolated suites only when they actually run together. Standalone tasks,
+// -x exclusions and targeted --tests runs keep their own selection.
+gradle.taskGraph.whenReady { graph ->
+    def scheduled = graph.allTasks.findAll { it.project == project && it instanceof Test }
+            .collectEntries { [(it.name): it] }
+    def covered = [] as Set
+    ['columnFilterTest', 'moduleRegressionTest', 'dirtyHandoffTest', 'fabricMigrationTest',
+     'voxyFluidTransitionsTest', 'test'].each { name ->
+        def suite = scheduled[name]
+        if (suite == null || !suite.enabled || suite.filter.includePatterns ||
+                suite.filter.excludePatterns || suite.filter.commandLineIncludePatterns) return
+        if (name == 'test' && suite.includes) return
+        def patterns = suite.excludes.empty ? suite.includes.toList() : []
+        if (covered) suite.exclude(covered)
+        covered.addAll(patterns)
+    }
+}

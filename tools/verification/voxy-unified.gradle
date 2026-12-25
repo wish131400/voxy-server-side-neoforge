@@ -5,7 +5,7 @@ allprojects {
             testClassesDirs = sourceSets.test.output.classesDirs
             classpath = sourceSets.test.runtimeClasspath
             useJUnitPlatform()
-                    include "**/VoxyFluidSurfaceTest.class"
+            include '**/VoxyFluidSurfaceTest.class', '**/VoxyFluidTransitionsTest.class'
             include '**/PredictionNativeDemandTest.class'
             include '**/PredictionVoxySourceTest.class', '**/VoxyPredictionBridgeTest.class', '**/VoxyPredictionMixinApplicationTest.class'
             include '**/PredictionVoxyLoadingIntegrationTest.class', '**/PredictionSurfaceDemandTest.class'
@@ -42,7 +42,6 @@ allprojects {
                 testClassesDirs = sourceSets.test.output.classesDirs
                 classpath = sourceSets.test.runtimeClasspath
                 useJUnitPlatform()
-                    include "**/VoxyFluidSurfaceTest.class"
                 include '**/VoxyUnsupportedBackendTest.class'
                 systemProperty 'vss.voxyJar', providers.gradleProperty('vssUnsupportedVoxyJar').get()
                 maxHeapSize = '2G'
@@ -55,7 +54,6 @@ allprojects {
                 testClassesDirs = sourceSets.test.output.classesDirs
                 classpath = sourceSets.test.runtimeClasspath
                 useJUnitPlatform()
-                    include "**/VoxyFluidSurfaceTest.class"
                 include '**/VoxySourceContractTest.class'
                 systemProperty 'vss.voxySourceList', providers.gradleProperty('vssVoxySourceList').get()
                 maxHeapSize = '2G'
@@ -72,7 +70,8 @@ allprojects {
                     testClassesDirs = sourceSets.test.output.classesDirs
                     classpath = sourceSets.test.runtimeClasspath
                     useJUnitPlatform()
-                    include "**/VoxyFluidSurfaceTest.class"
+                    dependsOn tasks.named('voxyFluidTransitionsTest')
+                    include '**/VoxyFluidSurfaceTest.class'
                     include '**/VoxyPredictionMixinApplicationTest.class', '**/VoxyPredictionCapabilitiesTest.class', '**/VoxyIngestMixinApplicationTest.class'
                     include '**/VoxyNativeFaceContractTest.class', '**/VoxyRenderPipelineMixinApplicationTest.class', '**/PredictionIrisHookTest.class'
                     forkEvery = 1

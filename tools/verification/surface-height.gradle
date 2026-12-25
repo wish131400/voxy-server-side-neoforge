@@ -5,7 +5,7 @@ allprojects {
             testClassesDirs = sourceSets.test.output.classesDirs
             classpath = sourceSets.test.runtimeClasspath
             useJUnitPlatform()
-                    include "**/VoxyFluidSurfaceTest.class"
+            include '**/VoxyFluidSurfaceTest.class', '**/VoxyFluidTransitionsTest.class'
             include '**/VoxySurfaceHeightsTest.class', '**/VoxySectionDataTest.class', '**/PredictionVoxySourceTest.class'
             maxHeapSize = '2G'
             forkEvery = 1
@@ -20,7 +20,8 @@ allprojects {
                     testClassesDirs=sourceSets.test.output.classesDirs
                     classpath=sourceSets.test.runtimeClasspath
                     useJUnitPlatform()
-                    include "**/VoxyFluidSurfaceTest.class"
+                    dependsOn tasks.named('voxyFluidTransitionsTest')
+                    include '**/VoxyFluidSurfaceTest.class'
                     include '**/VoxySurfaceHeightsTest.class'
                     maxHeapSize='2G'
                     systemProperty 'vss.voxyJar', project.file(row.jar).absolutePath

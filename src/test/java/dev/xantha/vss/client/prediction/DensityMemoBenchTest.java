@@ -102,16 +102,18 @@ class DensityMemoBenchTest {
         System.setProperty("vss.densityMemo", "off");
         ClientTerrainSampler plain = sampler(doc, 42L);
         int[] expected = heights(plain, points);
-        long plainNanos = bestNanos(plain, points, 5);
+        boolean measure = Boolean.getBoolean("vss.benchmarks");
+        long plainNanos = measure ? bestNanos(plain, points, 5) : 0;
 
         System.setProperty("vss.densityMemo", "on");
         ClientTerrainSampler memoed = sampler(doc, 42L);
         int[] actual = heights(memoed, points);
-        long memoNanos = bestNanos(memoed, points, 5);
+        long memoNanos = measure ? bestNanos(memoed, points, 5) : 0;
 
         // The memo is a pure-function cache: heights must be bit-identical.
         assertArrayEquals(expected, actual, label + " memo changed sampled heights");
 
+        if (!measure) return;
         System.out.printf(java.util.Locale.ROOT,
                 "DENSITY_MEMO_BENCH %s points=%d plainMs=%.3f memoMs=%.3f speedup=%.3f%n",
                 label, points.size(), plainNanos / 1e6, memoNanos / 1e6,

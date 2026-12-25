@@ -5,7 +5,7 @@ allprojects {
             testClassesDirs = sourceSets.test.output.classesDirs
             classpath = sourceSets.test.runtimeClasspath
             useJUnitPlatform()
-            include '**/*Capture*Test.class', '**/PredictionCapturedTerrainTest.class'
+            include '**/*Capture*Test.class'
             include '**/PredictionParentLod*Test.class', '**/PredictionVegetationLocalInvalidationTest.class'
             include '**/PredictionVegetationHandoffTest.class', '**/PredictionVoxyLoadingIntegrationTest.class'
             include '**/LodRequestManagerDirtyRefreshTest.class', '**/LodRequestManagerStrictOrderTest.class'
