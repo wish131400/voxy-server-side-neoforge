@@ -170,7 +170,9 @@ spawn-monsters=false
 spawn-animals=false
 spawn-npcs=false
 ''')
-manifest={'platform':a.platform,'target':a.target,'gpu':a.gpu,'jdk':str(a.jdk),'rounds':a.rounds,'warmups':a.warmups,'side':a.side,'step':a.step,
+properties = dict(line.split('=', 1) for line in (project/'gradle.properties').read_text(encoding='utf-8').splitlines() if '=' in line)
+release_version = properties['vss_version'] if a.platform == 'fabric' else properties['mod_version'].split('-', 1)[0]
+manifest={'vssVersion':release_version,'platform':a.platform,'target':a.target,'gpu':a.gpu,'jdk':str(a.jdk),'rounds':a.rounds,'warmups':a.warmups,'side':a.side,'step':a.step,
           'soilProbe':a.probe_soil,'jfrProfile':a.jfr,'featureAttribution':a.hotspots,'exactDemandExperiment':a.exact_demand,'biomeAbsenceExperiment':a.biome_absence,'biomeAnswerCacheExperiment':a.biome_answer_cache,
           'nativeCandidateSha256':hashlib.sha256(a.native_library.read_bytes()).hexdigest() if a.native_library else None,
           'biomePruningDisabledControl':a.no_biome_pruning,

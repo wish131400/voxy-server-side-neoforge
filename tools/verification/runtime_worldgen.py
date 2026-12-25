@@ -12,13 +12,13 @@ def verify_runtime_worldgen(archive, references):
         ("client/prediction/PredictionSurfaceTerrainSampler", "client/prediction/PredictionSurfaceStage", "<init>"),
         ("client/prediction/PredictionDiskCache", "client/prediction/PredictionVoxelCache", "writeAndDigest"),
         ("client/prediction/PredictionPlacementExecutor", "client/prediction/PredictionIdentityPlans", "get"),
-        ("client/prediction/PredictionTileManager", "client/prediction/PredictionSurfaceRefinement", "basicPass"),
-        ("client/prediction/PredictionTileManager", "client/prediction/PredictionSurfaceRefinement", "completeGridSlice"),
+        ("client/prediction/PredictionTileBuild$TerrainGrid", "client/prediction/PredictionSurfaceRefinement", "basicPass"),
+        ("client/prediction/PredictionGridSampler", "client/prediction/PredictionSurfaceRefinement", "completeGridSlice"),
         # Partial progress is persisted with monotonic quality, rather than rejected by pending().
         ("client/prediction/PredictionDiskCache", "client/prediction/PredictionSurfaceRefinement", "quality"),
         ("client/prediction/PredictionVoxelCache", "client/prediction/PredictionVoxelData", "surfaceRefinement"),
         ("client/prediction/PredictionSurfaceTerrainSampler", "client/prediction/ClientTerrainSampler", "sampleLodGridRequest"),
-        ("client/prediction/PredictionBackendSelection", "common/worldgen/WorldgenJson", "cacheSha256"),
+        ("client/prediction/PredictionBackendSelection$Snapshot", "common/worldgen/WorldgenJson", "cacheSha256"),
         ("client/prediction/FreeTerraForgedDecorationContext", "client/prediction/PredictionFeatureContext", "predictionContext"),
     ]
     for owner, target, method in required:

@@ -2,7 +2,7 @@
 
 [文档目录](../README.md)
 
-Forge 1.20.1 与 NeoForge 1.21.1 使用相同的 `api.column` 契约。当前 0.3.8 保留公开 API **2** 和网络协议 **53**。
+Forge 1.20.1 与 NeoForge 1.21.1 使用相同的 `api.column` 契约。VSS 0.3.9 使用公开 API **2** 和网络协议 **62**。
 
 > 接口引入于 2026-10-22；文末验证及 `column-surface-api2-20261022-p53` 开发包记录属于当时的 0.3.5 阶段，不是当前发行包标识。
 
@@ -105,7 +105,7 @@ try {
 
 保留原六参数 `ColumnInput`、四／五参数 `Section` 构造器和旧访问器。旧 `ColumnInput` 创建的高度图未知；新 record 分量会影响反射、equals/hashCode/toString，不能依赖这些细节跨版本序列化或生成缓存 key。API 版本、网络协议、provider 注册版本互不代替。
 
-JAR Manifest：
+以下是协议 53 时的历史构建清单示例。
 
 ```text
 VSS-Protocol: 53
@@ -113,7 +113,7 @@ VSS-Build-Id: column-surface-api2-20261022-p53
 VSS-Column-Filter-API: 2
 ```
 
-协议 53 与 release 50／旧 dev 52 不兼容，两端需同协议；API 元数据扩展本身不再升协议。provider 改用新规则须升自己的注册版本；既有缓存身份算法仍使用 `vss-column-filter-api-1`，因此同规则不会仅因安装 API 2 而强制失效。API 2 不承诺所有未来字段形态不变；后续不兼容改变应升级 API 并明确迁移。
+联机两端须使用相同的网络协议。API 元数据扩展本身不要求升级协议。provider 改用新规则须升自己的注册版本；既有缓存身份算法仍使用 `vss-column-filter-api-1`，因此同规则不会仅因安装 API 2 而强制失效。API 2 不承诺所有未来字段形态不变；后续不兼容改变应升级 API 并明确迁移。
 
 ## 来源协调保持原契约
 

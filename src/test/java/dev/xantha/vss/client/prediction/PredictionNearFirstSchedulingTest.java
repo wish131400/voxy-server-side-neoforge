@@ -306,7 +306,14 @@ class PredictionNearFirstSchedulingTest {
             for(int i=0;i<8;i++)invoke(manager,"restoreCached",new Class[]{int.class,int.class},0,0);
             assertEquals(Set.of(keys.get(0),keys.get(1),keys.get(2),keys.get(11),
                     keys.get(3),keys.get(4),keys.get(5),keys.get(10)),get(manager,"cachePending"));
-            release.countDown();await(manager);
+            release.countDown();
+            // The first eight reads can drain before the owner admits the remaining four.
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            while (!manager.renderSnapshot().tiles().keySet().containsAll(keys)
+                    && manager.failedTileCount() == 0 && System.nanoTime() < deadline) {
+                Thread.sleep(5);
+            }
+            await(manager);
             assertTrue(manager.renderSnapshot().tiles().keySet().containsAll(keys));
             assertEquals(0,calls.get(),"warm restoration never waits for generation or local parents");
         } finally {release.countDown();}

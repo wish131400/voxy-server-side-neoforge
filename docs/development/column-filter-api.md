@@ -1,4 +1,4 @@
-# 服务端整列过滤接口（API 2，协议 53）
+# 服务端整列过滤接口（API 2，协议 62）
 
 [文档目录](../README.md)
 
@@ -89,7 +89,7 @@ ColumnFilters.register("example:highest_band", 2, column -> {
 });
 ```
 
-示例保留截线相等的 section，并显式更新已确认空气；低于截线的非空段为 `UNTOUCHED`，因此不会删除 Voxy 已存在的地下数据。仍受单列 64 个被更新 section 的传输上限约束。只添加高度元数据不改变协议 53、缓存文件格式或过滤缓存身份算法；外部模组改用新字段后，须升级自己的注册版本，避免复用旧规则结果。过滤输出继续保持 `completeColumn=false` 和原 `coverage.filterKey()` 语义。
+示例保留截线相等的 section，并显式更新已确认空气；低于截线的非空段为 `UNTOUCHED`，因此不会删除 Voxy 已存在的地下数据。仍受单列 64 个被更新 section 的传输上限约束。在协议 53 中添加高度元数据时，网络格式、缓存文件格式和过滤缓存身份算法均未改变；外部模组改用新字段后，须升级自己的注册版本，避免复用旧规则结果。过滤输出继续保持 `completeColumn=false` 和原 `coverage.filterKey()` 语义。
 
 ## 光照选项
 
@@ -154,9 +154,9 @@ Voxy 的 `rawIngest` 对同一 section 使用替换语义。VSS 先写入后，�
 
 ## 版本与验证
 
-本版网络协议为 **53**。登录身份与列 payload 新增策略 key，与 release 50、旧开发版 52 不兼容。服务端、客户端须同时升级；VSS 主版本字符串相同不能代替协议检查。
+本版网络协议为 **62**。协议 53 开始在登录身份与列 payload 中携带策略 key。服务端与客户端必须使用相同协议，不能只核对 VSS 版本号。
 
-构建命令可指定 `-PvssBuildId=column-filter-api1-20261020-p53`。JAR 清单写入 `VSS-Protocol`、`VSS-Build-Id`，并保留 `Implementation-Timestamp`。只做普通本地构建不指定 ID 时标记 `dev`，不会冒充这份交付包。
+构建命令可指定 `-PvssBuildId=local-api-test`。JAR 清单写入 `VSS-Protocol`、`VSS-Build-Id`，并保留 `Implementation-Timestamp`。只做普通本地构建不指定 ID 时标记 `dev`，不会冒充这份交付包。
 
 API 2 构建还写入 `VSS-Column-Filter-API: 2`。通过 `ColumnFilterApi.version()` 和 `supports(String)` 查询运行时能力，不要只依赖会被编译器内联的 `VERSION` 常量。API 2 保留原六参数 `ColumnInput` 构造器、原四／五参数 `Section` 构造器和旧访问器；新增数组会改变 `ColumnInput` 的 record 分量、反射结构、equals/hashCode/toString，禁止把这些细节当作稳定序列化格式或策略缓存 key。新构造器形态为 `(dimension, chunkX, chunkZ, minSectionY, maxSectionY, int[] topSolidY, List<Section> sections)`。
 
@@ -164,7 +164,7 @@ API 2 构建还写入 `VSS-Column-Filter-API: 2`。通过 `ColumnFilterApi.versi
 
 ```powershell
 .\gradlew.bat verifyModules --no-daemon --console=plain
-.\gradlew.bat jar -PvssBuildId=column-filter-api1-20261020-p53 --no-daemon --console=plain
+.\gradlew.bat jar -PvssBuildId=local-api-test --no-daemon --console=plain
 ```
 
 CPU 回归和产物检查不代表 PYF 已完成注册或 Voxy 已实现来源仲裁；实际 PYF + Voxy + VSS 的游戏组合仍需第三方接入后联调。

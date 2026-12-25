@@ -27,7 +27,10 @@ for directory in selected:
     manifest=json.loads((directory/'manifest.json').read_text())
     project=Path(__file__).resolve().parents[3]
     if manifest['platform']=='fabric':project=project.parent/'voxy-server-side-Horizon'
-    jar=project/'lib'/f'vss-0.3.8-{manifest["platform"]}-{manifest["target"]}.jar'
+    if manifest['platform']=='forge':project=project.parent/'voxyserverside'
+    # The original 0.3.8 snapshots predate the version field.
+    version = manifest.get('vssVersion', '0.3.8')
+    jar=project/'lib'/f'vss-{version}-{manifest["platform"]}-{manifest["target"]}.jar'
     native='META-INF/vss-natives/windows-x86_64/vss_native_core.dll'
     with zipfile.ZipFile(jar) as archive:
         attributes=archive.read('META-INF/MANIFEST.MF').decode().replace('\r\n ','').replace('\n ','')
