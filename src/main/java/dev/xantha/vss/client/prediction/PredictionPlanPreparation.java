@@ -12,7 +12,7 @@ final class PredictionPlanPreparation {
                  double x, double y, double z, double pixels, int vanillaRadius, int surfaceExtension,
                  double minY, double maxY, boolean vegetation, List<Integer> initialAxes, int settings, long revision, long removalRevision,
                  PredictionTileManager.RenderSnapshot residents, Map<PredictionTileKey, PredictionRelief> relief,
-                 Set<Long> edited, boolean mixedEdits, Set<PredictionTileKey> ownershipCandidates, Set<PredictionTileKey> previousOwned,
+                 Set<Long> edited, Set<PredictionTileKey> ownershipCandidates, Set<PredictionTileKey> previousOwned,
                  Set<PredictionTileKey> uploaded,
                  int voxyRadius, int mediumBias, PredictionVisibilityFeedback.Snapshot visibility,
                  Set<PredictionTileKey> dirty, Map<PredictionTileKey, Integer> viewBands,
@@ -105,7 +105,7 @@ final class PredictionPlanPreparation {
         volatile long builds, hits;
         void begin(Input next, PredictionExactCoverageIndex.View exact) {
             if (input == null || !input.dimension().equals(next.dimension()) || !input.layout().equals(next.layout())
-                    || !input.edited().equals(next.edited()) || input.mixedEdits() != next.mixedEdits()
+                    || !input.edited().equals(next.edited())
                     || !exact.sameCoverage(coverage)) facts.clear();
             input = next; coverage = exact; used.clear();
         }
@@ -136,7 +136,7 @@ final class PredictionPlanPreparation {
                 && a.initialAxes().equals(b.initialAxes()) && a.settings() == b.settings()
                 && a.revision() == b.revision() && a.removalRevision() == b.removalRevision()
                 && a.residents() == b.residents() && a.relief().equals(b.relief())
-                && a.edited().equals(b.edited()) && a.mixedEdits() == b.mixedEdits()
+                && a.edited().equals(b.edited())
                 && a.ownershipCandidates().equals(b.ownershipCandidates()) && a.previousOwned().equals(b.previousOwned())
                 && a.uploaded().equals(b.uploaded()) && a.voxyRadius() == b.voxyRadius()
                 && a.mediumBias() == b.mediumBias() && a.dirty().equals(b.dirty())
@@ -250,7 +250,7 @@ final class PredictionPlanPreparation {
         return true;
     }
     private static boolean edited(Input i, int x, int z) {
-        long key = pack(x, z); return i.edited().contains(i.mixedEdits() ? it.unimi.dsi.fastutil.HashCommon.mix(key) : key);
+        return i.edited().contains(pack(x, z));
     }
     private static long pack(int x, int z) { return (long) x << 32 | z & 0xffffffffL; }
     private static boolean surfaceEligible(Input i, PredictionTileKey key, int radius) {

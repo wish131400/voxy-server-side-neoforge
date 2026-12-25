@@ -13,7 +13,7 @@ final class PredictionVisualQuality {
 
     // Do not infer confidence from a low resolution or a flat silhouette alone.
     static boolean supported(ClientTerrainSampler sampler) {
-        return sampler.stagedSurface() && PredictionTileManager.hintBackend(sampler)
+        return sampler.stagedSurface() && PredictionPreviewPlanner.hintBackend(sampler)
                 && sampler.profile().generatorSettings().equals("minecraft:overworld");
     }
 

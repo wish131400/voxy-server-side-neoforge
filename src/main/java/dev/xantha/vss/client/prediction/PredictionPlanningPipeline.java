@@ -79,7 +79,7 @@ final class PredictionPlanningPipeline {
             return result;
         }
 
-        void clear() { preparation.clear(); }
+        void clear() { if (preparation.clear()) discards++; }
         long jobs() { return jobs; }
         long commits() { return commits; }
         long discards() { return discards; }

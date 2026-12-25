@@ -120,6 +120,8 @@ class PredictionPlanningPipelineTest {
             assertTrue(lane.request(1));
             assertTrue(entered.await(10, TimeUnit.SECONDS));
             lane.clear();
+            lane.clear();
+            assertEquals(1L, lane.discards());
             assertFalse(lane.request(2));
             release.countDown();
             assertTrue(finished.await(10, TimeUnit.SECONDS));
@@ -154,7 +156,7 @@ class PredictionPlanningPipelineTest {
         for (int level = 0; level < layout.levelCount(); level++) axes.add(PredictionWorkOrder.initialCellAxis(level));
         return new PredictionPlanPreparation.Input(Level.OVERWORLD, layout, null, null, 0, 80, 0, 20,
                 0, 768, -64, 320, false, List.copyOf(axes), 5, 7, 11,
-                new PredictionTileManager.RenderSnapshot(Level.OVERWORLD, layout, Map.of(), Map.of()), Map.of(), Set.of(), false,
+                new PredictionTileManager.RenderSnapshot(Level.OVERWORLD, layout, Map.of(), Map.of()), Map.of(), Set.of(),
                 Set.of(), Set.of(), Set.of(), 0, 0, PredictionVisibilityFeedback.Snapshot.EMPTY, Set.of(), Map.of(), Set.of(),
                 Map.of(), Map.of(), new PredictionIdleRefinement(), true, true, false, System.nanoTime(), false);
     }

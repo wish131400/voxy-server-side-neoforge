@@ -67,10 +67,16 @@ final class TerrainHintSampler {
     // Approximate overworld preview only. No chunk read, creation or claim of NBT absence.
     static List<Point> estimate(int x, int z, NoiseBasedChunkGenerator generator, RandomState random,
                                 LevelHeightAccessor heights) {
+        Point value = estimatePoint(x, z, generator, random, heights);
+        return value == null ? List.of() : List.of(value);
+    }
+
+    static Point estimatePoint(int x, int z, NoiseBasedChunkGenerator generator, RandomState random,
+                               LevelHeightAccessor heights) {
         int floor = generator.getBaseHeight(x, z, Heightmap.Types.OCEAN_FLOOR_WG, heights, random);
-        if (floor <= heights.getMinBuildHeight()) return List.of();
+        if (floor <= heights.getMinBuildHeight()) return null;
         var biome = generator.getBiomeSource().getNoiseBiome(x >> 2, (floor - 1) >> 2, z >> 2, random.sampler());
         int top = Math.max(floor, generator.getSeaLevel());
-        return List.of(new Point(0, floor, top, top == floor ? 0 : 1, null, biome.unwrapKey().orElseThrow().location()));
+        return new Point(0, floor, top, top == floor ? 0 : 1, null, biome.unwrapKey().orElseThrow().location());
     }
 }

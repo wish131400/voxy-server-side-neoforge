@@ -3,7 +3,7 @@ package dev.xantha.vss.compat;
 import java.util.Map;
 import java.util.concurrent.atomic.LongAdder;
 
-/** Shadow only. One table per renderer, guarded by Context; never authorizes skipping a mesh. */
+/** Sampled signatures are diagnostic only. The independent read mask needs no voxel hashes. */
 final class VoxyMeshAudit {
     static final int HORIZON = 1, PREDICTION = 2, REAL = 4, NEIGHBOR = 8;
     private static final int SIZE = 4096;
@@ -34,18 +34,21 @@ final class VoxyMeshAudit {
     static final class Faces {
         final long pos;
         final VoxyMeshAudit owner;
-        final VoxySectionSignature.Value[] values = new VoxySectionSignature.Value[6];
+        final VoxySectionSignature.Value[] values;
+        int directions;
+        boolean fallback;
+        boolean coveredLod0;
         boolean complete;
-        Faces(long pos, VoxyMeshAudit owner) { this.pos = pos; this.owner = owner; }
+        Faces(long pos, VoxyMeshAudit owner) { this.pos = pos; this.owner = owner; values = sample(pos) ? new VoxySectionSignature.Value[6] : null; }
         void record(int direction, VoxyRenderAccess.Voxels raw) {
-            values[direction] = VoxySectionSignature.face(raw, direction ^ 1);
+            if (values != null) values[direction] = VoxySectionSignature.face(raw, direction ^ 1);
         }
     }
     private static final ThreadLocal<Faces> BUILD = new ThreadLocal<>();
     static void enter(Faces faces) { BUILD.set(faces); }
+    static Faces building() { return BUILD.get(); }
     static void leave() { BUILD.remove(); }
     static Faces current(long pos, VoxyMeshAudit owner) {
-        if (!sample(pos)) return null;
         var f = BUILD.get();
         return f != null && f.pos == pos && f.owner == owner ? f : null;
     }

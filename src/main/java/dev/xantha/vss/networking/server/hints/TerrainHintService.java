@@ -282,10 +282,8 @@ public final class TerrainHintService {
         var random = level.getChunkSource().randomState();
         var heights = LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
         long deadline = sub.deadline - 100_000_000L;
-        return CompletableFuture.supplyAsync(() -> samples.compute(job, deadline, (x, z) -> {
-            var sample = TerrainHintSampler.estimate(x, z, noise, random, heights);
-            return sample.isEmpty() ? null : sample.get(0);
-        }), pool);
+        return CompletableFuture.supplyAsync(() -> samples.compute(job, deadline,
+                (x, z) -> TerrainHintSampler.estimatePoint(x, z, noise, random, heights)), pool);
     }
 
     public static void demand(ServerPlayer player, TerrainDemandC2SPayload payload) {
@@ -530,9 +528,10 @@ public final class TerrainHintService {
                 request.retryAt = server.getTickCount() + 2;
             } else {
                 var random = level.getChunkSource().randomState();
+                var epoch = noise != null && regions.matches(level, level.getSeed(), random, noise) ? regions.noise() : null;
                 var heights = LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
                 flights.add(new Flight(player.getUUID(), inbox, request, 0, CompletableFuture.supplyAsync(() ->
-                        SAMPLER.predict(inbox.queue, grid, mask, noise, random, heights), pool)));
+                        SAMPLER.predict(inbox.queue, grid, mask, noise, random, heights, epoch), pool)));
                 request.running = true;
             }
             return;
@@ -575,10 +574,11 @@ public final class TerrainHintService {
             return;
         }
         var random = level.getChunkSource().randomState();
+        var epoch = noise != null && regions.matches(level, level.getSeed(), random, noise) ? regions.noise() : null;
         var heights = LevelHeightAccessor.create(level.getMinBuildHeight(), level.getHeight());
         var biomes = level.registryAccess().registryOrThrow(Registries.BIOME);
         flights.add(new Flight(player.getUUID(), inbox, request, unknown, CompletableFuture.supplyAsync(() ->
-                SAMPLER.sample(INDEX, inbox.queue, grid, targets, server, biomes, noise, random, heights), pool)));
+                SAMPLER.sample(INDEX, inbox.queue, grid, targets, server, biomes, noise, random, heights, epoch), pool)));
         request.running = true;
     }
 

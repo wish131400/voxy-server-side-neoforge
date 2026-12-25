@@ -145,13 +145,11 @@ class PredictionEditedTerrainTest {
         try (var manager = manager(sampler(new AtomicInteger()))) {
             assertTrue(manager.captureExactColumn(1, 1, craterData()));
             awaitCaptures(manager);
-            var exact = PredictionTileManager.class.getDeclaredMethod("sampleAt", int.class, int.class, int.class, int.class);
-            exact.setAccessible(true);
-            assertEquals(56, ((ClientColumnSample) exact.invoke(manager, 24, 24, 0, 1)).surfaceY());
+            assertEquals(56, manager.gridSampler.sampleAt(24, 24, 0, 1).surfaceY());
             manager.invalidate(1, 1);
-            assertEquals(56, ((ClientColumnSample) exact.invoke(manager, 24, 24, 0, 1)).surfaceY());
+            assertEquals(56, manager.gridSampler.sampleAt(24, 24, 0, 1).surfaceY());
             VssLodSampleCache cache = field(manager, "sampleCache"); cache.clear();
-            assertEquals(56, ((ClientColumnSample) exact.invoke(manager, 24, 24, 0, 1)).surfaceY(),
+            assertEquals(56, manager.gridSampler.sampleAt(24, 24, 0, 1).surfaceY(),
                     "fallback must survive eviction of the shared prediction sample cache too");
         }
     }

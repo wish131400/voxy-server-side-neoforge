@@ -8,6 +8,12 @@
 
 编辑文件前退出相应的游戏或服务器；直接编辑的文件没有热重载。支持的在线命令会立即保存配置。
 
+## 线程分配和地形协同
+
+新配置的 `performanceTier` 默认为 `low`（流畅优先），预测工作线程使用逻辑线程数的四分之一，至少 2 个且不超过可用数量。已有档位保留。16 线程机器上，流畅优先使用 4 个，均衡使用 8 个。此额度只管理 VSS 预测及共享并发的任务。选择 `custom` 时才读取 `predictionWorkerThreads`。
+
+独立服务器默认开启地形协同（`enableTerrainHints`）。管理员可用 `/vss 协同 查看`、`/vss 协同 开启` 和 `/vss 协同 关闭`。关闭后客户端自行计算预览，真实区块生成、种子同步与缺失地形估算的独立开关会保留。关闭生成或关闭 `enableMissingTerrainHints` 时只能共享已有数据。
+
 ## 服务端默认值
 
 | 配置 | 默认值 | 允许上限 |
@@ -64,3 +70,11 @@ VSS 真实远景和预测远景的距离设置统一使用区块，最大半径�
 服务端的 `enablePredictionSync` 控制是否发送 `worldgen_profile`。客户端可用 `/vssclient stats details` 查看 `profile`、`tiles`、`pending` 和当前 exact/预测会话状态；地形后端诊断会显示当前 Rust 算法标识或 Java。
 
 预测总开关与暂停加载的区别见 [预测与远景](prediction.md)，缓存位置见 [缓存与排错](cache-and-troubleshooting.md)。
+
+## 卓越前线远景
+
+服务端开启 `farDynamicSyncEnabled`、`farSuperbWarfareSyncEnabled` 和 `farVehicleSyncEnabled`，客户端开启 `farDynamicRendering` 后，支持复用的双端会自动按观察者确认卓越的载具和导弹数据。卓越只同步数据时，VSS 负责显示载具。卓越也负责远景绘制时，VSS 补充轮角和旋翼角。没有实际轮角输入的空车按前后位移估算滚动，侧滑和原地转向可能与真实驾驶有差别。
+
+卓越未发送目标或确认超时后，VSS 会恢复完整更新。弹道亮点由 `farProjectileSyncEnabled` 控制，导弹还受 `farMissileSyncEnabled` 控制。关闭 VSS 弹道不会关闭卓越自身的模型。
+
+管理员运行 `/vss dynamic stats` 可查看累计计数。`vehicleUpdates` 表示完整载具更新，`motionUpdates` 表示单独的轮角和旋翼角更新，`reusedVehicles` 与 `reusedMissiles` 表示复用检查命中的次数。静止目标也会参与检查，因此这两个计数无法直接换算为节省的包数。`estimatedBytes` 是 VSS 动态下行预算估算，未计入卓越同步和客户端发回的确认。

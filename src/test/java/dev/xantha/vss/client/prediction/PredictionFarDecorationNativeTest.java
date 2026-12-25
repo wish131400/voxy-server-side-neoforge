@@ -357,7 +357,7 @@ class PredictionFarDecorationNativeTest {
             var entered=new CountDownLatch(1);var release=new CountDownLatch(1);
             org.mockito.Mockito.doAnswer(invocation->{
                 entered.countDown();assertTrue(release.await(60,TimeUnit.SECONDS));return invocation.callRealMethod();
-            }).when(service).build(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyBoolean(),
+            }).when(service).templatesOnly(org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyBoolean(),
                     org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any());
             field("farDecorations").set(manager,service);
             call(manager,"refreshFarSurfaces",new Class<?>[0]);
@@ -370,14 +370,16 @@ class PredictionFarDecorationNativeTest {
                 }
                 assertEquals(0,entered.getCount(),manager.surfaceDiagnostics());
                 var partial=manager.renderSnapshot().tiles().get(key).data().voxyTile;
-                assertTrue(partial.approximateDecorations());assertFalse(partial.surfaceComplete());
-                assertFalse(partial.features().isEmpty(),"Templates must be published before blocked fallback starts");
+                // The outer band completes directly with templates, without a second exact pass.
+                assertSame(base,partial,"Do not replace the resident terrain until templates are ready");
                 assertFalse(((Set<?>)field("surfaceReady").get(manager)).contains(key));
-                assertEquals(1,((java.util.concurrent.atomic.AtomicInteger)field("activeFarCompletions").get(manager)).get());
+                assertEquals(0,((java.util.concurrent.atomic.AtomicInteger)field("activeFarCompletions").get(manager)).get());
             } finally {release.countDown();}
             finish(manager,key,true);
             var far=manager.renderSnapshot().tiles().get(key).data().voxyTile;
             assertTrue(far.approximateDecorations(),manager.surfaceDiagnostics());
+            assertTrue(far.surfaceComplete());
+            assertFalse(far.features().isEmpty(),"Completed far tile must publish templates");
             var completionCount=service.performanceSnapshot().get("completionBuilds");
             var rawFine=ground(terrain,5120,0,64,1);
             var fine=new PredictionVoxySource.Tile(key,5120,0,64,rawFine.axis(),1,
@@ -398,7 +400,11 @@ class PredictionFarDecorationNativeTest {
             var refined=manager.renderSnapshot().tiles().get(key).data().voxyTile;
             assertEquals(1,refined.decorationStep());assertTrue(refined.surfaceComplete());
             assertFalse(refined.needsDecorationRefinement());
-            assertEquals(completionCount,service.performanceSnapshot().get("completionBuilds"),"Geometric refinement reuses completed fallback");
+            assertEquals(((Number)completionCount).longValue()+1,service.performanceSnapshot().get("completionBuilds"),
+                    "A finer template tile completes exactly once");
+            org.mockito.Mockito.verify(service,org.mockito.Mockito.never()).build(org.mockito.ArgumentMatchers.any(),
+                    org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.anyBoolean(),
+                    org.mockito.ArgumentMatchers.any(),org.mockito.ArgumentMatchers.any());
             assertEquals(far.features().subList(far.cityFeatures()+far.templateFeatures(),far.features().size()),
                     refined.features().subList(refined.cityFeatures()+refined.templateFeatures(),refined.features().size()));
             assertFalse(far.features().subList(far.cityFeatures(),far.cityFeatures()+far.templateFeatures()).equals(

@@ -89,7 +89,6 @@ class PredictionProgressiveLoadingTest {
     @Test void cachedRestoreKeepsEightSlotsAndRefillsWithoutPlannerTicks() throws Exception {
         var config=VSSClientConfig.CONFIG;
         var gate=new CountDownLatch(1);
-        var entered=new CountDownLatch(4);
         ThreadPoolExecutor executor=null;
         try {
             var disk=new PredictionDiskCache(cacheDirectory,123);
@@ -111,7 +110,10 @@ class PredictionProgressiveLoadingTest {
             try (var manager=new PredictionTileManager(Level.OVERWORLD,sampler,budget,disk)) {
                 var field=PredictionTileManager.class.getDeclaredField("cacheExecutor"); field.setAccessible(true);
                 executor=(ThreadPoolExecutor)field.get(manager);
-                for (int i=0;i<4;i++) executor.execute(()->{
+                int workers = executor.getCorePoolSize();
+                assertTrue(workers > 0);
+                var entered = new CountDownLatch(workers);
+                for (int i=0;i<workers;i++) executor.execute(()->{
                     entered.countDown();
                     try { gate.await(); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
                 });

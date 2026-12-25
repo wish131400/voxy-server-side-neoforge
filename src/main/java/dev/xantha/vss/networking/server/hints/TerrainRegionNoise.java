@@ -27,18 +27,33 @@ final class TerrainRegionNoise {
         return this.world == world && this.seed == seed && this.random == random && this.generator == generator;
     }
 
-    // Direct mapped, exact coordinate check. Racing misses may duplicate a sample, never wait on another worker.
+    /** Reuse across batch and region transports only inside the captured noise epoch. */
+    Estimate share(Estimate delegate) {
+        return (x, z) -> point(x, z, delegate);
+    }
+
+    // Two independent slots keep aligned grids from repeatedly displacing each other.
+    // No waiting on another worker, no publication of failures or cancelled partial grids.
     private Point point(int x, int z, Estimate estimate) {
-        int hash = (x >> 2) * 0x9e3779b9 + (z >> 2) * 0x85ebca6b;
-        int index = (hash ^ (hash >>> 16)) & (SIZE - 1);
-        Entry entry = table.get(index);
-        if (entry != null && entry.x == x && entry.z == z) {
+        long hash = it.unimi.dsi.fastutil.HashCommon.mix(((long)x << 32) | (z & 0xffffffffL));
+        int a = (int)hash & (SIZE - 1);
+        Entry first = table.get(a);
+        if (first != null && first.x == x && first.z == z) {
             reused.increment();
-            return entry.point;
+            return first.point;
+        }
+        int b = (int)(hash >>> 32) & (SIZE - 1);
+        Entry second = table.get(b);
+        if (second != null && second.x == x && second.z == z) {
+            reused.increment();
+            return second.point;
         }
         Point value = estimate.at(x, z);
         sampled.increment();
-        if (value != null) table.set(index, new Entry(x, z, value));
+        if (value != null) {
+            int slot = first == null ? a : second == null ? b : hash < 0 ? a : b;
+            table.set(slot, new Entry(x, z, value));
+        }
         return value;
     }
 

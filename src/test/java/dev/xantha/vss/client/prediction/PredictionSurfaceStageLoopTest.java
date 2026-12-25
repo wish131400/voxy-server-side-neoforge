@@ -12,6 +12,26 @@ class PredictionSurfaceStageLoopTest {
     @BeforeAll static void bootstrap() { PredictionNetherDecorationTest.bootstrap(); }
     @AfterAll static void restore() { PredictionNetherDecorationTest.restore(); }
 
+    @Test void decorationReadsSharePostSurfaceVolumeWithoutBiomeWork() {
+        var context = PredictionNetherDecorationTest.sampler(Biomes.CRIMSON_FOREST, false);
+        var built = new java.util.concurrent.atomic.AtomicInteger();
+        try (var stage = new PredictionSurfaceStage(context, (pos, chunk) -> {
+            built.incrementAndGet();
+            chunk.setBlockState(new net.minecraft.core.BlockPos(-1,32,-16),
+                    net.minecraft.world.level.block.Blocks.STONE.defaultBlockState(), false);
+        })) {
+            var page=stage.volumePage(-16,-16);
+            assertSame(page,stage.volumePage(-1,-2));
+            assertEquals(1,built.get());
+            assertNotEquals(ClientColumnSample.NO_BLOCK,page.block(-1,32,-16));
+            for(int z=-16;z<0;z++)for(int x=-16;x<0;x++){
+                var exact=stage.column(x,z);
+                for(int y:new int[]{31,32,33})assertEquals(exact.blockAt(y),page.block(x,y,z));
+            }
+            assertEquals(1,built.get());
+        } finally {context.close();}
+    }
+
     @Test void cancellationDuringChunkBuildLeavesGridUntouched() {
         var context = PredictionNetherDecorationTest.sampler(Biomes.CRIMSON_FOREST, false);
         var current = new AtomicBoolean(true);

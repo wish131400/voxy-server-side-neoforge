@@ -17,6 +17,7 @@ final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
     @Override public ClientColumnSample samplePreview(int x,int z){return PredictionSurfaceRefinement.basic(source.samplePreview(x,z));}
     @Override public ClientColumnSample samplePreview(int x,int z,int step){return PredictionSurfaceRefinement.basic(source.samplePreview(x,z,step));}
     @Override ClientColumnSample sampleInterior(int x,int z){return sample(x,z);}
+    PredictionSurfaceStage.VolumePage volumePage(int x,int z){return surfaces.volumePage(x,z);}
     @Override PredictionColumnVolume exteriorColumn(int x,int z){return surfaces.column(x,z);}
     @Override public int surfaceY(int x,int z){return sample(x,z).surfaceY();}
     @Override public int groundY(int x,int z){return surfaceY(x,z);}

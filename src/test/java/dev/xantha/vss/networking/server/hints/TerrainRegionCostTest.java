@@ -166,4 +166,18 @@ class TerrainRegionCostTest {
         jobs.reset();
         assertNull(jobs.noise());
     }
+
+    @Test void sharedNoiseRetainsExactCoordinatesAndRetriesMissingValues() {
+        var epoch = new TerrainRegionNoise(world, 10L, random, generator);
+        assertFalse(epoch.matches(world, 11L, random, generator));
+        assertFalse(epoch.matches(new Object(), 10L, random, generator));
+        assertFalse(epoch.matches(world, 10L, random, new Object()));
+        assertNull(epoch.share((x,z) -> null).at(-32, 64));
+        var firstPoint = epoch.share(TerrainRegionCostTest::point).at(-32, 64);
+        assertSame(firstPoint, epoch.share((x,z) -> fail()).at(-32, 64));
+        var other = new TerrainRegionNoise(world, 11L, random, generator);
+        assertNull(other.share((x,z) -> null).at(-32, 64));
+        var reused = epoch.share(TerrainRegionCostTest::point);
+        for (int i = -10000; i <= 10000; i++) assertEquals(point(i, i * 32), reused.at(i, i * 32));
+    }
 }

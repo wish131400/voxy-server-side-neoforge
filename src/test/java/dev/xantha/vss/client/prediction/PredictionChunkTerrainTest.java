@@ -34,6 +34,23 @@ class PredictionChunkTerrainTest {
             assertTrue(fast.diagnostics().contains("orderedColumns=0"));
         }
     }
+    @Test void orderedReplayPreservesAllStatesAcrossCellBoundaries() {
+        var access=TerrainPredictionFixtures.access();
+        var c=PredictionJavaExteriorTest.context(PredictionJavaExteriorTest.synthetic(
+                PredictionJavaExteriorTest.orderedLayers(),false));
+        var terrain=new PredictionChunkTerrain(c.generator(),c.random(),c.heights());
+        var pos=new ChunkPos(-3,4);
+        var chunk=new ProtoChunk(pos,UpgradeData.EMPTY,c.heights(),access.registryOrThrow(Registries.BIOME),null);
+        terrain.fill(pos,chunk);
+        assertTrue(terrain.diagnostics().contains("replayedColumns=256"),terrain.diagnostics());
+        var cursor=new BlockPos.MutableBlockPos();
+        for(int z=pos.getMinBlockZ();z<=pos.getMaxBlockZ();z++)for(int x=pos.getMinBlockX();x<=pos.getMaxBlockX();x++){
+            var expected=c.generator().getBaseColumn(x,z,c.heights(),c.random());
+            for(int y=c.heights().getMinBuildHeight();y<c.heights().getMinBuildHeight()+c.heights().getHeight();y++)
+                assertSame(expected.getBlock(y),chunk.getBlockState(cursor.set(x,y,z)));
+        }
+    }
+
     @Test void unknownOrVerticalCacheOrderKeepsOriginalColumnEvaluation() {
         var y=DensityFunctions.yClampedGradient(-64,192,1,-1);
         var context=PredictionJavaExteriorTest.context(PredictionJavaExteriorTest.synthetic(DensityFunctions.cache2d(y),false));

@@ -130,6 +130,8 @@ public final class ClientPredictionState {
                 || payload.dimensions().isEmpty() || payload.registries().length == 0) {
             return;
         }
+        // Login can clear the first tags notification before the initial profile arrives.
+        if (observedBlockTags == null) observedBlockTags = PredictionVoxelCache.currentTagIdentity();
         seed = payload.seed();
         revision = payload.revision();
         Minecraft minecraft = Minecraft.getInstance();
@@ -315,10 +317,11 @@ public final class ClientPredictionState {
         // crosshair. Pick their resident footprint without recomputing density.
         return pickViewFocus((x,z) -> {
             var tile = snapshot.coveringTileAtDetail(Math.floorDiv(x,16), Math.floorDiv(z,16), 0);
-            if (tile == null) return Integer.MIN_VALUE;
+            if (tile == null || tile.samples() == null) return Integer.MIN_VALUE;
             int sx = Math.max(0, Math.min(tile.cellAxis()-1, Math.floorDiv(x-tile.baseBlockX(),tile.spacingBlocks())));
             int sz = Math.max(0, Math.min(tile.cellAxis()-1, Math.floorDiv(z-tile.baseBlockZ(),tile.spacingBlocks())));
             var sample = tile.samples()[sz*(tile.cellAxis()+1)+sx];
+            if (sample == null) return Integer.MIN_VALUE;
             if (sample.hasFluid()) return Math.max(sample.fluidY(), sample.hasSurface() ? sample.surfaceY() : Integer.MIN_VALUE);
             return sample.hasSurface() ? tile.heightAt(x-tile.baseBlockX(),z-tile.baseBlockZ()) : Integer.MIN_VALUE;
         }, origin, direction, range, tanHalfFov, scale, 2.0D);
@@ -428,7 +431,10 @@ public final class ClientPredictionState {
                     look.x(), look.y(), look.z(), minecraft.options.fov().get(),
                     target.width / (double) Math.max(1, target.height)));
             if (manager.usesVoxyRendering())
-                manager.tick(camera.x, camera.y, camera.z, pixelsPerBlock, null, minecraft.options.renderDistance().get() * 16);
+                manager.tick(camera.x, camera.y, camera.z, pixelsPerBlock,
+                        manager.zoomFocus.update(PredictionRenderer.frame(), player.isScoping(),
+                                VSSClientConfig.CONFIG.predictionSpyglassLoading, System.nanoTime(), manager::renderSnapshot),
+                        minecraft.options.renderDistance().get() * 16);
         }
         long now = System.nanoTime();
         requestTimes.forEach((key, started) -> {
@@ -867,7 +873,12 @@ public final class ClientPredictionState {
         clearLevelTracking();
     }
 
-    public static void clear() { VoxyPredictionBridge.reset(); dimensionProfiles.clear(); reset(false); }
+    public static void clear() {
+        observedBlockTags = null;
+        VoxyPredictionBridge.reset();
+        dimensionProfiles.clear();
+        reset(false);
+    }
 
     /** Refresh resource-derived colors; Voxy owns model/atlas and GPU reconstruction. */
     static void resourcesChanged() {
@@ -887,7 +898,14 @@ public final class ClientPredictionState {
         PredictionRenderer.resetOcclusion();
     }
 
+    // Client thread only. Compare the same canonical block tags that key persisted voxels.
+    private static byte[] observedBlockTags;
+
     public static void tagsChanged() {
+        byte[] current = PredictionVoxelCache.currentTagIdentity();
+        if (java.util.Arrays.equals(current, observedBlockTags)) return;
+        observedBlockTags = current;
+        RustWorldgenDocument.invalidateSharedInputs();
         PredictionVegetationTraits.invalidate();
         MANAGERS.values().forEach(PredictionTileManager::invalidateContent);
     }

@@ -46,7 +46,7 @@ class PredictionSurfaceDemandTest {
                 0, 80, 0, 80, 0, 512, -64, 320, true,
                 Collections.nCopies(layout.levelCount(), 16), 0, 0, ClientPredictionState.exactCoverageRemovalRevision(),
                 new PredictionTileManager.RenderSnapshot(Level.OVERWORLD, layout, Map.of(), Map.of()),
-                Map.of(), Set.of(), false, Set.of(), Set.of(), Set.of(), 0, 0,
+                Map.of(), Set.of(), Set.of(), Set.of(), Set.of(), 0, 0,
                 PredictionVisibilityFeedback.Snapshot.EMPTY, Set.of(), Map.of(), Set.of(), Map.of(), Map.of(),
                 new PredictionIdleRefinement(), true, true, false, System.nanoTime(), false);
         var result = PredictionPlanningTestSupport.buildPlan(input);

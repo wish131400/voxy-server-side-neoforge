@@ -90,15 +90,13 @@ final class FreeTerraForgedExteriorOrder {
                 "ShiftA", "ShiftB").contains(simple)) return HORIZONTAL;
         if (vanilla && simple.equals("BeardifierMarker")) return new Info(true, false);
         boolean wrapper = ftf && java.util.Set.of("ConditionalFlatCache", "ClampToNearestUnit", "LinearSplineFunction").contains(simple);
-        if (!type.isRecord() || !(vanilla || wrapper || value instanceof NoiseRouter
+        if (!type.isRecord() || !(vanilla || wrapper || PredictionRawDensity.positionalWrapper(type) || value instanceof NoiseRouter
                 || name.startsWith("net.minecraft.util.CubicSpline$"))) return UNKNOWN;
         Info result = HORIZONTAL;
         for (var component : type.getRecordComponents()) {
             Class<?> field = component.getType();
             if (field.isPrimitive() || field.isEnum() || field == DensityFunction.NoiseHolder.class) continue;
-            var read = component.getAccessor();
-            read.setAccessible(true);
-            result = result.plus(inspect(read.invoke(value), depth + 1));
+            result = result.plus(inspect(PredictionRawDensity.recordValue(value, component), depth + 1));
         }
         if (wrapper && simple.equals("ConditionalFlatCache") && result.vertical) return UNKNOWN;
         if (vanilla && java.util.Set.of("YClampedGradient", "Shift", "WeirdScaledSampler", "BlendDensity").contains(simple))

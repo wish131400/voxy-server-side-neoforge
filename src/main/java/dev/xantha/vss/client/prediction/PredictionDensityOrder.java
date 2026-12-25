@@ -22,7 +22,7 @@ final class PredictionDensityOrder {
         catch (ReflectiveOperationException | RuntimeException unsupported) { return true; }
     }
 
-    /** Only known positional vanilla nodes may retain a mapped NoiseChunk graph. */
+    /** Only known positional nodes may retain a mapped NoiseChunk graph. */
     static boolean canReuseColumnContext(NoiseRouter router) {
         try { return !new PredictionDensityOrder().inspect(router,0).unknown; }
         catch (ReflectiveOperationException | RuntimeException unsupported) { return false; }
@@ -53,21 +53,21 @@ final class PredictionDensityOrder {
         } else {
             Class<?> type=value.getClass(); String name=type.getName(), simple=type.getSimpleName();
             boolean vanilla=name.startsWith("net.minecraft.world.level.levelgen.DensityFunctions$");
-            if(value instanceof DensityFunction && !vanilla) {
+            boolean positional=!vanilla && PredictionRawDensity.positionalWrapper(type);
+            if(value instanceof DensityFunction && !vanilla && !positional) {
                 // BlendedNoise is a pure positional leaf. Compiled/modded graphs
                 // are opaque here and retain the original iterator order.
                 result=name.equals("net.minecraft.world.level.levelgen.synth.BlendedNoise")
                         ? new Info(true,false,false) : UNKNOWN;
             } else if(vanilla && java.util.Set.of("Constant","BlendAlpha","BlendOffset","EndIslandDensityFunction","ShiftA","ShiftB").contains(simple)) {
                 result=PURE;
-            } else if(type.isRecord() && (vanilla || value instanceof NoiseRouter
+            } else if(type.isRecord() && (vanilla || positional || value instanceof NoiseRouter
                     || name.startsWith("net.minecraft.util.CubicSpline$"))) {
                 result=PURE;
                 for(RecordComponent component:type.getRecordComponents()) {
                     Class<?> t=component.getType();
                     if(t.isPrimitive() || t.isEnum() || t==DensityFunction.NoiseHolder.class) continue;
-                    var read=component.getAccessor(); read.setAccessible(true);
-                    result=result.plus(inspect(read.invoke(value),depth+1));
+                    result=result.plus(inspect(PredictionRawDensity.recordValue(value,component),depth+1));
                 }
                 if(vanilla && java.util.Set.of("YClampedGradient","Shift","WeirdScaledSampler","BlendDensity").contains(simple))
                     result=new Info(true,result.ordered,result.unknown);

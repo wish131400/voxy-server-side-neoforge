@@ -14,7 +14,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
  * would copy colour without copying depth into Minecraft's framebuffer.
  */
 @Pseudo
-@Mixin(targets = "me.cortex.voxy.client.core.IrisVoxyRenderPipeline", remap = false)
+@Mixin(targets = {"me.cortex.voxy.client.core.IrisVoxyRenderPipeline",
+        "me.cortex.voxy.client.iris.IrisVoxyRenderPipeline"}, remap = false)
 public abstract class IrisVoxyRenderPipelineDepthMaskMixin {
     @Unique
     private boolean vss$previousDepthMask;

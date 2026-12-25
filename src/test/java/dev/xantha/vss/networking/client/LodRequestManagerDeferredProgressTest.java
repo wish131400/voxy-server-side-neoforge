@@ -9,7 +9,6 @@ import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.SessionConfigS2CPayload;
 import net.minecraft.resources.ResourceLocation;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
-import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
 import java.util.List;
@@ -95,7 +94,7 @@ class LodRequestManagerDeferredProgressTest {
     @Test
     void distantDeferredGenerationIsNotBlockedByOldPredictionFrontier() throws Exception {
         Fixture f = new Fixture();
-        field("softFrontierRadius").setInt(f.manager, 16);
+        f.manager.scan.softFrontierRadius = 16;
         long far = f.defer(40, true);
         assertEquals(1, f.drain(window(2, 0), 96));
         assertEquals(far, f.positions[0]);
@@ -147,7 +146,7 @@ class LodRequestManagerDeferredProgressTest {
     void newReadOnlyColumnUsesSyncQuotaWithoutASeparateCacheProbe() throws Exception {
         Fixture f = new Fixture();
         field("sessionConfig").set(f.manager, config(false));
-        field("orderedOffsetCount").setInt(f.manager, ChebyshevRingOffsets.count(128));
+        f.manager.scan.orderedOffsetCount = ChebyshevRingOffsets.count(128);
         assertEquals(0, f.collect(window(0, 2)));
         assertEquals(1, f.collect(new RequestWindow(1, 0, 0, 0, 0, 0, 0)));
         assertFalse(f.probes[0]);
@@ -205,9 +204,9 @@ class LodRequestManagerDeferredProgressTest {
     void confirmedGenerationRunsBeforeInitialNearSweepFinishes() throws Exception {
         Fixture f = new Fixture();
         long ready = f.defer(3, true);
-        field("orderedOffsetDistance").setInt(f.manager, 128);
-        field("orderedOffsetCount").setInt(f.manager, 257 * 257);
-        assertFalse(field("nearScanCompletedForCurrentOffsets").getBoolean(f.manager));
+        f.manager.scan.orderedOffsetDistance = 128;
+        f.manager.scan.orderedOffsetCount = 257 * 257;
+        assertFalse(f.manager.scan.nearScanCompletedForCurrentOffsets);
         assertEquals(1, f.collect(window(1, 0)));
         assertEquals(ready, f.positions[0]);
         assertTrue(f.allowGeneration[0]);
@@ -216,23 +215,22 @@ class LodRequestManagerDeferredProgressTest {
     @Test
     void walkingPreservesOuterAndIncompleteNearProgressAndAcceptedWork() throws Exception {
         Fixture f = new Fixture();
-        field("orderedOffsetDistance").setInt(f.manager, 128);
-        field("orderedOffsetCount").setInt(f.manager, 257 * 257);
-        field("scanOffsetIndex").setInt(f.manager, 30000);
-        field("nearScanOffsetIndex").setInt(f.manager, 2000);
-        field("presenceAuditOffsetIndex").setInt(f.manager, 18000);
+        f.manager.scan.orderedOffsetDistance = 128;
+        f.manager.scan.orderedOffsetCount = 257 * 257;
+        f.manager.scan.scanOffsetIndex = 30000;
+        f.manager.scan.nearScanOffsetIndex = 2000;
+        f.manager.scan.presenceAuditOffsetIndex = 18000;
         long ready = f.defer(70, true);
         int id = f.tracker.track(ready, true, false, false, 1_000_000_000L, f.now);
-        Method move = LodRequestManager.class.getDeclaredMethod("rebaseScanCursorAfterMove", int.class);
         Method prune = LodRequestManager.class.getDeclaredMethod("pruneStaleGenerationWorkAround", int.class, int.class, int.class);
-        move.setAccessible(true); prune.setAccessible(true);
+        prune.setAccessible(true);
         for (int x = 1; x <= 10; x++) {
-            move.invoke(f.manager, 128);
+            f.manager.scan.rebaseScanCursorAfterMove(128);
             prune.invoke(f.manager, x, 0, 128);
         }
-        assertEquals(30000, field("scanOffsetIndex").getInt(f.manager));
-        assertEquals(2000, field("nearScanOffsetIndex").getInt(f.manager));
-        assertEquals(18000, field("presenceAuditOffsetIndex").getInt(f.manager));
+        assertEquals(30000, f.manager.scan.scanOffsetIndex);
+        assertEquals(2000, f.manager.scan.nearScanOffsetIndex);
+        assertEquals(18000, f.manager.scan.presenceAuditOffsetIndex);
         assertTrue(f.tracker.matches(id, ready));
         assertTrue(f.queue.contains(ready));
         prune.invoke(f.manager, 300, 0, 128);
@@ -247,7 +245,7 @@ class LodRequestManagerDeferredProgressTest {
             long p = PositionUtil.packPosition(x, z);
             f.queue.defer(p); f.misses.add(p);
         }
-        var budget = new LodRequestManager.ScanBudget(4096, Long.MAX_VALUE, () -> 0L);
+        var budget = new ScanBudget(4096, Long.MAX_VALUE, () -> 0L);
         assertEquals(1, f.drain(window(1, 0), 96, budget));
         assertEquals(1, 4096 - budget.remainingCandidates(), "do not detach the next 31 ready requests");
         assertEquals(4095, f.queue.queuedEntries());
@@ -289,8 +287,8 @@ class LodRequestManagerDeferredProgressTest {
     @Test
     void completedInitialNearPassContinuesAtFirstOuterRingWithoutRescanning() throws Exception {
         Fixture f = new Fixture();
-        field("orderedOffsetDistance").setInt(f.manager, 128);
-        field("orderedOffsetCount").setInt(f.manager, 257 * 257);
+        f.manager.scan.orderedOffsetDistance = 128;
+        f.manager.scan.orderedOffsetCount = 257 * 257;
         var known = (it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap) field("columnTimestamps").get(f.manager);
         int radius = dev.xantha.vss.common.VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS;
         for (int x = -radius; x <= radius; x++) for (int z = -radius; z <= radius; z++)
@@ -298,18 +296,18 @@ class LodRequestManagerDeferredProgressTest {
         assertEquals(1, f.collect(window(0, 1)));
         assertEquals(radius + 1, Math.max(Math.abs(PositionUtil.unpackX(f.positions[0])),
                 Math.abs(PositionUtil.unpackZ(f.positions[0]))));
-        assertTrue(field("nearScanCompletedOnce").getBoolean(f.manager));
+        assertTrue(f.manager.scan.nearScanCompletedOnce);
     }
 
     @Test
     void periodicRetryStillRevisitsInnerHolesAfterInitialNearPass() throws Exception {
         Fixture f = new Fixture();
-        field("orderedOffsetDistance").setInt(f.manager, 128);
-        field("orderedOffsetCount").setInt(f.manager, 257 * 257);
-        field("scanOffsetIndex").setInt(f.manager, 257 * 257);
-        field("scanCompletedForCurrentOffsets").setBoolean(f.manager, true);
-        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager, true);
-        field("nearScanCompletedOnce").setBoolean(f.manager, true);
+        f.manager.scan.orderedOffsetDistance = 128;
+        f.manager.scan.orderedOffsetCount = 257 * 257;
+        f.manager.scan.scanOffsetIndex = 257 * 257;
+        f.manager.scan.scanCompletedForCurrentOffsets = true;
+        f.manager.scan.nearScanCompletedForCurrentOffsets = true;
+        f.manager.scan.nearScanCompletedOnce = true;
         assertEquals(1, f.collect(window(0, 1)));
         assertEquals(PositionUtil.packPosition(0, 0), f.positions[0]);
         assertFalse(f.allowGeneration[0], "unknown positions must still probe storage first");
@@ -358,11 +356,11 @@ class LodRequestManagerDeferredProgressTest {
         assertTrue(f.queue.contains(pos));
         assertFalse(f.misses.contains(pos));
         assertEquals(0, f.tracker.size());
-        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager,true);
+        f.manager.scan.nearScanCompletedForCurrentOffsets = true;
         field("requestScanPending").setBoolean(f.manager,false);
         f.manager.onServerAnchor(anchor(0, 0, -1));
         assertTrue(f.manager.updateReadWindow(0, 0, 128));
-        assertFalse(field("nearScanCompletedForCurrentOffsets").getBoolean(f.manager));
+        assertFalse(f.manager.scan.nearScanCompletedForCurrentOffsets);
         assertTrue(field("requestScanPending").getBoolean(f.manager));
         assertEquals(1, f.drain(window(1,1),96));
         assertTrue(f.probes[0]);
@@ -516,11 +514,11 @@ class LodRequestManagerDeferredProgressTest {
     @Test
     void dedicatedDisabledMidBandDoesNotBlockFarReads() throws Exception {
         Fixture f = dedicated(0);
-        field("orderedOffsetDistance").setInt(f.manager, 128);
-        field("orderedOffsetCount").setInt(f.manager, ChebyshevRingOffsets.count(128));
-        field("nearScanCompletedOnce").setBoolean(f.manager, true);
-        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager, true);
-        field("scanOffsetIndex").setInt(f.manager, ChebyshevRingOffsets.firstIndexForRing(33));
+        f.manager.scan.orderedOffsetDistance = 128;
+        f.manager.scan.orderedOffsetCount = ChebyshevRingOffsets.count(128);
+        f.manager.scan.nearScanCompletedOnce = true;
+        f.manager.scan.nearScanCompletedForCurrentOffsets = true;
+        f.manager.scan.scanOffsetIndex = ChebyshevRingOffsets.firstIndexForRing(33);
         RequestWindow far = new RequestWindow(0, 0, 1, 0, 0, 0, 0);
         assertEquals(0, f.collect(far));
         assertEquals(1, f.collect(far));
@@ -531,14 +529,14 @@ class LodRequestManagerDeferredProgressTest {
 
     private static Fixture sharedReads(int midRate) throws Exception {
         Fixture f = dedicated(midRate);
-        field("nextNearAuditNanos").setLong(f.manager, f.now + 5_000_000_000L);
+        f.manager.scan.nextNearAuditNanos = f.now + 5_000_000_000L;
         field("sessionConfig").set(f.manager, new SessionConfigS2CPayload(1, true, 128,
                 VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW, 0, midRate, 4, 2, 0, false, 0L, 1L));
-        field("orderedOffsetDistance").setInt(f.manager, 128);
-        field("orderedOffsetCount").setInt(f.manager, ChebyshevRingOffsets.count(128));
-        field("nearScanCompletedOnce").setBoolean(f.manager, true);
-        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager, true);
-        field("scanOffsetIndex").setInt(f.manager, ChebyshevRingOffsets.firstIndexForRing(33));
+        f.manager.scan.orderedOffsetDistance = 128;
+        f.manager.scan.orderedOffsetCount = ChebyshevRingOffsets.count(128);
+        f.manager.scan.nearScanCompletedOnce = true;
+        f.manager.scan.nearScanCompletedForCurrentOffsets = true;
+        f.manager.scan.scanOffsetIndex = ChebyshevRingOffsets.firstIndexForRing(33);
         return f;
     }
 
@@ -580,25 +578,25 @@ class LodRequestManagerDeferredProgressTest {
     @Test
     void firstNearPassGetsTheLastReadSlotBeforeDistantRetries() throws Exception {
         Fixture f = sharedReads(8);
-        field("nearScanCompletedOnce").setBoolean(f.manager, false);
-        field("nearScanCompletedForCurrentOffsets").setBoolean(f.manager, false);
+        f.manager.scan.nearScanCompletedOnce = false;
+        f.manager.scan.nearScanCompletedForCurrentOffsets = false;
         long retry = f.defer(70, false);
         assertEquals(1, f.collect(RequestWindow.shared(1, 0, 0, 0, 0)));
         assertNotEquals(retry, f.positions[0]);
         assertTrue(f.queue.contains(retry));
-        assertTrue(field("nearScanOffsetIndex").getInt(f.manager) > 0);
+        assertTrue(f.manager.scan.nearScanOffsetIndex > 0);
     }
 
     @Test
     void nearRetriesWinFirstButCannotPermanentlyStarveOuterCursor() throws Exception {
         Fixture f = sharedReads(8);
-        int initial = field("scanOffsetIndex").getInt(f.manager);
+        int initial = f.manager.scan.scanOffsetIndex;
         for (int i = 1; i <= 8; i++) {
             long near = f.defer(i, false);
             assertEquals(1, f.collect(RequestWindow.shared(1, 0, 0, 0, 0)));
             if (i < 8) assertEquals(near, f.positions[0]);
         }
-        assertTrue(field("scanOffsetIndex").getInt(f.manager) > initial);
+        assertTrue(f.manager.scan.scanOffsetIndex > initial);
     }
 
     @Test
@@ -680,14 +678,14 @@ class LodRequestManagerDeferredProgressTest {
         final LodRequestManager manager = new LodRequestManager("deferred-progress-test", tracker);
         final DeferredColumnQueue queue;
         final LongOpenHashSet misses;
-        final long[] positions = new long[96];
-        final boolean[] allowGeneration = new boolean[96];
-        final boolean[] probes = new boolean[96];
+        final long[] positions = manager.requestBuffers.positions;
+        final boolean[] allowGeneration = manager.requestBuffers.allowGeneration;
+        final boolean[] probes = manager.requestBuffers.cacheProbe;
         long now = System.nanoTime();
 
         Fixture() throws Exception {
             field("sessionConfig").set(manager, config(true));
-            field("softFrontierRadius").setInt(manager, 128);
+            manager.scan.softFrontierRadius = 128;
             queue = (DeferredColumnQueue) field("deferredColumns").get(manager);
             queue.recenter(0, 0);
             misses = (LongOpenHashSet) field("diskMissedColumns").get(manager);
@@ -700,41 +698,23 @@ class LodRequestManagerDeferredProgressTest {
             return packed;
         }
 
-        @SuppressWarnings({"unchecked", "rawtypes"})
         int drain(RequestWindow window, int limit) throws Exception {
-            Class<?> budgetClass = Class.forName(LodRequestManager.class.getName() + "$ScanBudget");
-            Constructor<?> constructor = budgetClass.getDeclaredConstructor(int.class, long.class);
-            constructor.setAccessible(true);
-            Object budget = constructor.newInstance(4096, System.nanoTime() + 60_000_000_000L);
-            return drain(window, limit, (LodRequestManager.ScanBudget) budget);
+            return drain(window, limit, new ScanBudget(4096, System.nanoTime() + 60_000_000_000L, System::nanoTime));
         }
 
-        int collect(RequestWindow window) throws Exception {
+        int collect(RequestWindow window) {
             return collect(window, 96);
         }
 
-        int collect(RequestWindow window, int maxCount) throws Exception {
-            Method collect = LodRequestManager.class.getDeclaredMethod("collectRequests",
-                    int.class, int.class, int.class, int.class, int[].class, long[].class, long[].class,
-                    boolean[].class, boolean[].class, int.class, RequestWindow.class,
-                    long.class, LodRequestManager.ScanBudget.class);
-            collect.setAccessible(true);
-            return (int) collect.invoke(manager, 0, 0, 128, 0, new int[96], positions, new long[96],
-                    allowGeneration, probes, maxCount, window, now,
-                    new LodRequestManager.ScanBudget(10000, Long.MAX_VALUE, () -> 0L));
+        int collect(RequestWindow window, int maxCount) {
+            return manager.scan.collectRequests(0, 0, 128, 0, maxCount, window, now,
+                    new ScanBudget(10000, Long.MAX_VALUE, () -> 0L));
         }
 
-        @SuppressWarnings({"unchecked", "rawtypes"})
-        int drain(RequestWindow window, int limit, LodRequestManager.ScanBudget budget) throws Exception {
-            Class<?> budgetClass = LodRequestManager.ScanBudget.class;
-            Method drain = LodRequestManager.class.getDeclaredMethod("drainDeferredColumns",
-                    int.class, int.class, int.class, int.class, int[].class, long[].class, long[].class,
-                    boolean[].class, boolean[].class, int.class, int.class, RequestWindow.class,
-                    long.class, budgetClass);
-            drain.setAccessible(true);
+        int drain(RequestWindow window, int limit, ScanBudget budget) throws Exception {
             int x = field("lastPlayerChunkX").getInt(manager);
-            return (int) drain.invoke(manager, x == Integer.MIN_VALUE ? 0 : x, 0, 128, 0, new int[96], positions, new long[96],
-                    allowGeneration, probes, 0, limit, window, now, budget);
+            return manager.scan.drainDeferredColumns(x == Integer.MIN_VALUE ? 0 : x, 0, 128, 0,
+                    0, limit, window, now, budget);
         }
     }
 }

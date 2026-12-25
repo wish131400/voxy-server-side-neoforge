@@ -125,6 +125,26 @@ public class VSSServerConfig extends JsonConfig {
     public boolean dirtyVersionCacheEnabled = true;
     public int dirtyVersionCacheMaxEntries = 100000;
     public int dirtyVersionCacheRetentionSeconds = 43200;
+    public boolean farDynamicSyncEnabled = true;
+    public int farDynamicDistanceChunks = 128;
+    public double farDynamicBandwidthMbps = 1.0;
+    public boolean farVehicleSyncEnabled = true;
+    public boolean farUnoccupiedVehicleSync = true;
+    public int farVehicleMaxVisible = 64;
+    public boolean farVehicleInterpolation = true;
+    public boolean farSuperbWarfareSyncEnabled = true;
+    public boolean farProjectileSyncEnabled = true;
+    public boolean farBulletSyncEnabled = false;
+    public boolean farMissileSyncEnabled = true;
+    public int farProjectileMaxVisible = 128;
+    public boolean farSableSyncEnabled = true;
+    public int farSableMaxVisible = 16;
+    public boolean farExplosionSyncEnabled = true;
+    public double farExplosionMinRadius = 2.0;
+    public int farExplosionMaxVisible = 32;
+    public boolean farExplosionSmokeEnabled = true;
+    public boolean farTerrainDamagePriority = true;
+    public int farTerrainDamageMergeTicks = 6;
     public boolean farPlayerSyncEnabled = true;
     public int farPlayerSyncIntervalTicks = 10;
     public boolean enableColumnCache = true;
@@ -136,7 +156,7 @@ public class VSSServerConfig extends JsonConfig {
     /** Send the VSS worldgen profile used by the client-side prediction sampler. */
     @SerializedName("enablePredictionSync")
     public boolean enablePredictionSync = true;
-    public boolean enableTerrainHints = true;
+    public volatile boolean enableTerrainHints = true;
     public boolean enableMissingTerrainHints = true;
     public int persistentColumnCacheMaxMiB = 10240;
     public int persistentColumnCacheRetentionDays = 7;
@@ -204,7 +224,7 @@ public class VSSServerConfig extends JsonConfig {
         help.put("preloadCacheMaxPercent", "未被实时请求使用的预加载项最多占缓存比例；默认 25%；范围 0-50。");
         help.put("enablePersistentColumnCache", "是否启用世界持久化 .vcl 缓存；默认 true。");
         help.put("enableNetworkColumnCompression", "是否压缩网络 LOD 数据；默认 true。");
-        help.put("enableTerrainHints", "按客户端缺失网格共享主世界粗预览提示；不替代真实区块，启用列过滤时关闭。");
+        help.put("enableTerrainHints", "独立服务器地形协同开关，默认 true。用 /vss coop enable 或 disable 切换。关闭后客户端自行计算预览，真实区块同步和生成设置保持不变。启用列过滤时不可用。");
         help.put("enableMissingTerrainHints", "空闲时为缺少真实数据的远处主世界预览网格估算高度、水面和生物群系；不读取未知存档、不生成区块。");
         help.put("enablePredictionSync", "是否同步种子和维度生成元数据，让客户端生成远处预测地形；默认 true。");
         help.put("persistentColumnCacheMaxMiB", "持久化列缓存大小，单位 MiB；默认 10240（10 GiB）；范围 64-65536。");
@@ -282,6 +302,14 @@ public class VSSServerConfig extends JsonConfig {
         dirtyBroadcastIntervalTicks = clamp(dirtyBroadcastIntervalTicks, MIN_DIRTY_BROADCAST_INTERVAL_TICKS, MAX_DIRTY_BROADCAST_INTERVAL_TICKS);
         dirtyVersionCacheMaxEntries = clamp(dirtyVersionCacheMaxEntries, 1, 5000000);
         dirtyVersionCacheRetentionSeconds = clamp(dirtyVersionCacheRetentionSeconds, 60, 604800);
+        farDynamicDistanceChunks = clamp(farDynamicDistanceChunks, 1, 512);
+        farDynamicBandwidthMbps = Double.isFinite(farDynamicBandwidthMbps) ? Math.max(0.01, Math.min(16, farDynamicBandwidthMbps)) : 1;
+        farExplosionMinRadius = Double.isFinite(farExplosionMinRadius) ? Math.max(0, Math.min(128, farExplosionMinRadius)) : 2;
+        farVehicleMaxVisible = clamp(farVehicleMaxVisible, 1, 128);
+        farProjectileMaxVisible = clamp(farProjectileMaxVisible, 1, 256);
+        farExplosionMaxVisible = clamp(farExplosionMaxVisible, 1, 64);
+        farSableMaxVisible = clamp(farSableMaxVisible, 1, 32);
+        farTerrainDamageMergeTicks = clamp(farTerrainDamageMergeTicks, 1, 40);
         farPlayerSyncIntervalTicks = clamp(farPlayerSyncIntervalTicks, 1, 100);
         columnCacheMaxEntries = clamp(columnCacheMaxEntries, 1, 100000);
         columnCacheMaxBytes = clamp(columnCacheMaxBytes, 1 * BYTES_PER_MIB, 512 * BYTES_PER_MIB);

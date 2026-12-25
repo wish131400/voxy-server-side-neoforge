@@ -94,6 +94,22 @@ final class PredictionTileStates<K> {
             index.remove(slot.key(),slot);page.slots.set(offset,null);free.add(slot.index());
         }
     }
+    /** Release a family of pending flags with one index lookup and one monitor entry. */
+    synchronized void clearFlags(K key, long mask, int last) {
+        var slot = index.get(key);
+        if (slot == null) return;
+        long active = slot.page().states.get(slot.offset()) & mask & ((1L << flagCount) - 1);
+        // The last flag guards admission for lock-free observers.
+        boolean release = (active & (1L << last)) != 0;
+        active &= ~(1L << last);
+        while (active != 0) {
+            int column = Long.numberOfTrailingZeros(active);
+            membership(slot, column, false);
+            active &= active - 1;
+        }
+        if (release) membership(slot, last, false);
+    }
+
     private synchronized boolean add(K key,int column) {
         var slot=slot(key);if(present(slot,column))return false;
         membership(slot,column,true);return true;
@@ -207,6 +223,9 @@ final class PredictionTileStates<K> {
         public int size(){return counts.get(flagCount+column);}
         public boolean containsKey(Object key){return present(index.get(key),flagCount+column);}
         public Long get(Object key){return value(key,column);}
+        // Null is never a stored timestamp. A second containsKey lookup can see a
+        // recreated field after get returned null and incorrectly return null.
+        public Long getOrDefault(Object key,Long fallback){Long current=value(key,column);return current==null?fallback:current;}
         public Long put(K key,Long value){return PredictionTileStates.this.put(key,column,Objects.requireNonNull(value));}
         public Long remove(Object key){synchronized(PredictionTileStates.this) {Long old=get(key);if(old!=null)PredictionTileStates.this.remove(key,flagCount+column,null);return old;}}
         public boolean remove(Object key,Object value){synchronized(PredictionTileStates.this) {Long old=get(key);if(old==null || !old.equals(value))return false;remove(key);return true;}}

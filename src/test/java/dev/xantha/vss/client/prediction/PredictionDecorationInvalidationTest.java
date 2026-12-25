@@ -132,11 +132,15 @@ class PredictionDecorationInvalidationTest {
         assertEquals(104, level.getHeight(Heightmap.Types.WORLD_SURFACE, 0, 0));
         var field = PredictionDecorationLevel.class.getDeclaredField("columnQueryVersions");
         field.setAccessible(true);
+        // Allocated lazily by the first write; keep the target column untouched.
+        level.beginFeature();
+        level.setBlock(new BlockPos(1, 172, 1), Blocks.STONE.defaultBlockState(), 0, 0);
+        level.endFeature(false);
         int[] versions = (int[]) field.get(level);
         versions[32 * 80 + 32] = -1;
         level.beginFeature();
         level.setBlock(new BlockPos(0, 180, 0), Blocks.STONE.defaultBlockState(), 0, 0);
-        assertEquals(0, versions[32 * 80 + 32]);
+        assertEquals(1, versions[32 * 80 + 32], "zero is reserved for untouched columns");
         assertEquals(181, level.getHeight(Heightmap.Types.WORLD_SURFACE, 0, 0));
         level.endFeature(false);
         assertEquals(104, level.getHeight(Heightmap.Types.WORLD_SURFACE, 0, 0));

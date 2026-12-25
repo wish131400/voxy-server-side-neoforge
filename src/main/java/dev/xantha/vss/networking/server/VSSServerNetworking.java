@@ -1,5 +1,6 @@
 package dev.xantha.vss.networking.server;
 
+import dev.xantha.vss.networking.server.compat.DcSharpConsent;
 import dev.xantha.vss.networking.server.hints.TerrainHintService;
 import dev.xantha.vss.networking.server.sending.ColumnDeliveryService;
 import dev.xantha.vss.networking.server.session.PlayerSessionLookup;
@@ -329,8 +330,18 @@ public final class VSSServerNetworking {
         CONTROL_MESSAGE_HANDLER.handleRegionPresence(player, payload);
     }
 
+    public static int retryBlockedGeneration(ServerPlayer requester) {
+        var server = requester.serverLevel().getServer();
+        var id = requester.getUUID();
+        return GENERATION_SERVICE.retryWaitingTickets(server, () -> {
+            var player = server.getPlayerList().getPlayer(id);
+            if (player != null) DcSharpConsent.resumed(player);
+        });
+    }
+
     @SubscribeEvent
     public static void onPlayerLogin(PlayerEvent.PlayerLoggedInEvent event) {
+        if (event.getEntity() instanceof ServerPlayer owner && !isServerStopping()) DcSharpConsent.login(owner);
         if (event.getEntity() instanceof ServerPlayer player && !isServerStopping()
                 && player.connection.hasChannel(HandshakeRequestS2CPayload.TYPE)) {
             VSSNetworking.sendToPlayer(player, new HandshakeRequestS2CPayload());
@@ -362,6 +373,7 @@ public final class VSSServerNetworking {
             SESSION_MANAGER.forgetWorldgenProfile(player.getUUID());
             LostCityHintService.forgetPlayer(player.getUUID());
             dev.xantha.vss.networking.server.session.StructureTemplateService.forgetPlayer(player.getUUID());
+            DcSharpConsent.logout(player);
             SERVER_RUNTIME.onPlayerLogout(player);
         }
     }
@@ -431,6 +443,7 @@ public final class VSSServerNetworking {
         logLodTraffic(event.getServer(), true);
         LostCityHintService.stop();
         TerrainHintService.reset();
+        DcSharpConsent.stop();
         SERVER_RUNTIME.onServerStopping(event.getServer());
         SESSION_MANAGER.clearWorldgenProfiles();
     }

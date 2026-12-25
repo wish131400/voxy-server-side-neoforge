@@ -29,7 +29,15 @@ class PredictionVoxelCacheIntegrationTest {
         restoreComplete(true);
     }
 
+    @Test void earlySamplerRestoresTemplatesWithoutPreloadOrGeneration() throws Exception {
+        restoreComplete(true, true);
+    }
+
     private void restoreComplete(boolean templates) throws Exception {
+        restoreComplete(templates, false);
+    }
+
+    private void restoreComplete(boolean templates, boolean early) throws Exception {
         var key=new PredictionTileKey(PROFILE.levelKey(),-1,-1,1);
         var original=PredictionVoxelCacheTest.tile(key,64,true);
         if (templates) {
@@ -38,7 +46,8 @@ class PredictionVoxelCacheIntegrationTest {
                     v.step(),v.columns(),v.features(),v.terrainBytes(),true,1,null,true);
             original.data().completedTemplates = true;
         }
-        var calls=new AtomicInteger();var sampler=sampler(calls,templates);
+        var calls = new AtomicInteger();
+        ClientTerrainSampler sampler = early ? PredictionCacheStartupTest.cacheSampler(PROFILE) : sampler(calls, templates);
         int value = 3 | PredictionVegetation.runtimeSettings(PROFILE.dimension());
         try(var cache=new PredictionDiskCache(directory,77);var lease=cache.lease(PredictionDiskCache.Key.voxels(-1,-1,1))) {
             assertTrue(cache.writeVoxelsLater(lease,original,value,PredictionVoxelCache.identity(sampler)).get(5,TimeUnit.SECONDS));
@@ -47,7 +56,7 @@ class PredictionVoxelCacheIntegrationTest {
         try(var cache=new PredictionDiskCache(directory,77);var manager=new PredictionTileManager(PROFILE.levelKey(),sampler,budget,cache,
                 new PredictionCpuBudget(()->1, System::nanoTime))) {
             setup(manager,key,32);
-            if (templates) field("nearPreload").set(manager,new PredictionNearPreload(0,0,16));
+            // No real-chunk generation session: stored templates must still be reusable.
             cache.probeTerrain(List.of(PredictionDiskCache.Key.terrain(-1,-1,1)));cache.flush();
             enqueue(manager,key,true);await(manager);
             var restored=manager.readyTiles().iterator().next();

@@ -36,6 +36,24 @@ final class PredictionRawDensity {
         return ((Number) recordValue(noise, parts[index])).doubleValue();
     }
 
+    // Only the positional Tectonic records with these exact input contracts are
+    // understood. Inspect both config branches and both shifts; neither record
+    // is a blanket guarantee of horizontal, native or reorderable evaluation.
+    static boolean positionalWrapper(Class<?> type) {
+        if (!type.isRecord() || !DensityFunction.class.isAssignableFrom(type)) return false;
+        String name = type.getName();
+        boolean config = name.equals("dev.worldgen.tectonic.worldgen.ConfigDensityFunction");
+        if (!config && !name.equals("dev.worldgen.tectonic.worldgen.ErosionNoiseDensityFunction")) return false;
+        var parts = type.getRecordComponents();
+        if (parts.length != 3) return false;
+        Class<?> child = config ? Holder.class : DensityFunction.class;
+        return parts[0].getType() == (config ? String.class : DensityFunction.NoiseHolder.class)
+                && parts[1].getType() == child && parts[2].getType() == child
+                && parts[0].getName().equals(config ? "option" : "noise")
+                && parts[1].getName().equals(config ? "trueArgument" : "shiftX")
+                && parts[2].getName().equals(config ? "falseArgument" : "shiftZ");
+    }
+
     static Object recordValue(Object record, RecordComponent part) throws ReflectiveOperationException {
         var read = part.getAccessor();
         if (read != null) {

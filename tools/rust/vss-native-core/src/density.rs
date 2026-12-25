@@ -12,6 +12,8 @@ use serde_json::Value;
 use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet};
 mod arithmetic_plan;
+mod dense_cell;
+mod preview_sign;
 mod shared_corners;
 #[cfg(test)]
 mod dependency_tests;

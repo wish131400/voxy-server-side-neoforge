@@ -31,6 +31,31 @@ public final class DirtyColumnBroadcaster {
     private static final Map<Level, LongOpenHashSet> DIRTY = new HashMap<>();
     private static final Map<ResourceLocation, Long2LongLinkedOpenHashMap> DIRTY_VERSIONS = new HashMap<>();
     private static int tickCounter;
+    private static final Map<ServerLevel, Map<Long, Long>> IMPACTS = new java.util.WeakHashMap<>();
+
+    public static synchronized void impact(ServerLevel level, int x, int z, int radius) {
+        Map<Long, Long> pending = IMPACTS.computeIfAbsent(level, key -> new HashMap<>());
+        long due = level.getGameTime() + VSSServerConfig.CONFIG.farTerrainDamageMergeTicks;
+        for (int i = (x - radius) >> 4; i <= (x + radius) >> 4 && pending.size() < 4096; i++)
+            for (int j = (z - radius) >> 4; j <= (z + radius) >> 4 && pending.size() < 4096; j++)
+                pending.putIfAbsent(PositionUtil.packPosition(i, j), due);
+    }
+
+    // Drain only columns actually changed by the game. Later shell damage stays on the normal path.
+    private static long[] dueImpacts(ServerLevel level, LongOpenHashSet positions) {
+        Map<Long, Long> pending = IMPACTS.get(level);
+        if (pending == null) return new long[0];
+        LongOpenHashSet ready = new LongOpenHashSet();
+        var it = pending.entrySet().iterator();
+        while (it.hasNext() && ready.size() < VSSConstants.MAX_DIRTY_COLUMN_POSITIONS) {
+            var e = it.next();
+            if (level.getGameTime() < e.getValue()) continue;
+            if (positions != null && positions.remove(e.getKey().longValue())) ready.add(e.getKey().longValue());
+            it.remove();
+        }
+        if (pending.isEmpty()) IMPACTS.remove(level);
+        return ready.toLongArray();
+    }
     private static int cleanupTickCounter;
 
     private DirtyColumnBroadcaster() {
@@ -38,6 +63,7 @@ public final class DirtyColumnBroadcaster {
 
     public static synchronized void tick(MinecraftServer server) {
         if (!VSSServerNetworking.hasRegisteredPlayers()) {
+            IMPACTS.clear();
             DIRTY.clear();
             tickCounter = 0;
             cleanupDirtyVersionCache(VSSConstants.epochMillis());
@@ -50,14 +76,16 @@ public final class DirtyColumnBroadcaster {
         }
 
         int interval = VSSServerConfig.CONFIG.dirtyBroadcastIntervalTicks;
-        if (++tickCounter < interval) {
-            return;
-        }
-        tickCounter = 0;
+        boolean regular = ++tickCounter >= interval;
+        if (regular) tickCounter = 0;
+        if (!regular && IMPACTS.isEmpty()) return;
 
         for (ServerLevel level : server.getAllLevels()) {
             LongOpenHashSet positions = DIRTY.get(level);
-            if (positions == null || positions.isEmpty()) {
+            long[] urgent = dueImpacts(level, positions);
+            if (urgent.length != 0) broadcastChanged(level, urgent);
+            if (positions != null && positions.isEmpty()) DIRTY.remove(level);
+            if (!regular || positions == null || positions.isEmpty()) {
                 continue;
             }
             if (!VSSServerNetworking.hasRegisteredPlayers(level)) {
@@ -68,6 +96,12 @@ public final class DirtyColumnBroadcaster {
             if (positions.isEmpty()) {
                 DIRTY.remove(level);
             }
+            broadcastChanged(level, packed);
+        }
+    }
+
+    private static void broadcastChanged(ServerLevel level, long[] packed) {
+        if (VSSServerNetworking.hasRegisteredPlayers(level)) {
             long[] timestamps = dirtyTimestamps(level, packed);
             DirtyBatchIndex dirtyIndex = DirtyBatchIndex.of(packed, timestamps);
             for (ServerPlayer player : level.players()) {
@@ -84,6 +118,7 @@ public final class DirtyColumnBroadcaster {
     }
 
     public static synchronized void clear() {
+        IMPACTS.clear();
         DIRTY.clear();
         DIRTY_VERSIONS.clear();
         tickCounter = 0;

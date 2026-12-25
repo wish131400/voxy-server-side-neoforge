@@ -24,11 +24,15 @@ class PredictionCachePublicationRepairTest {
         for(int i=0;i<columns.length;i++)columns[i]=new Column(List.of(
                 new Run(-64,4+random.nextInt(27),Blocks.STONE.defaultBlockState())),"minecraft:plains");
         try(var source=new PredictionVoxySource(32768,256L*1024)) {
-            for(int x=0;x<2;x++)source.put(new Tile(
+            // Packed sections can fit several copies into 256 KiB. Fill the byte
+            // budget before requesting the last section, independently of compression.
+            int last = 96;
+            for(int x=0;x<=last;x++)source.put(new Tile(
                     new PredictionTileManager.PredictionTileKey(Level.OVERWORLD,x*2,0,0),
                     x*128,0,64,64,1,columns,List.of(),4096,true,0));
-            long old=VoxyPredictionBridge.position(0,0,0,0),recent=VoxyPredictionBridge.position(0,4,0,0);
+            long old=VoxyPredictionBridge.position(0,0,0,0),recent=VoxyPredictionBridge.position(0,last*4,0,0);
             source.mappedSection(old,mapper);source.mappedSection(old,mapper);
+            for (int x=1;x<last;x++) source.mappedSection(VoxyPredictionBridge.position(0,x*4,0,0),mapper);
             var data=source.mappedSection(recent,mapper);
             long builds=(long)source.diagnostics().get("sectionBuilds");
             for(int i=0;i<20;i++)assertSame(data,source.mappedSection(recent,mapper));

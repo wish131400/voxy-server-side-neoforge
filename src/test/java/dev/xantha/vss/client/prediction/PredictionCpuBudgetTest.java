@@ -8,6 +8,32 @@ import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
 
 class PredictionCpuBudgetTest {
+    @Test void automaticPresetsYieldUnderSustainedProcessLoadAndRecoverWithoutCancelling() {
+        for (var tier : PredictionPerformanceProfile.values()) {
+            var policy = new PredictionHeadroom();
+            long step = 500_000_000L;
+            int workers = tier == PredictionPerformanceProfile.LOW ? 4 : 8;
+            for (int i = 0; i <= 16; ++i) {
+                policy.sample(workers, tier, i * step, i * step * 15, 16);
+                if (i <= 1) assertEquals(workers, policy.limit());
+            }
+            assertEquals(tier == PredictionPerformanceProfile.LOW ? 1 :
+                    tier == PredictionPerformanceProfile.MEDIUM ? 2 : workers, policy.limit());
+            for (int i = 17; i <= 48; ++i) policy.sample(workers, tier, i * step, 16 * step * 15, 16);
+            assertEquals(workers, policy.limit());
+        }
+        var budget = PredictionCpuBudget.fixed(4);
+        try (var first = budget.tryReserve(true, 1)) {
+            assertNotNull(first);
+            assertNull(budget.tryReserve(true, 1));
+            try (var lease = first.acquire(true)) {
+                assertNotNull(lease);
+                assertNull(budget.tryReserve(true, 1));
+            }
+        }
+        try (var next = budget.tryReserve(true, 1)) { assertNotNull(next); }
+    }
+
     @Test void waitingRealGenerationGetsHeadroomWhenContinuousPredictionFinishes() {
         var e=new Environment();var leases=new ArrayList<PredictionCpuBudget.Lease>();
         try {

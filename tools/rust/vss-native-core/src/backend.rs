@@ -1227,9 +1227,9 @@ impl World {
                 let col = {
                     let _prof =
                         crate::prof::Scope::new(&crate::prof::SURFACE.neighbour_column);
-                    job.column(xx, zz)?
+                    job.column_view(xx, zz)?
                 };
-                for (i, b) in col.blocks.into_iter().enumerate() {
+                for (i, b) in col.blocks.iter().copied().enumerate() {
                     v.set([xx, t.min_y + i as i32, zz], self.base_ids[b as usize]);
                 }
             }

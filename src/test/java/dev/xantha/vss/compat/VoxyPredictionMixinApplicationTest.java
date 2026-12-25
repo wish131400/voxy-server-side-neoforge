@@ -61,7 +61,7 @@ class VoxyPredictionMixinApplicationTest {
         var config = """
             {"required":true,"minVersion":"0.8","package":"dev.xantha.vss.mixin",
              "plugin":"dev.xantha.vss.mixin.voxy.VoxyPredictionPlugin",
-             "compatibilityLevel":"JAVA_17","client":["voxy.PredictionVoxyMeshSourceMixin",
+             "compatibilityLevel":"JAVA_17","client":["voxy.VoxyColdSectionMixin","voxy.VoxyResidencyMixin","voxy.VoxyQuadUploadMixin","voxy.PredictionVoxyMeshSourceMixin",
              "voxy.PredictionVoxyNeighborSourceMixin","voxy.PredictionVoxyWorldEventMixin","voxy.PredictionVoxyDetailMixin","voxy.PredictionVoxyTraversalShaderMixin",
              "voxy.PredictionVoxyNodeCommitMixin",
              "voxy.StrictVoxyMeshWorkMixin","voxy.StrictVoxyVisibilityMixin","voxy.StrictVoxyUploadMixin",
@@ -72,12 +72,40 @@ class VoxyPredictionMixinApplicationTest {
         assertTrue(dev.xantha.vss.mixin.voxy.VoxyPredictionPlugin.supports(name -> harness.getClassNode(name)), "Native render contract");
         harness.initialize();
         com.llamalad7.mixinextras.MixinExtrasBootstrap.init();
+        for (String suffix : new String[]{"common.world.WorldSection","common.world.ActiveSectionTracker",
+                "client.core.rendering.hierachical.AsyncNodeManager$ComputeMemoryCopy"}) {
+            var target = new ClassNode();
+            new ClassReader(harness.apply("me.cortex.voxy." + suffix)).accept(target,0);
+            for (var method : target.methods) new Analyzer<>(new BasicVerifier()).analyze(target.name,method);
+            var hooks = target.methods.stream().flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(),false))
+                    .filter(i -> i instanceof MethodInsnNode c && (c.owner.equals("dev/xantha/vss/compat/VoxyNativeCache")
+                            || c.owner.equals("dev/xantha/vss/compat/VoxyBufferResidency")))
+                    .map(i -> ((MethodInsnNode)i).name).collect(java.util.stream.Collectors.toSet());
+            if (suffix.endsWith("WorldSection")) {
+                assertTrue(target.fields.stream().anyMatch(f -> f.desc.equals("Ldev/xantha/vss/compat/VoxyNativeCache$Job;")
+                        && (f.access & org.objectweb.asm.Opcodes.ACC_VOLATILE) != 0));
+                assertEquals(2, target.methods.stream().filter(m -> m.name.equals("vss$job")).count());
+            }
+            assertEquals(suffix.endsWith("WorldSection") ? java.util.Set.of("restore","discard") :
+                    java.util.Set.of(suffix.endsWith("Tracker") ? "cool" : "reset"), hooks, suffix);
+        }
+        for (String suffix : new String[]{"section.geometry.BasicAsyncGeometryManager", "section.backend.mdic.MDICSectionRenderer"}) {
+            var uploaded = new ClassNode();
+            new ClassReader(harness.apply("me.cortex.voxy.client.core.rendering." + suffix)).accept(uploaded, 0);
+            for (var method : uploaded.methods) new Analyzer<>(new BasicVerifier()).analyze(uploaded.name, method);
+            boolean hooked = uploaded.methods.stream().flatMap(method -> java.util.stream.StreamSupport.stream(
+                    method.instructions.spliterator(), false)).anyMatch(ins -> ins instanceof MethodInsnNode call
+                    && call.owner.equals("dev/xantha/vss/compat/VoxyQuadCompression"));
+            System.out.println("QUAD_HOOK " + suffix + " " + hooked);
+        }
         var shaderLoader=new ClassNode();
         new ClassReader(harness.apply("me.cortex.voxy.client.core.gl.shader.ShaderLoader")).accept(shaderLoader,0);
         assertTrue(shaderLoader.methods.stream().flatMap(m->java.util.stream.StreamSupport.stream(m.instructions.spliterator(),false))
                 .anyMatch(i->i instanceof MethodInsnNode call && call.owner.equals("dev/xantha/vss/compat/VoxyPredictionBridge") && call.name.equals("patchSubdivisionRequests")));
         assertTrue(shaderLoader.methods.stream().flatMap(m->java.util.stream.StreamSupport.stream(m.instructions.spliterator(),false))
                 .anyMatch(i->i instanceof MethodInsnNode call && call.owner.equals("dev/xantha/vss/compat/VoxyTraversalShader")));
+        assertTrue(shaderLoader.methods.stream().flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
+                .anyMatch(i -> i instanceof MethodInsnNode call && call.owner.equals("dev/xantha/vss/compat/VoxyQuadShaders") && call.name.equals("patch")));
         var traversal=new ClassNode();
         new ClassReader(harness.apply("me.cortex.voxy.client.core.rendering.hierachical.HierarchicalOcclusionTraverser")).accept(traversal,0);
         for(MethodNode method:traversal.methods)new Analyzer<>(new BasicVerifier()).analyze(traversal.name,method);
@@ -87,6 +115,15 @@ class VoxyPredictionMixinApplicationTest {
                     : name.startsWith("../") ? "me.cortex.voxy.client.core.rendering.hierachical."+name.substring(name.lastIndexOf('/')+1)
                     : "me.cortex.voxy.client.core.rendering.building."+name;
             new ClassReader(harness.apply(target)).accept(node,0);
+            if (name.equals("../hierachical/AsyncNodeManager")) {
+                for (String hook : new String[]{"publish","applied"})
+                    assertTrue(node.methods.stream().flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(),false))
+                            .anyMatch(i -> i instanceof MethodInsnNode c && c.owner.equals("dev/xantha/vss/compat/VoxyBufferResidency")
+                                    && c.name.equals(hook)),hook);
+                boolean attached = node.methods.stream().flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
+                        .anyMatch(i -> i instanceof MethodInsnNode call && call.owner.equals("dev/xantha/vss/compat/VoxyQuadCompression") && call.name.equals("attach"));
+                System.out.println("QUAD_HOOK hierachical.AsyncNodeManager " + attached);
+            }
             if (name.equals("VoxyRenderSystem")) {
                 assertTrue(node.methods.stream().flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
                         .anyMatch(i -> i instanceof MethodInsnNode call && call.owner.equals("dev/xantha/vss/compat/VoxyPredictionBridge")

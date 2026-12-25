@@ -37,14 +37,12 @@ class PredictionPreviewDemandTest {
             var desired = PredictionTileManager.class.getDeclaredField("desiredKeys");
             desired.setAccessible(true);
             ((Set<PredictionTileKey>) desired.get(manager)).add(key);
-            var anticipate = PredictionTileManager.class.getDeclaredMethod("anticipatePreviews", long.class);
-            anticipate.setAccessible(true);
             calls.set(0);
-            anticipate.invoke(manager, System.nanoTime());
+            manager.previews.anticipatePreviews(System.nanoTime());
             assertEquals(0, calls.get());
             var sent = new ArrayList<TerrainDemandC2SPayload>();
             PredictionTerrainHints.tick(dimension.location(), 0, 0, 512, System.nanoTime(), sent::add);
-            anticipate.invoke(manager, System.nanoTime());
+            manager.previews.anticipatePreviews(System.nanoTime());
             PredictionClientPreparation.WORKER.submit(() -> {}).get(5, TimeUnit.SECONDS);
             assertTrue(sent.isEmpty());
             PredictionTerrainHints.tick(dimension.location(), 0, 0, 512, System.nanoTime(), sent::add);
@@ -58,19 +56,19 @@ class PredictionPreviewDemandTest {
 
     @Test void hintsExcludeInteriorFloatingAndCustomLodBackends() {
         var sampler = org.mockito.Mockito.mock(ClientTerrainSampler.class);
-        assertTrue(PredictionTileManager.hintBackend(sampler));
+        assertTrue(PredictionPreviewPlanner.hintBackend(sampler));
         org.mockito.Mockito.when(sampler.interiorTerrain()).thenReturn(true);
-        assertFalse(PredictionTileManager.hintBackend(sampler));
+        assertFalse(PredictionPreviewPlanner.hintBackend(sampler));
         org.mockito.Mockito.when(sampler.stagedSurface()).thenReturn(true);
-        assertTrue(PredictionTileManager.hintBackend(sampler));
+        assertTrue(PredictionPreviewPlanner.hintBackend(sampler));
         org.mockito.Mockito.when(sampler.basicInteriorTerrain()).thenReturn(true);
-        assertFalse(PredictionTileManager.hintBackend(sampler));
+        assertFalse(PredictionPreviewPlanner.hintBackend(sampler));
         org.mockito.Mockito.when(sampler.basicInteriorTerrain()).thenReturn(false);
         org.mockito.Mockito.when(sampler.floatingTerrain()).thenReturn(true);
-        assertFalse(PredictionTileManager.hintBackend(sampler));
+        assertFalse(PredictionPreviewPlanner.hintBackend(sampler));
         org.mockito.Mockito.when(sampler.floatingTerrain()).thenReturn(false);
         org.mockito.Mockito.when(sampler.supportsLodGrid()).thenReturn(true);
-        assertFalse(PredictionTileManager.hintBackend(sampler));
+        assertFalse(PredictionPreviewPlanner.hintBackend(sampler));
     }
 
     @Test void fourBlockExteriorProfilesAreNotServerHints() {
@@ -100,10 +98,8 @@ class PredictionPreviewDemandTest {
             }
             var sent = new ArrayList<TerrainDemandC2SPayload>();
             PredictionTerrainHints.tick(dimension.location(), 0, 0, 160, System.nanoTime(), sent::add);
-            var method = PredictionTileManager.class.getDeclaredMethod("anticipatePreviews", long.class);
-            method.setAccessible(true);
             long now = System.nanoTime();
-            method.invoke(manager, now);
+            manager.previews.anticipatePreviews(now);
             PredictionClientPreparation.WORKER.submit(() -> {}).get(5, TimeUnit.SECONDS);
             PredictionTerrainHints.tick(dimension.location(), 0, 0, 160, System.nanoTime(), sent::add);
             assertEquals(4, sent.size(), "one grid may use all four inbox slots");
@@ -120,7 +116,7 @@ class PredictionPreviewDemandTest {
                         .toList();
                 PredictionTerrainHints.accept(dimension.location(), page.x(), page.z(), page.step(), points, System.nanoTime());
             }
-            method.invoke(manager, now + 60_000_000L);
+            manager.previews.anticipatePreviews(now + 60_000_000L);
             PredictionClientPreparation.WORKER.submit(() -> {}).get(5, TimeUnit.SECONDS);
             for (int i = 0; i < 2; i++)
                 PredictionTerrainHints.tick(dimension.location(), 0, 0, 160, System.nanoTime(), sent::add);
@@ -154,17 +150,15 @@ class PredictionPreviewDemandTest {
             var targets = type.getDeclaredField("voxyDetailTargets");
             targets.setAccessible(true);
             ((Set<PredictionTileKey>)targets.get(manager)).addAll(queue);
-            var anticipate = type.getDeclaredMethod("anticipatePreviews", long.class);
-            anticipate.setAccessible(true);
             var turn = type.getDeclaredMethod("serviceGenerationTurn", int.class, int.class, long.class);
             turn.setAccessible(true);
             var sent = new ArrayList<TerrainDemandC2SPayload>();
             PredictionTerrainHints.tick(dimension.location(), 0, 0, 128, System.nanoTime(), sent::add);
             long now = System.nanoTime();
-            anticipate.invoke(manager, now);
+            manager.previews.anticipatePreviews(now);
             PredictionClientPreparation.WORKER.submit(() -> {}).get(5, TimeUnit.SECONDS);
             PredictionTerrainHints.tick(dimension.location(), 0, 0, 128, System.nanoTime(), sent::add);
-            anticipate.invoke(manager, now + 1);
+            manager.previews.anticipatePreviews(now + 1);
             assertEquals(1, PredictionTerrainHints.Gate.RENDERER_LOOKAHEAD.count.sum());
             assertEquals(leased.tileX() * 64 - 4, sent.getFirst().x());
             queue.clear();

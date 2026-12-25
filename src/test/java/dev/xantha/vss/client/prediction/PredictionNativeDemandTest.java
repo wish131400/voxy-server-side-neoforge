@@ -64,7 +64,7 @@ class PredictionNativeDemandTest {
     private static PredictionPlanPreparation.Input nativeInput(PredictionPlanPreparation.Input i,PredictionWorkView view,double pixels) {
         return new PredictionPlanPreparation.Input(i.dimension(),i.layout(),view,null,i.x(),i.y(),i.z(),pixels,
                 i.vanillaRadius(),i.surfaceExtension(),i.minY(),i.maxY(),true,i.initialAxes(),i.settings(),i.revision(),
-                i.removalRevision(),i.residents(),i.relief(),i.edited(),i.mixedEdits(),i.ownershipCandidates(),
+                i.removalRevision(),i.residents(),i.relief(),i.edited(),i.ownershipCandidates(),
                 i.previousOwned(),i.uploaded(),i.voxyRadius(),i.mediumBias(),i.visibility(),i.dirty(),i.viewBands(),
                 i.viewDependencies(),i.failed(),i.deferred(),i.idle(),i.ordinaryBusy(),i.memoryReady(),
                 i.idlePending(),i.now(),true);

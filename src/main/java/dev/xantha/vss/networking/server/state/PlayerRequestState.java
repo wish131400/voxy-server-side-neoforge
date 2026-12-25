@@ -37,6 +37,18 @@ public final class PlayerRequestState {
     private final BandwidthLimiter personalBandwidthLimiter = new BandwidthLimiter(System::nanoTime);
     private long priorityBytesSent;
     private int clientCapabilities;
+
+    public synchronized boolean supportsLocalTurret() {
+        return (clientCapabilities & VSSConstants.CAPABILITY_LOCAL_TURRET) != 0;
+    }
+
+    public synchronized boolean supportsWarfareReuse() {
+        return (clientCapabilities & VSSConstants.CAPABILITY_WARFARE_REUSE) != 0;
+    }
+
+    public synchronized boolean supportsDynamic() {
+        return (clientCapabilities & dev.xantha.vss.common.VSSConstants.CAPABILITY_DYNAMIC) != 0;
+    }
     private ResourceKey<Level> anchorDimension;
     private int anchorX, anchorZ, anchorTick;
 

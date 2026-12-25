@@ -259,7 +259,7 @@ class RustGridReuseTest {
                 new PredictionDepthBound(64,64),0,1,32,16);
         int reused=0;
         for(int z=0;z<66;z++) for(int x=0;x<66;x++) {
-            var actual=PredictionTileManager.retainedSample(tile,x,z,8);
+            var actual=PredictionGridSampler.retainedSample(tile,x,z,8);
             boolean aligned=x>=1 && z>=1 && x%2==1 && z%2==1;
             if(aligned) { assertSame(sample,actual);reused++; } else assertNull(actual);
         }

@@ -78,11 +78,14 @@ public final class PredictionCpuBudget {
     }
 
     /** Strict pre-submission reservation, distinct from an executing lease. */
-    synchronized Reservation tryReserve(boolean urgent) {
+    Reservation tryReserve(boolean urgent) { return tryReserve(urgent, Integer.MAX_VALUE); }
+
+    // Only throttle new prediction work. Do not cancel running work or shrink real generation's budget.
+    synchronized Reservation tryReserve(boolean urgent, int predictionLimit) {
         if (admissionWaiting(urgent)) { deferrals++; return null; }
         int cap = limit();
         boolean coverageRecovery = urgent && active == 0 && reserved == 0 && !generationWaiting();
-        if (active + reserved >= cap
+        if (active + reserved >= Math.min(cap, Math.max(1, predictionLimit))
                 || active + reserved + localGeneration() >= cap && !coverageRecovery) {
             deferrals++;
             return null;

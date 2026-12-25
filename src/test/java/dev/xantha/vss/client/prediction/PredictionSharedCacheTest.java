@@ -6,6 +6,27 @@ import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.Test;
 
 class PredictionSharedCacheTest {
+    @Test void localEditCannotBeOverwrittenByOlderProducer() throws Exception {
+        var cache = new PredictionSharedCache<String, Integer>(4, 100, value -> value);
+        var entered = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        var worker = Executors.newSingleThreadExecutor();
+        try {
+            var first = worker.submit(() -> assertThrows(CancellationException.class, () -> cache.get("a", () -> {
+                entered.countDown(); await(release); return 20;
+            }, () -> {})));
+            assertTrue(entered.await(5, TimeUnit.SECONDS));
+            cache.invalidate("a");
+            assertEquals(12, cache.get("a", () -> 12, () -> {}));
+            release.countDown();
+            first.get(5, TimeUnit.SECONDS);
+            assertEquals(12, cache.peek("a"));
+            assertEquals(12L, cache.statistics().get("bytes"));
+            cache.invalidate("a");
+            assertEquals(0L, cache.statistics().get("bytes"));
+        } finally { release.countDown(); worker.shutdownNow(); }
+    }
+
     @Test void unrelatedStartsBuildConcurrentlyAndSameStartIsShared() throws Exception {
         var cache = new PredictionSharedCache<String, Object>(8);
         var entered = new CountDownLatch(1);

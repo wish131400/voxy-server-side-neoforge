@@ -371,15 +371,22 @@ public final class VoxyRealCoveragePersistence {
             this.directory = directory; this.identity = identity;
             Arrays.setAll(locks, ignored -> new ReentrantLock());
         }
-        synchronized Region region(long key) throws IOException {
+        Region region(long key) throws IOException {
             String name = regionName(key);
-            Region region = regions.get(name);
-            if (region == null) {
-                region = new Region(directory.resolve(name), identity);
-                regions.put(name, region);
-                while (regions.size() > MAX_REGIONS) regions.remove(regions.keySet().iterator().next());
+            // begin, finish and batch flush hold the same stripe through proof use.
+            // The LRU never owns a stripe, so unrelated reads can run concurrently.
+            if (!locks[name.hashCode() & 63].isHeldByCurrentThread())
+                throw new IllegalStateException("Coverage access without region lock");
+            synchronized (regions) {
+                Region cached = regions.get(name);
+                if (cached != null) return cached;
             }
-            return region;
+            Region loaded = new Region(directory.resolve(name), identity);
+            synchronized (regions) {
+                regions.put(name, loaded);
+                if (regions.size() > MAX_REGIONS) regions.remove(regions.keySet().iterator().next());
+            }
+            return loaded;
         }
         void warn(Exception failure) {
             if (!warned) { warned = true; VSSLogger.warn("VSS real coverage persistence unavailable: " + failure.getClass().getSimpleName()); }

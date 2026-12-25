@@ -66,16 +66,11 @@ class PredictionWorkerWithdrawalTest {
                 catch (InvocationTargetException e) { throw (CancellationException) e.getCause(); }
                 catch (ReflectiveOperationException e) { throw new AssertionError(e); }
             };
-            var grid = PredictionTileManager.class.getDeclaredMethod("sampleGridFast", int.class, int.class,
-                    int.class, int.class, ClientColumnSample[].class, boolean.class, boolean.class, boolean.class,
-                    BooleanSupplier.class);
-            grid.setAccessible(true);
             var points = new ClientColumnSample[16];
             points[0] = resident[0];
-            var failure = assertThrows(InvocationTargetException.class,
-                    () -> grid.invoke(manager, 0, 0, 2, 4, points, false, false, true, current));
-            assertTrue(failure.getCause() instanceof CancellationException);
-            assertEquals(reason, failure.getCause().getMessage());
+            var failure = assertThrows(CancellationException.class,
+                    () -> manager.gridSampler.sampleGridFast(0, 0, 2, 4, points, false, false, true, current));
+            assertEquals(reason, failure.getMessage());
             assertEquals(reason.equals("no-demand") ? 1 : 0, probe.calls);
             assertSame(tile, ready.get(key));
             assertSame(resident[0], points[0]);
@@ -86,7 +81,7 @@ class PredictionWorkerWithdrawalTest {
             ((Set<PredictionTileKey>) get(manager, "dirtyTiles")).add(key);
             probe.onReuse = () -> {};
             int before = probe.calls;
-            assertSame(points, grid.invoke(manager, 0, 0, 2, 4, points, false, false, true, current));
+            assertSame(points, manager.gridSampler.sampleGridFast(0, 0, 2, 4, points, false, false, true, current));
             assertEquals(before + 1, probe.calls);
             assertSame(resident[0], points[0]);
         }

@@ -97,8 +97,24 @@ class PredictionVoxyPreparationTest {
                 var col=tile.columns()[cz*tile.axis()+cx];
                 for(var run:col.runs()) {
                     int bottom=Math.max(0,Math.floorDiv(run.bottom()-by,step)),top=Math.min(32,-Math.floorDiv(by-run.top(),step));
+                    // This fixture has an opaque dirt bed followed by one water interval.
+                    // Keep one surface voxel even when the whole layer shares a cell with dirt.
+                    if (run.state().is(Blocks.WATER) && step > 1) {
+                        int bed = Math.floorDiv(run.bottom() - by + step - 1, step);
+                        bottom = Math.max(0, Math.min(bed, Math.floorDiv(run.top() - 1 - by, step)));
+                    }
                     for(int y=bottom;y<top;y++) {
                         long value=MAPPER.map(run.state(),col.biome());
+                        if (run.state().is(Blocks.WATER)) {
+                            int depthBelowTop = Math.max(0, run.top() - (by + (y + 1) * step));
+                            value = (value & ~(15L << 56)) | ((long)Math.max(0, 14 - depthBelowTop) << 56);
+                        }
+                        if (run.state().is(Blocks.DIRT) && y == Math.floorDiv(run.top() - 1 - by, step)) {
+                            for (var water : col.runs()) if (water.state().is(Blocks.WATER) && water.bottom() == run.top()) {
+                                int sky = Math.max(0, 15 - (water.top() - run.top()));
+                                value = (value & ~(15L << 56)) | ((long) sky << 56);
+                            }
+                        }
                         if(step>1 && run.state().getBlock() instanceof net.minecraft.world.level.block.LiquidBlock) {
                             value|=16L;
                             if(y==Math.floorDiv(run.top()-1-by,step))value|=(-run.top())&(step-1);
@@ -115,7 +131,11 @@ class PredictionVoxyPreparationTest {
                     tz=Math.max(0,Math.min(tile.axis()-1,Math.floorDiv(box.minZ(),tile.step())));
                 long value=MAPPER.map(box.state(),tile.columns()[tz*tile.axis()+tx].biome());
                 for(int y=Math.max(0,Math.floorDiv(box.minY()-by,step));y<Math.min(32,-Math.floorDiv(by-box.maxY(),step));y++)
-                    result[y<<10|z<<5|x]=value;
+                {
+                    int cell = y << 10 | z << 5 | x;
+                    long sky = 15L << 56;
+                    result[cell] = (value & ~sky) | Math.min(value & sky, result[cell] & sky);
+                }
             }
         }
         return result;

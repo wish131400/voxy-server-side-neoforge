@@ -36,10 +36,36 @@ final class PredictionCompiledClimate {
 
     // Every aligned chunk has 16 quart columns. Store full coordinate tags so
     // adjacent chunks, negative coordinates and arbitrary query order remain exact.
-    private static final class Rows {
+    static final class Rows {
         final long[] keys = new long[16];
         final double[] values = new double[16];
         int valid;
+        // Preserve the 16 aligned hot columns. A bounded victim table also covers
+        // sparse preview steps where every coordinate maps to the same hot slot.
+        private final long[] displaced = new long[256];
+        private final double[] saved = new double[256];
+        private final long[] occupied = new long[4];
+
+        private static int bucket(long key) {
+            return (int) it.unimi.dsi.fastutil.HashCommon.mix(key) & 255;
+        }
+        boolean restore(int slot, long key) {
+            int i = bucket(key);
+            if ((occupied[i >>> 6] & (1L << i)) == 0 || displaced[i] != key) return false;
+            put(slot, key, saved[i]);
+            return true;
+        }
+        void put(int slot, long key, double value) {
+            if ((valid & (1 << slot)) != 0) {
+                int i = bucket(keys[slot]);
+                displaced[i] = keys[slot];
+                saved[i] = values[slot];
+                occupied[i >>> 6] |= 1L << i;
+            }
+            keys[slot] = key;
+            values[slot] = value;
+            valid |= 1 << slot;
+        }
     }
     private final class ColumnRoot implements DensityFunction.SimpleFunction {
         private final ThreadLocal<Rows> local = ThreadLocal.withInitial(Rows::new);
@@ -55,10 +81,12 @@ final class PredictionCompiledClimate {
                 hits.increment();
                 return rows.values[slot];
             }
+            if (rows.restore(slot, key)) {
+                hits.increment();
+                return rows.values[slot];
+            }
             double value = delegate.compute(point);
-            rows.keys[slot] = key;
-            rows.values[slot] = value;
-            rows.valid |= 1 << slot;
+            rows.put(slot, key, value);
             misses.increment();
             return value;
         }

@@ -440,6 +440,38 @@ class VoxyPredictionNotificationTest {
         snapshot.release();
     }
 
+    @Test void residentCoverageOnlyFiltersPredictedSurfaceEdits() throws Exception {
+        set("keyPublication", true);
+        set("skyLight", 15);
+        var source = (VoxyPredictionBridge.Source) get("source");
+        var coverage = VoxyRealCoverage.of(engine);
+        for (int x = -2; x < 4; x++) for (int y = -2; y < 4; y++) for (int z = -2; z < 4; z++)
+            coverage.mark(x, y, z);
+        long key = VoxyPredictionBridge.position(0, 0, 0, 0);
+        var token = new VoxyFaceDependencies(1234);
+        versions().put(key, token);
+        token.begin(1234);
+        token.commit(1234, 63, true);
+        VoxyPredictionBridge.surfaceChanged(source, -16, -16, -16, 32, 32, 32, p -> true);
+        assertEquals(1234, token.get());
+        assertTrue(((Set<?>) get("dirty")).isEmpty());
+        VoxyPredictionBridge.realSectionCommitted(engine, 0, 0, 0);
+        assertFalse(token.hasCoveredMesh());
+        assertTrue(((Set<?>) get("dirty")).contains(key));
+
+        token.set(2345);
+        token.begin(2345);
+        token.commit(2345, 63, true);
+        VoxyPredictionBridge.horizonChanged(source, -16, -16, -16, 32, 32, 32, p -> true);
+        assertFalse(token.hasCoveredMesh());
+        token.set(3456);
+        token.begin(3456);
+        token.commit(3456, 63, true);
+        set("skyLight", 0);
+        VoxyPredictionBridge.surfaceChanged(source, -16, -16, -16, 32, 32, 32, p -> true);
+        assertFalse(token.hasCoveredMesh());
+    }
+
     @Test void fullyCoveredNativeSectionSkipsPredictionAndHandsBackItsReference() {
         var coverage=VoxyRealCoverage.of(engine);
         for(int x=0;x<8;x++)for(int z=0;z<8;z++)for(int y=0;y<8;y++)coverage.mark(x,y,z);
@@ -1271,6 +1303,43 @@ class VoxyPredictionNotificationTest {
         assertEquals(1,nativeData.references);assertTrue((boolean)get("supported"));
     }
 
+    @Test void coldPlanesRetireWithTheirGenerationAndNeverSatisfyWholeReads() throws Exception {
+        var budget = new java.util.concurrent.atomic.AtomicLong();
+        var owner = new VoxyPredictionBridge.Source() {
+            public long[] section(long position, VoxyPredictionBridge.Mapper mapper) { return null; }
+            public VoxyPredictionBridge.Retention retainSection(long bytes) {
+                budget.addAndGet(bytes);
+                return () -> budget.addAndGet(-bytes);
+            }
+        };
+        set("source", owner);
+        var clazz = context.getClass();
+        var put = clazz.getDeclaredMethod("cache", VoxyPredictionBridge.Source.class, long.class, long.class, Object.class);
+        var faces = clazz.getDeclaredMethod("cachedFaces", VoxyPredictionBridge.Source.class, long.class, long.class);
+        var get = clazz.getDeclaredMethod("cached", VoxyPredictionBridge.Source.class, long.class, long.class);
+        var clear = clazz.getDeclaredMethod("clearCached");
+        var invalidate = clazz.getDeclaredMethod("invalidateCached", long.class);
+        for (var method : java.util.List.of(put, faces, get, clear, invalidate)) method.setAccessible(true);
+        for (int i = 0; i < 65; i++) {
+            long p = pos + i;
+            versions().put(p, new AtomicLong(7));
+            var section = new Section(p);
+            if (i == 0) for (int j = 0; j < section.data.length; j++) section.data[j] = Long.MIN_VALUE + j;
+            put.invoke(context, owner, p, 7L, section);
+            section.release();
+        }
+        assertEquals(64 * 262160L + 49168L, budget.get());
+        assertNull(get.invoke(context, owner, pos, 7L));
+        assertNull(faces.invoke(context, owner, pos, 8L));
+        long[] data = (long[]) faces.invoke(context, owner, pos, 7L);
+        for (int face = 0; face < 6; face++) for (int i = 0; i < 1024; i++)
+            assertEquals(Long.MIN_VALUE + VoxyFaceData.index(face, i), data[face * 1024 + i]);
+        invalidate.invoke(context, pos);
+        assertNull(faces.invoke(context, owner, pos, 7L));
+        assertEquals(64 * 262160L, budget.get());
+        clear.invoke(context);
+        assertEquals(0L, budget.get());
+    }
     @Test void slowRetentionReleaseCannotHoldTheSnapshotMapLock() throws Exception {
         var entered=new CountDownLatch(1);var resume=new CountDownLatch(1);var releases=new AtomicInteger();
         set("source",new VoxyPredictionBridge.Source() {

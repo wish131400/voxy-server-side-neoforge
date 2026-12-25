@@ -5,13 +5,13 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ScanBudgetTest {
     @Test void expiredBudgetNeverReopensForLaterPhases() {
-        var budget = new LodRequestManager.ScanBudget(4096, 10, () -> 11L);
+        var budget = new ScanBudget(4096, 10, () -> 11L);
         for (int i = 0; i < 256; i++) assertFalse(budget.canScanMore());
     }
 
     @Test void phaseSliceChargesParentAndLeavesDiscoveryCapacity() {
         long[] now = {0};
-        var budget = new LodRequestManager.ScanBudget(9, 900, () -> now[0]);
+        var budget = new ScanBudget(9, 900, () -> now[0]);
         var slice = budget.slice(3);
         for (int i = 0; i < 3; i++) {
             assertTrue(slice.canScanMore()); slice.recordCandidate();

@@ -18,7 +18,7 @@ class PredictionTileManagerTest {
         var samples = new ClientColumnSample[100];
         var point = point();
         var calls = new java.util.concurrent.atomic.AtomicInteger();
-        PredictionTileManager.LodPatch fill = (x, z, width, height) -> {
+        PredictionGridSampler.LodPatch fill = (x, z, width, height) -> {
             assertEquals(1, height);
             assertTrue(width <= 8);
             calls.incrementAndGet();
@@ -27,10 +27,10 @@ class PredictionTileManagerTest {
                 samples[i] = point;
             }
         };
-        PredictionTileManager.sampleMissingLodPatches(samples, 10, true, () -> calls.get() == 0, fill);
+        PredictionGridSampler.sampleMissingLodPatches(samples, 10, true, () -> calls.get() == 0, fill);
         assertEquals(1, calls.get());
         assertEquals(8, java.util.Arrays.stream(samples).filter(java.util.Objects::nonNull).count());
-        PredictionTileManager.sampleMissingLodPatches(samples, 10, true, () -> true, fill);
+        PredictionGridSampler.sampleMissingLodPatches(samples, 10, true, () -> true, fill);
         assertEquals(20, calls.get());
         assertTrue(java.util.Arrays.stream(samples).allMatch(value -> value == point));
     }
@@ -40,9 +40,9 @@ class PredictionTileManagerTest {
         var samples = new ClientColumnSample[100];
         java.util.Arrays.fill(samples, point());
         samples[99] = null;
-        PredictionTileManager.sampleMissingLodPatches(samples, 10, false, () -> false,
+        PredictionGridSampler.sampleMissingLodPatches(samples, 10, false, () -> false,
                 (x, z, width, height) -> { throw new AssertionError("withdrawn"); });
-        PredictionTileManager.sampleMissingLodPatches(samples, 10, false, () -> true, (x, z, width, height) -> {
+        PredictionGridSampler.sampleMissingLodPatches(samples, 10, false, () -> true, (x, z, width, height) -> {
             assertEquals(8, x);
             assertEquals(8, z);
             assertEquals(2, width);
@@ -50,7 +50,7 @@ class PredictionTileManagerTest {
             samples[99] = samples[0];
         });
         assertTrue(samples[99] == samples[0]);
-        PredictionTileManager.sampleMissingLodPatches(samples, 10, false, () -> true,
+        PredictionGridSampler.sampleMissingLodPatches(samples, 10, false, () -> true,
                 (x, z, width, height) -> { throw new AssertionError("already complete"); });
     }
 
@@ -65,7 +65,7 @@ class PredictionTileManagerTest {
             }
         }
 
-        int[] cropped = PredictionTileManager.cropMargin(source, sourceGridSize, targetGridSize);
+        int[] cropped = PredictionGridSampler.cropMargin(source, sourceGridSize, targetGridSize);
 
         assertEquals(source[1 * sourceGridSize + 1], cropped[0]);
         assertEquals(source[65 * sourceGridSize + 65], cropped[cropped.length - 1]);

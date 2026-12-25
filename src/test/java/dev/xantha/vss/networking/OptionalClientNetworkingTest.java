@@ -37,9 +37,18 @@ class OptionalClientNetworkingTest {
             VSSNetworking.register(new net.neoforged.neoforge.network.event.RegisterPayloadHandlersEvent());
             registry.verify(() -> net.neoforged.neoforge.network.registration.NetworkRegistry.register(
                     any(), any(), any(), anyList(), any(),
-                    eq(Integer.toString(VSSConstants.PROTOCOL_VERSION)), eq(true)), times(19));
+                    eq(Integer.toString(VSSConstants.PROTOCOL_VERSION)), eq(true)), times(26));
             registry.verifyNoMoreInteractions();
         }
+    }
+
+    @Test
+    void dynamicPacketsRequireExplicitCapability() {
+        var state = new dev.xantha.vss.networking.server.state.PlayerRequestState();
+        state.setClientCapabilities(VSSConstants.CAPABILITY_VOXEL_COLUMNS);
+        assertFalse(state.supportsDynamic());
+        state.setClientCapabilities(VSSConstants.CAPABILITY_VOXEL_COLUMNS | VSSConstants.CAPABILITY_DYNAMIC);
+        assertTrue(state.supportsDynamic());
     }
 
     @Test

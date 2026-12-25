@@ -13,6 +13,9 @@ import dev.xantha.vss.networking.payloads.BatchChunkRequestC2SPayload;
 import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
 import dev.xantha.vss.networking.payloads.CancelRequestC2SPayload;
 import dev.xantha.vss.networking.payloads.DirtyColumnsS2CPayload;
+import dev.xantha.vss.networking.dynamic.DynamicFrame;
+import dev.xantha.vss.networking.dynamic.DynamicSync;
+import dev.xantha.vss.networking.dynamic.WarfareReceipt;
 import dev.xantha.vss.networking.payloads.FarPlayersS2CPayload;
 import dev.xantha.vss.networking.payloads.HandshakeC2SPayload;
 import dev.xantha.vss.networking.payloads.HandshakeRequestS2CPayload;
@@ -82,6 +85,10 @@ public final class VSSNetworking {
         registrar.playToClient(BatchResponseS2CPayload.TYPE, BatchResponseS2CPayload.STREAM_CODEC, VSSNetworking::handleBatchResponse);
         registrar.playToClient(DirtyColumnsS2CPayload.TYPE, DirtyColumnsS2CPayload.STREAM_CODEC, VSSNetworking::handleDirtyColumns);
         registrar.playToClient(VoxelColumnS2CPayload.TYPE, VoxelColumnS2CPayload.STREAM_CODEC, VSSNetworking::handleVoxelColumn);
+        registrar.playToServer(WarfareReceipt.TYPE, WarfareReceipt.CODEC,
+                (packet, context) -> DynamicSync.receipt((ServerPlayer)context.player(), packet));
+        registrar.playToClient(DynamicFrame.TYPE, DynamicFrame.CODEC,
+                (packet, context) -> invokeClientHandler("handleDynamic", new Class<?>[] {DynamicFrame.class}, packet));
         registrar.playToClient(FarPlayersS2CPayload.TYPE, FarPlayersS2CPayload.STREAM_CODEC, VSSNetworking::handleFarPlayers);
         registrar.playToClient(HandshakeRequestS2CPayload.TYPE, HandshakeRequestS2CPayload.STREAM_CODEC, VSSNetworking::handleHandshakeRequest);
         registrar.playToClient(WorldgenProfileS2CPayload.TYPE, WorldgenProfileS2CPayload.STREAM_CODEC, VSSNetworking::handleWorldgenProfile);

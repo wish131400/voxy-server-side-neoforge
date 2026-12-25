@@ -1,6 +1,8 @@
 package dev.xantha.vss.networking.server.generation;
 
 
+import java.util.concurrent.CompletableFuture;
+import dev.xantha.vss.networking.server.compat.DcSharpTickets;
 import dev.xantha.vss.networking.server.state.PlayerRequestState;
 import dev.xantha.vss.networking.server.storage.SectionSerializer;
 import dev.xantha.vss.common.PositionUtil;
@@ -43,7 +45,7 @@ import net.minecraft.world.level.chunk.LevelChunk;
 
 public final class ChunkGenerationService {
     private static final TicketType<ChunkPos> VSS_GEN_TICKET =
-            TicketType.create("vss_generation", Comparator.comparingLong(ChunkPos::toLong));
+            TicketType.create(DcSharpTickets.TICKET, Comparator.comparingLong(ChunkPos::toLong));
     private static final int VSS_GEN_TICKET_DISTANCE = 0;
     private static final int PRIORITY_PACKING_QUEUE_EXTRA_LIMIT = 256;
 
@@ -345,6 +347,10 @@ public final class ChunkGenerationService {
                 continue;
             }
 
+            if (generation.retryConfirmation != null) {
+                generation.retryConfirmation.complete(null);
+                generation.retryConfirmation = null;
+            }
             boolean explicitJob = hasBackgroundCallback(generation);
             SnapshotSource source = explicitJob ? SnapshotSource.CHUNKY : SnapshotSource.GENERATED;
             if (!explicitJob && processedThisTick >= config.automaticGenerationCompletionsPerTick()) continue;
@@ -907,6 +913,24 @@ public final class ChunkGenerationService {
         } finally {
             tickBudget.recordSnapshot(source, System.nanoTime() - started);
         }
+    }
+
+    /** Reassert the same FULL ticket after a filter change. Keep callbacks and queue ownership intact. */
+    public synchronized int retryWaitingTickets(MinecraftServer server, Runnable onFirstReady) {
+        if (!server.isSameThread()) return 0;
+        CompletableFuture<Void> firstReady = new CompletableFuture<>();
+        firstReady.thenRun(onFirstReady);
+        int count = 0;
+        for (PendingGeneration pending : active.values()) {
+            if (pending.chunkReady || pending.level.getServer() != server) continue;
+            var chunks = pending.level.getChunkSource();
+            if (chunks.getChunkNow(pending.pos.x, pending.pos.z) != null) continue;
+            chunks.addRegionTicket(VSS_GEN_TICKET, pending.pos, VSS_GEN_TICKET_DISTANCE, pending.pos);
+            pending.ticksWaiting = 0;
+            pending.retryConfirmation = firstReady;
+            count++;
+        }
+        return count;
     }
 
     private void startGeneration(PendingGenerationKey key, PendingGeneration generation) {
@@ -1575,6 +1599,7 @@ public final class ChunkGenerationService {
         private int ticksWaiting;
         private long startedNanos;
         private boolean chunkReady;
+        private CompletableFuture<Void> retryConfirmation;
         private long queueRevision;
         private final long queuedNanos = System.nanoTime();
 

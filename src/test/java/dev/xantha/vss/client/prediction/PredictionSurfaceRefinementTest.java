@@ -138,15 +138,13 @@ class PredictionSurfaceRefinementTest {
         };
         try(var manager=new PredictionTileManager(Level.OVERWORLD,sampler,new PredictionMemoryBudget(512L*PredictionMemoryBudget.MIB,
                 0,()->Long.MAX_VALUE,System::nanoTime,1),null,PredictionCpuBudget.fixed(1))) {
-            var method=PredictionTileManager.class.getDeclaredMethod("sampleGridFast",int.class,int.class,int.class,int.class,
-                    ClientColumnSample[].class,boolean.class,boolean.class,boolean.class,java.util.function.BooleanSupplier.class);
-            method.setAccessible(true);var samples=new ClientColumnSample[16];
-            method.invoke(manager,0,0,16,4,samples,true,false,true,(java.util.function.BooleanSupplier)()->true);
+            var samples=new ClientColumnSample[16];
+            manager.gridSampler.sampleGridFast(0,0,16,4,samples,true,false,true,(java.util.function.BooleanSupplier)()->true);
             assertEquals(16,basicCalls.get());assertEquals(0,hookCalls.get());assertTrue(PredictionSurfaceRefinement.pending(samples));
-            method.invoke(manager,0,0,16,4,samples,true,false,false,(java.util.function.BooleanSupplier)()->true);
+            manager.gridSampler.sampleGridFast(0,0,16,4,samples,true,false,false,(java.util.function.BooleanSupplier)()->true);
             assertTrue(hookCalls.get()>0 && hookCalls.get()<=8);assertTrue(PredictionSurfaceRefinement.pending(samples));
             for(int i=0;i<16 && PredictionSurfaceRefinement.pending(samples);i++)
-                method.invoke(manager,0,0,16,4,samples,true,false,false,(java.util.function.BooleanSupplier)()->true);
+                manager.gridSampler.sampleGridFast(0,0,16,4,samples,true,false,false,(java.util.function.BooleanSupplier)()->true);
             assertEquals(16,hookCalls.get());assertFalse(PredictionSurfaceRefinement.pending(samples));
             for(var sample:samples)assertEquals(80,sample.surfaceY());
         }
@@ -262,9 +260,9 @@ class PredictionSurfaceRefinementTest {
         var data=PredictionVoxelFixtures.flat(key,4,16,80);data.surfaceRefinement=full;
         var tile=new PredictionTile(key,new int[25],new int[25],visible,data,new PredictionDepthBound(64,80),0,1,4,16);
         assertFalse(PredictionSurfaceRefinement.pending(visible));assertTrue(PredictionSurfaceRefinement.pending(tile));
-        assertSame(full[0],PredictionTileManager.retainedSample(tile,0,0,16,true,false));
-        assertSame(full[1],PredictionTileManager.retainedSample(tile,1,0,16,true,false));
-        assertNull(PredictionTileManager.retainedSample(tile,0,0,16,false,false));
+        assertSame(full[0],PredictionGridSampler.retainedSample(tile,0,0,16,true,false));
+        assertSame(full[1],PredictionGridSampler.retainedSample(tile,1,0,16,true,false));
+        assertNull(PredictionGridSampler.retainedSample(tile,0,0,16,false,false));
         full[0]=full[1];assertFalse(PredictionSurfaceRefinement.pending(tile));
     }
 

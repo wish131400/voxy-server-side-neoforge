@@ -19,7 +19,11 @@ final class PredictionVoxelCache {
 
     static final int VERSION = 12;
     // Only final templates use this schema. Bump it if placement semantics change.
-    static final int TEMPLATE_VERSION = 13;
+    static final int CROWNS_ONLY_VERSION = 13;
+    static final int TEMPLATE_VERSION = 15;
+    static boolean templateVersion(int version) {
+        return version >= CROWNS_ONLY_VERSION && version <= TEMPLATE_VERSION;
+    }
 
     static boolean validTemplates(PredictionVoxySource.Tile tile) {
         return tile.approximateDecorations() && tile.surfaceComplete() && tile.span() <= 1024
@@ -27,7 +31,22 @@ final class PredictionVoxelCache {
                 // original step so a warm restore still schedules the finer replacement.
                 && tile.decorationStep() >= tile.step() && tile.decorationStep() <= 128
                 && Integer.bitCount(tile.decorationStep()) == 1 && tile.decorationStep() <= tile.span() && tile.cityFeatures() >= 0
-                && tile.templateFeatures() == tile.features().size() - tile.cityFeatures();
+                && validTemplatePartition(tile);
+    }
+
+    private static boolean validTemplatePartition(PredictionVoxySource.Tile tile) {
+        int remaining = tile.features().size() - tile.cityFeatures();
+        if (tile.templateFeatures() < 0 || tile.templateFeatures() > remaining) return false;
+        if (tile.templateFeatures() == remaining) return true;
+        if (!PredictionTemplateStructures.eligible(tile.span(), tile.decorationStep())) return false;
+        // Only clipped, one-column structure runs may follow the scattered crowns.
+        var boxes = tile.boxes();
+        for (int i = tile.cityFeatures() + tile.templateFeatures(); i < boxes.size(); i++) {
+            int x = boxes.coordinate(i, 0), z = boxes.coordinate(i, 2);
+            if (x < 0 || z < 0 || x >= tile.span() || z >= tile.span()
+                    || boxes.coordinate(i, 3) != x + 1 || boxes.coordinate(i, 5) != z + 1) return false;
+        }
+        return true;
     }
     static final int SURFACE_PREVIEW_VERSION = 1 << 21;
     static final int FEATURE_PAGE_SIZE = 4096, MAX_FEATURES = 2_097_152;
@@ -50,22 +69,27 @@ final class PredictionVoxelCache {
             boolean contentBound = false;
             byte[] data = p.generatorData();
             if (data.length != 0) {
-                byte[] raw = dev.xantha.vss.common.processing.LodByteCompression.decompress(data,
-                        p.generatorCompression(), p.generatorRawSize(),
-                        dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.MAX_GENERATOR_RAW_BYTES);
-                var json = com.google.gson.JsonParser.parseString(new String(raw, StandardCharsets.UTF_8));
-                generator = dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(json);
                 var templates = sampler.decorationContext().structureTemplates();
-                // The registry snapshot excludes templates. A separate catalog check
-                // protects modern records; legacy inline templates still need the fingerprint.
-                contentBound = (templates == null || templates.size() == 0 || templates.has("_vss_catalog"))
-                        && json.isJsonObject() && !json.getAsJsonObject().has("vss_biome_chain")
+                boolean eligible = (templates == null || templates.size() == 0 || templates.has("_vss_catalog"))
                         && sampler.terrainBackendOverride() == null && !(sampler instanceof PredictionLodSampler)
-                        && route.matches() && generator.equals(route.group(1));
-                // Opaque backends may care about the exact payload. Retain the previous
-                // FTF exception only for snapshots with an explicit runtime section.
-                if (!contentBound && !(json.isJsonObject() && json.getAsJsonObject().has("vss_freeterraforged_runtime")))
-                    generator = PredictionCacheStorage.digest(data);
+                        && route.matches();
+                // Reuse only a digest from this profile's own decoder, never one parsed from a namespace.
+                if (eligible && sampler.decodedGeneratorHash != null && sampler.decodedGeneratorHash.equals(route.group(1))) {
+                    generator = sampler.decodedGeneratorHash;
+                    contentBound = true;
+                } else {
+                    byte[] raw = dev.xantha.vss.common.processing.LodByteCompression.decompress(data,
+                            p.generatorCompression(), p.generatorRawSize(),
+                            dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.MAX_GENERATOR_RAW_BYTES);
+                    var json = com.google.gson.JsonParser.parseString(new String(raw, StandardCharsets.UTF_8));
+                    generator = dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(json);
+                    contentBound = eligible && json.isJsonObject() && !json.getAsJsonObject().has("vss_biome_chain")
+                            && generator.equals(route.group(1));
+                    // Opaque backends may care about the exact payload. Retain the previous
+                    // FTF exception only for snapshots with an explicit runtime section.
+                    if (!contentBound && !(json.isJsonObject() && json.getAsJsonObject().has("vss_freeterraforged_runtime")))
+                        generator = PredictionCacheStorage.digest(data);
+                }
             }
             // Frame variable-length fields separately, including opaque backend names.
             var fields = new com.google.gson.JsonArray();
@@ -85,17 +109,25 @@ final class PredictionVoxelCache {
     private static synchronized byte[] tagIdentity() throws java.security.NoSuchAlgorithmException {
         long generation = PredictionVegetationTraits.generation();
         if (tags == null || generation != tagGeneration) {
+            tags = currentTagIdentity();
+            tagGeneration = generation;
+        }
+        return tags;
+    }
+
+    // Read the registry again on a tag packet. The generation cache still describes the old data.
+    static byte[] currentTagIdentity() {
+        try {
             var hash = MessageDigest.getInstance("SHA-256");
-            // Sort names, never registry IDs. This runs once per tag reload on a worker.
+            // Sort names, never registry IDs. Stable across packet order and numeric ID changes.
             BuiltInRegistries.BLOCK.getTags().sorted(Comparator.comparing(p -> p.getFirst().location().toString()))
                     .forEach(pair -> {
                         hash.update(("#" + pair.getFirst().location()+"\n").getBytes(StandardCharsets.UTF_8));
                         pair.getSecond().stream().map(h -> BuiltInRegistries.BLOCK.getKey(h.value()).toString())
                                 .sorted().forEach(name -> hash.update((name+"\n").getBytes(StandardCharsets.UTF_8)));
                     });
-            tags = hash.digest(); tagGeneration = generation;
-        }
-        return tags;
+            return hash.digest();
+        } catch (java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
     }
 
     /** Compare live immutable publications without serializing or retaining retired payloads. */
@@ -312,7 +344,7 @@ final class PredictionVoxelCache {
         int span = in.readInt(), expected = VssLodLayout.BASE_TILE_BLOCKS << key.lod();
         if (span != expected || span % axis != 0) throw new Incompatible("voxel layout changed", false);
         boolean complete = in.readBoolean(); int cities = in.readInt();
-        boolean templates = version == TEMPLATE_VERSION;
+        boolean templates = templateVersion(version);
         int decorationStep = templates ? in.readInt() : 1;
         int templateFeatures = templates ? in.readInt() : 0;
         var bounds = new PredictionDepthBound(in.readInt(), in.readInt());
@@ -369,6 +401,10 @@ final class PredictionVoxelCache {
         if (templates && !validTemplates(tile)) throw new IOException("invalid template partition or resolution");
         var data = new Data(tile,heights,ground,samples,bounds,null,refinement,templates);
         if (in.read() != -1) throw new IOException("voxel record has trailing data");
+        // Versions 13 and 14 scattered plants without checking the displayed substrate.
+        // Keep the terrain, samples and city hints, then rebuild the decoration layer.
+        if (templates && version < TEMPLATE_VERSION)
+            return data.forMode(false);
         int canonicalSampleVersion = disk.mappings() != null ? 6
                 : Arrays.stream(samples).anyMatch(sample -> sample.volume() != null) ? 3 : 2;
         // Version 10 and legacy numeric palettes need normalization once. Modern

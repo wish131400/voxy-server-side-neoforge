@@ -15,7 +15,7 @@ class PredictionRendererFairnessTest {
             for (int i = 0; i < 12000; i++) targets.add(key(i, 0));
             manager.sampleDetails(1);
             assertFalse(manager.demandSnapshot(true).containsKey("detailPipeline"));
-            for (int i = 0; i < 800 && get(manager, "lastDetails") == null; i++) manager.sampleDetails(1);
+            for (int i = 0; i < 800 && manager.detailSampler.latest() == null; i++) manager.sampleDetails(1);
             assertEquals(remaining(manager), manager.demandSnapshot(true).get("voxyDetailRemaining"));
             manager.sampleDetails(1);
             targets.clear();

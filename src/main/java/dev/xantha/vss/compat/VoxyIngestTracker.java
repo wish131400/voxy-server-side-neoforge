@@ -201,6 +201,8 @@ public final class VoxyIngestTracker {
             changed=VoxyRealCoverage.of(engine).mark(x,y,z);
             saves=VoxyRealIngestAccess.committed(engine,x,y,z);
         }
+        // Coverage changes only on the first write. A later edit can still change the range hit.
+        VoxyPredictionBridge.rangeSectionWritten(engine, x, y, z);
         if(changed)VoxyPredictionBridge.realSectionCommitted(engine,x,y,z);
         VoxyRealIngestAccess.save(engine,x,y,z,saves);
     }

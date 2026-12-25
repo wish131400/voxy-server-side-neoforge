@@ -75,9 +75,16 @@ final class TerrainBatchSampler {
         }
     }
 
-    // No index, server, column or packet cache. Return a sparse v2 slice; the queue owns the rest.
+    // Shares only noise values with the same world epoch. Return a sparse v2 slice; the queue owns the rest.
     Result predict(TerrainDemandQueue queue, Grid grid, long mask, NoiseBasedChunkGenerator noise,
                    RandomState random, LevelHeightAccessor heights) {
+        return predict(queue, grid, mask, noise, random, heights, null);
+    }
+
+    Result predict(TerrainDemandQueue queue, Grid grid, long mask, NoiseBasedChunkGenerator noise,
+                   RandomState random, LevelHeightAccessor heights, TerrainRegionNoise epoch) {
+        TerrainRegionNoise.Estimate uncached = (x, z) -> TerrainHintSampler.estimatePoint(x, z, noise, random, heights);
+        var lookup = epoch == null ? uncached : epoch.share(uncached);
         long start = System.nanoTime(), processed = 0, predicted = 0;
         var points = new ArrayList<Point>();
         for (long bits = mask; bits != 0; bits &= bits - 1) {
@@ -85,10 +92,9 @@ final class TerrainBatchSampler {
             if (processed != 0 && System.nanoTime() - start >= 30_000_000L) break;
             int slot = Long.numberOfTrailingZeros(bits);
             processed |= 1L << slot;
-            var estimate = TerrainHintSampler.estimate(grid.blockX(slot), grid.blockZ(slot), noise, random, heights);
+            var p = lookup.at(grid.blockX(slot), grid.blockZ(slot));
             estimates.increment();
-            if (estimate.isEmpty()) continue;
-            var p = estimate.get(0);
+            if (p == null) continue;
             points.add(new Point(slot, p.floor(), p.liquidY(), p.fluid(), null, p.biome()));
             predicted |= 1L << slot;
         }
@@ -100,6 +106,14 @@ final class TerrainBatchSampler {
     Result sample(TerrainHintIndex index, TerrainDemandQueue queue, Grid grid, List<Target> targets,
                   MinecraftServer server, Registry<Biome> biomes, NoiseBasedChunkGenerator noise,
                   RandomState random, LevelHeightAccessor heights) {
+        return sample(index, queue, grid, targets, server, biomes, noise, random, heights, null);
+    }
+
+    Result sample(TerrainHintIndex index, TerrainDemandQueue queue, Grid grid, List<Target> targets,
+                  MinecraftServer server, Registry<Biome> biomes, NoiseBasedChunkGenerator noise,
+                  RandomState random, LevelHeightAccessor heights, TerrainRegionNoise epoch) {
+        TerrainRegionNoise.Estimate uncached = (x, z) -> TerrainHintSampler.estimatePoint(x, z, noise, random, heights);
+        var lookup = epoch == null ? uncached : epoch.share(uncached);
         long start = System.nanoTime(), processed = 0;
         int columns = 0, reads = 0;
         // A wire page is at most 64 samples. Keep its cached prefix between slices rather
@@ -122,8 +136,7 @@ final class TerrainBatchSampler {
                     if ((e.sampled & (1 << local)) != 0) {
                         reused.increment();
                     } else if (e.needsNoise()) {
-                        var result = TerrainHintSampler.estimate(grid.blockX(slot), grid.blockZ(slot), noise, random, heights);
-                        if (!result.isEmpty()) e.samples[local] = result.getFirst();
+                        e.samples[local] = lookup.at(grid.blockX(slot), grid.blockZ(slot));
                         e.sampled |= 1 << local;
                         estimates.increment();
                     } else {

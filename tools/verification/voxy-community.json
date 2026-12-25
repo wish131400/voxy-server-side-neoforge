@@ -1,0 +1,56 @@
+[
+  {
+    "kind": "roxy",
+    "name": "roxy-1.20.1-Forge-0.5.0.jar",
+    "url": "https://cdn.modrinth.com/data/Ap78bKTp/versions/dno8kwDi/roxy-1.20.1-Forge-0.5.0.jar",
+    "sha256": "e8317e75dda6ccc667683d58fda688c9c965332c8d2883a388c2fc143697edfa"
+  },
+  {
+    "kind": "roxy",
+    "name": "roxy-1.20.1-Fabric-0.5.0.jar",
+    "url": "https://cdn.modrinth.com/data/Ap78bKTp/versions/1q6AhGor/roxy-1.20.1-Fabric-0.5.0.jar",
+    "sha256": "0b24b2182d01a98c17a42d3574a886c7ca92270a7c65a33541937c386af1320b"
+  },
+  {
+    "kind": "roxy",
+    "name": "roxy-1.21.1-Fabric-0.5.0.jar",
+    "url": "https://cdn.modrinth.com/data/Ap78bKTp/versions/PRF1IjGX/roxy-1.21.1-Fabric-0.5.0.jar",
+    "sha256": "28f4f2b9ec0a12cdc11e96c76a2857c39feee6224048f3f04e3b831d7b7841ed"
+  },
+  {
+    "kind": "roxy",
+    "name": "roxy-1.21.1-NeoForge-0.5.0.jar",
+    "url": "https://cdn.modrinth.com/data/Ap78bKTp/versions/facgehMC/roxy-1.21.1-NeoForge-0.5.0.jar",
+    "sha256": "51bb65f86b3a804ae166dbec98f0b3619d0b666631d3eaf443b9b4e6332eacd5"
+  },
+  {
+    "kind": "voxy",
+    "name": "voxy-0.2.16-beta+1.21.11.jar",
+    "url": "https://cdn.modrinth.com/data/fxxUqruK/versions/H3w2nVdU/voxy-0.2.16-beta%2B1.21.11.jar",
+    "sha256": "7f8226cf64a4f5dc064e1075965714b718ac5f42fb28f826135a37c64e66e10b"
+  },
+  {
+    "kind": "voxy",
+    "name": "voxy-0.6.0.jar",
+    "url": "https://github.com/xiaoancute/voxy-neoforge/releases/download/v0.6.0/voxy-0.6.0.jar",
+    "sha256": "ee147bd4214f076642e146f5c161eb6d708f7b3e5726fbf40fb71f742ef4bd43"
+  },
+  {
+    "kind": "voxy",
+    "name": "voxy-0.5.0.jar",
+    "url": "https://github.com/xiaoancute/voxy-neoforge/releases/download/v0.5.0/voxy-0.5.0.jar",
+    "sha256": "de7fba4fe3775f4deb18a88ee36663c58698da3d76491b4a46fc75c732ac3530"
+  },
+  {
+    "kind": "voxy",
+    "name": "voxy-0.2.13-alpha.jar",
+    "url": "https://github.com/mazenzai/voxy/releases/download/Voxy/voxy-0.2.13-alpha.jar",
+    "sha256": "e71e54dbbb034601ae6fad694502928764815f6ea06b6cb5bd4b46d31bce3828"
+  },
+  {
+    "kind": "voxy",
+    "name": "voxy-0.2.14-alpha-f308c254fafc23bdcc250ba3f1e5c6a7585f08d0.jar",
+    "url": "https://github.com/thijsi123/voxy/releases/download/v0.2.14-alpha-1.21.1/voxy-0.2.14-alpha-f308c254fafc23bdcc250ba3f1e5c6a7585f08d0.jar",
+    "sha256": "c838392cf274cb2cb3530ec63c12098258efd92fe7765dc1a9c0417e44c4529e"
+  }
+]

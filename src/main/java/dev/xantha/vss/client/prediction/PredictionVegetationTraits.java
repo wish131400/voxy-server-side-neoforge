@@ -8,6 +8,39 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /** Immutable state classification, replaced when registry tags change. */
 final class PredictionVegetationTraits {
+    // Test before merging feature writes: after the last writer wins, skipping the
+    // plant would also lose the supporting block. Y is world-aligned, even on faces.
+    static boolean omitGroundCover(BlockState state, int bottom, int step) {
+        if (step <= 1) return false;
+        if (tallGroundCover(state)) {
+            if (step >= 4) return true;
+            if (state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.DOUBLE_BLOCK_HALF)
+                    == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER) bottom--;
+        }
+        // At step 2 only an odd root shares its voxel with the support immediately below.
+        if (step == 2 && (bottom & 1) == 0) return false;
+        return groundCover(state);
+    }
+
+    private static boolean tallGroundCover(BlockState state) {
+        var block = state.getBlock();
+        return block == Blocks.TALL_GRASS || block == Blocks.LARGE_FERN
+                || block == Blocks.SUNFLOWER || block == Blocks.LILAC
+                || block == Blocks.ROSE_BUSH || block == Blocks.PEONY;
+    }
+
+    static boolean groundCover(BlockState state) {
+        var block = state.getBlock();
+        // Explicit vanilla ground cover only. Do not infer support from biome, water,
+        // flower tags or plant base classes: aquatic and modded plants can use all of them.
+        return tallGroundCover(state) || block == Blocks.SHORT_GRASS || block == Blocks.FERN
+                || block == Blocks.DANDELION || block == Blocks.POPPY || block == Blocks.BLUE_ORCHID
+                || block == Blocks.ALLIUM || block == Blocks.AZURE_BLUET || block == Blocks.OXEYE_DAISY
+                || block == Blocks.CORNFLOWER || block == Blocks.LILY_OF_THE_VALLEY
+                || block == Blocks.RED_TULIP || block == Blocks.ORANGE_TULIP
+                || block == Blocks.WHITE_TULIP || block == Blocks.PINK_TULIP;
+    }
+
     record Traits(boolean woody, boolean vegetation, boolean solid, boolean renderable) { }
     private static volatile Map<BlockState, Traits> cache = new ConcurrentHashMap<>();
     private static volatile long generation;

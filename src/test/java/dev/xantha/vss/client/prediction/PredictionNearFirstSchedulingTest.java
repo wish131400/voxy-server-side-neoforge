@@ -212,9 +212,12 @@ class PredictionNearFirstSchedulingTest {
 
     @Test @SuppressWarnings("unchecked")
     void fairTurnsVisitEveryLaneEvenWhenNearWorkAlwaysEndsInTheSameLane() throws Exception {
-        var entered=new CountDownLatch(7);var release=new CountDownLatch(1);
+        var release=new CountDownLatch(1);
         try(var manager=manager(sampler(new AtomicInteger(),null,null),null,PredictionCpuBudget.fixed(8))) {
             set(manager,"unifiedVoxy",true);
+            var cachePool=(ThreadPoolExecutor)get(manager,"cacheExecutor");
+            assertTrue(cachePool.getCorePoolSize() > 0);
+            var entered=new CountDownLatch(3 + cachePool.getCorePoolSize());
             var pool=(ThreadPoolExecutor)get(manager,"executor");
             pool.setMaximumPoolSize(3);pool.setCorePoolSize(3);
             for(int worker=0;worker<3;worker++) pool.execute(new PredictionTask(null,0,0D,()->{
@@ -223,9 +226,7 @@ class PredictionNearFirstSchedulingTest {
             }));
             // Cache restoration now precedes surface generation. Hold both lanes so
             // this test observes admission order rather than racing task completion.
-            var cachePool=(ThreadPoolExecutor)get(manager,"cacheExecutor");
-            assertEquals(4,cachePool.getCorePoolSize());
-            for(int worker=0;worker<4;worker++)cachePool.execute(new PredictionTask(null,0,0D,()->{
+            for(int worker=0;worker<cachePool.getCorePoolSize();worker++)cachePool.execute(new PredictionTask(null,0,0D,()->{
                 entered.countDown();try {release.await(10,TimeUnit.SECONDS);}
                 catch(InterruptedException e){Thread.currentThread().interrupt();}
             }));

@@ -747,7 +747,7 @@ final class PredictionRegionStorage implements AutoCloseable {
 
     private static void throwFirstFailure(List<Exception> failures) throws IOException {
         if (!failures.isEmpty()) {
-            Exception failure = failures.getFirst();
+            Exception failure = failures.get(0);
             if (failure instanceof IOException io) throw io;
             throw (RuntimeException) failure;
         }

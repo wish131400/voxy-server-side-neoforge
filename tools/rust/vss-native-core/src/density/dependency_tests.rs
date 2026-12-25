@@ -309,3 +309,82 @@ fn sheltered_stateful_cache_return_always_finishes_the_shared_lease() {
         assert!(s.shared_corner.as_ref().unwrap().get(child, p).is_some());
     }
 }
+
+#[test]
+fn raw_preview_sign_matches_full_scan() {
+    for name in ["overworld", "large_biomes", "amplified", "nether", "end"] {
+        for seed in [-917, 42] {
+            let world = World::new(seed, 0, fixture(name)).unwrap();
+            let t = &world.terrain;
+            let g = &t.graph;
+            let id = g.root("final_density").unwrap();
+            if name == "overworld" {
+                let super::Node::Binary(super::Binary::Min, a, _) = g.nodes[id] else { panic!() };
+                let mut scratch = g.scratch(0, 0, t.cell_width, t.cell_height).unwrap();
+                assert!(!g.exposed_column_order);
+                assert!(g.preview_upper(a, [0, 303, 0], &mut scratch, 0).is_some_and(|u| u < 0.));
+            }
+            for k in -16..16 {
+                let x = k * 1793;
+                let z = 71 - k * 997;
+                let scratch = || g.scratch(x & !15, z & !15, t.cell_width, t.cell_height).unwrap();
+                let (mut old, mut new) = (scratch(), scratch());
+                for y in (t.min_y..t.min_y + t.height).rev().step_by(4) {
+                    let p = [x, y, z];
+                    let raw = g.compute(id, p, Mode::Raw, &mut old);
+                    assert_eq!(raw > 0., g.raw_positive(id, p, &mut new, g.preview_correction(id)), "{name} {seed} {p:?} {raw}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn raw_preview_preserves_thin_layers_and_order_sensitive_graphs() {
+    let gradient = json!({"type":"minecraft:y_clamped_gradient", "from_y":-64, "to_y":320,
+                          "from_value":-64., "to_value":320.});
+    let thin = json!({"type":"minecraft:range_choice", "input":gradient,
+                      "min_inclusive":79., "max_exclusive":80., "when_in_range":1., "when_out_of_range":-1.});
+    for density in [thin.clone(), json!({"type":"minecraft:min", "argument1":{
+        "type":"minecraft:cache_2d", "argument":thin}, "argument2":1.})] {
+        let mut doc = fixture("overworld");
+        doc["settings"]["noise_router"]["final_density"] = density;
+        let world = World::new(42, 0, doc).unwrap();
+        let t = &world.terrain;
+        let mut s = t.graph.scratch(-16, 0, t.cell_width, t.cell_height).unwrap();
+        assert_eq!(t.preview_height(-1, 1, &mut s), 80);
+    }
+}
+
+#[test]
+fn raw_preview_caps_only_proven_additive_corrections() {
+    let mut doc = fixture("overworld");
+    let y = json!({"type":"minecraft:y_clamped_gradient", "from_y":-64, "to_y":320,
+                   "from_value":-64., "to_value":320.});
+    let main = json!({"type":"minecraft:min", "argument1":y, "argument2":0.5});
+    let cap = json!({"type":"minecraft:min", "argument1":2., "argument2":3.});
+    let correction = json!({"type":"minecraft:add","argument1":cap,"argument2":{
+        "type":"minecraft:mul", "argument1":1., "argument2":{
+            "type":"minecraft:min", "argument1":0., "argument2":y}}});
+    for (extra, supported) in [
+        (correction, true),
+        (json!({"type":"minecraft:mul", "argument1":-1., "argument2":y}), false),
+        (json!({"type":"minecraft:min", "argument1":y, "argument2":1.}), false),
+    ] {
+        for (a, b) in [(&main, &extra), (&extra, &main)] {
+            doc["settings"]["noise_router"]["final_density"] =
+                json!({"type":"minecraft:add", "argument1":a, "argument2":b});
+            let g = Graph::from_document(42, &doc).unwrap();
+            let id = g.root("final_density").unwrap();
+            let plan = g.preview_correction(id);
+            assert_eq!(plan.is_some(), supported);
+            let mut old = g.scratch(0, 0, 4, 8).unwrap();
+            let mut new = g.scratch(0, 0, 4, 8).unwrap();
+            for y in -64..320 {
+                let p = [0, y, 0];
+                assert_eq!(g.compute(id, p, Mode::Raw, &mut old) > 0.,
+                           g.raw_positive(id, p, &mut new, plan));
+            }
+        }
+    }
+}

@@ -34,6 +34,76 @@ class PredictionViewRefinementTest {
     @BeforeEach void resetFrames() { PredictionFramePace.resetForTesting(); }
     @AfterEach void clearFrames() { PredictionFramePace.resetForTesting(); }
 
+    @Test void onlyRunnableNearbyDemandReservesCapacity() throws Exception {
+        try (var f = new Fixture()) {
+            var m = f.manager;
+            var far = new PredictionTileKey(PROFILE.levelKey(), 12, 0, 1);
+            f.plan(far, REAR);
+            set(m, "unifiedVoxy", true);
+            f.keys("voxyDetailTargets").addAll(List.of(far, REAR));
+            var work = new java.util.ArrayDeque<>(List.of(REAR, far));
+            set(m, "voxyDetailWork", work);
+            f.face(1);
+            assertEquals(false, invoke(m, "nearbyDetailWaiting", new Class<?>[0]));
+            f.face(-1);
+            assertEquals(true, invoke(m, "nearbyDetailWaiting", new Class<?>[0]));
+            var handoff = (PredictionCaptureHandoff) get(m, "captureHandoff");
+            handoff.await(1, 2, List.of(REAR));
+            assertEquals(false, invoke(m, "nearbyDetailWaiting", new Class<?>[0]));
+            handoff.committed(1, 2);
+            assertEquals(true, invoke(m, "nearbyDetailWaiting", new Class<?>[0]));
+        }
+    }
+
+    @Test void stagedTurnsKeepExpansionSeparateFromMaterialAcrossReplans() throws Exception {
+        try (var f = new Fixture()) {
+            var m = f.manager;
+            var grid = new PredictionTileKey(PROFILE.levelKey(), 3, 0, 0);
+            var material = new PredictionTileKey(PROFILE.levelKey(), 6, 0, 0);
+            var other = new PredictionTileKey(PROFILE.levelKey(), 5, 0, 0);
+            var far = new PredictionTileKey(PROFILE.levelKey(), 20, 0, 0);
+            f.plan(grid, material);
+            f.face(1);
+            for (var key : List.of(material, other)) {
+                var full = f.tile(key, 64);
+                Arrays.fill(full.samples(), PredictionSurfaceRefinement.basic(f.sample));
+                f.ready().put(key, full);
+            }
+            var progress = new java.util.HashMap<>(Map.of(material, 1L, other, 2L));
+            var input = new PredictionVoxyWorkPreparation.Input(m.layout(), null,
+                    (PredictionWorkView) get(m,"workView"), 0, 80, 0, 1000, -64, 320, 512, 0, 0,
+                    Set.of(grid, far, material, other), Set.of(), Set.of(), Set.of(),
+                    new RenderSnapshot(PROFILE.levelKey(), m.layout(), f.ready(), Map.of()), Map.of(), 0,
+                    true, Map.of(), progress);
+            var work = PredictionVoxyWorkPreparation.build(input);
+            assertEquals(List.of(far), List.copyOf(work.expansionQueue()));
+            assertEquals(List.of(material, other), List.copyOf(work.materialQueue()));
+            progress.put(material, 3L);
+            assertEquals(other, PredictionVoxyWorkPreparation.build(input).materialQueue().getFirst());
+        }
+    }
+
+    @Test void blockedDirtyResidentCoalescesUntilLastCaptureButRunningWorkIsRevoked() throws Exception {
+        try (var f = new Fixture()) {
+            var m = f.manager;
+            var key = new PredictionTileKey(PROFILE.levelKey(), 0, 0, 0);
+            f.ready().put(key, f.tile(key, 32));
+            var handoff = (PredictionCaptureHandoff) get(m, "captureHandoff");
+            handoff.await(1, 1, List.of(key));
+            var epochs = (Map<?, ?>) get(m, "captureEpochs");
+            m.capturedTerrainChanged(0, 0);
+            m.capturedTerrainChanged(1, 0);
+            assertEquals(1L, epochs.get(key));
+            f.pending().add(key);
+            m.capturedTerrainChanged(2, 0);
+            assertEquals(2L, epochs.get(key));
+            f.pending().remove(key);
+            handoff.committed(1, 1);
+            m.capturedTerrainChanged(3, 0);
+            assertEquals(3L, epochs.get(key));
+        }
+    }
+
     @Test void nativeHistoryGetsFirstCoverageAndResumesFinalDetailWhenTurnedIntoView() throws Exception {
         try (var f = new Fixture()) {
             f.plan(FRONT, REAR);
@@ -511,8 +581,19 @@ class PredictionViewRefinementTest {
         void awaitIdle() throws Exception {
             var executor = (ThreadPoolExecutor) get(manager, "executor");
             long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
-            while ((manager.pendingCount() != 0 || executor.getActiveCount() != 0
-                    || !executor.getQueue().isEmpty()) && System.nanoTime() < deadline) Thread.sleep(5);
+            // A preview can leave the generation pool before the owner admits its next step.
+            // Fence the owner and recheck instead of mistaking this handoff for idle.
+            while (System.nanoTime() < deadline) {
+                if (!manager.completionPending() && manager.pendingCount() == 0
+                        && executor.getActiveCount() == 0 && executor.getQueue().isEmpty()) {
+                    PredictionClientPreparation.WORKER.submit(() -> {}).get(10, TimeUnit.SECONDS);
+                    if (manager.pendingCount() == 0 && executor.getActiveCount() == 0
+                            && executor.getQueue().isEmpty() && !manager.completionPending()) break;
+                }
+                Thread.sleep(5);
+            }
+            assertFalse(manager.completionPending(), "owner must drain preview handoffs");
+            assertTrue(executor.getQueue().isEmpty());
             assertEquals(0, manager.pendingCount());
             assertEquals(0, executor.getActiveCount(), "preview completion handoffs must also finish");
         }

@@ -24,6 +24,12 @@ final class PredictionInputSnapshots {
     interface MapSource<K,V> { Map<K,V> snapshot(); Set<K> keySnapshot(); }
     private final IdentityHashMap<Object, Object> copies = new IdentityHashMap<>();
 
+    @SuppressWarnings("unchecked")
+    static Set<Long> columnSnapshot(Set<Long> index) {
+        if (index instanceof TrackedSet<?> tracked) return ((TrackedSet<Long>) tracked).snapshot();
+        return Set.copyOf(index);
+    }
+
     static <T> Set<T> concurrentSet() { return new TrackedSet<>(); }
     static <K,V> Map<K,V> concurrentMap() { return new TrackedMap<>(); }
 

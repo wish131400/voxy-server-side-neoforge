@@ -13,6 +13,7 @@ public abstract class PredictionVoxyTraversalShaderMixin {
     @Inject(method = "parse(Ljava/lang/String;)Ljava/lang/String;", at = @At("RETURN"), cancellable = true, require = 1)
     private static void vss$deferredSubdivision(String path, CallbackInfoReturnable<String> cir) {
         String source=VoxyPredictionBridge.patchSubdivisionRequests(path, cir.getReturnValue());
-        cir.setReturnValue(dev.xantha.vss.compat.VoxySurfaceHeights.patchShader(path,source));
+        source = dev.xantha.vss.compat.VoxySurfaceHeights.patchShader(path, source);
+        cir.setReturnValue(dev.xantha.vss.compat.VoxyQuadShaders.patch(path, source));
     }
 }

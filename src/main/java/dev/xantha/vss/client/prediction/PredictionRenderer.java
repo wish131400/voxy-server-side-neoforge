@@ -68,10 +68,11 @@ public final class PredictionRenderer {
         var level = minecraft.level;
         if (level == null || minecraft.player == null || !VSSClientConfig.CONFIG.enablePrediction) return;
         var observed = observations.observe(projection, modelView, camera, height,
-                minecraft.player.isScoping(), unified, System.nanoTime());
+                minecraft.player.isScoping(), unified, System.nanoTime(),
+                VssLodProjection.unscopedScale(minecraft.options.fov().get(), height));
         if (observed == null) return;
         ClientPredictionState.publishWorkView(level.dimension(), observed.view(),
-                !observed.scoping() || VSSClientConfig.CONFIG.predictionSpyglassLoading);
+                !observed.zoomed() || VSSClientConfig.CONFIG.predictionSpyglassLoading);
         StrictLodVisibility.updateRenderWindow(level.dimension(), camera.x, camera.z,
                 ModCompat.getVoxyViewDistanceChunks().orElse(0));
     }
@@ -116,8 +117,11 @@ public final class PredictionRenderer {
                 minecraft.getMainRenderTarget().height);
     }
 
+    static PredictionViewObservation.Snapshot frame() { return observations.current(); }
+
     static double basePixelsPerBlock(Minecraft minecraft) {
-        return minecraft.player.isScoping()
+        var frame = observations.current();
+        return minecraft.player.isScoping() || (frame != null && frame.zoomed() && frame.fresh(System.nanoTime()))
                 ? VssLodProjection.unscopedScale(minecraft.options.fov().get(),
                     minecraft.getMainRenderTarget().height)
                 : selectionPixelsPerBlock(minecraft);

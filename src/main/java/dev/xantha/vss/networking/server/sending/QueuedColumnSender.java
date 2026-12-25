@@ -98,6 +98,8 @@ public final class QueuedColumnSender {
             targets.add(new PlayerTarget(entry.getKey(), player, state, playerCx, playerCz));
         }
         int packetCap = VSSServerConfig.CONFIG.sendPacketsPerTick;
+        int dynamic = dev.xantha.vss.networking.dynamic.DynamicSync.flush(server, totalBandwidthLimiter, Math.max(1, packetCap / 4));
+        packetCap -= dynamic;
         int controls = TerrainHintService.flushControls(
                 server, playerRegistry, totalBandwidthLimiter, packetCap, !targets.isEmpty());
         if (targets.isEmpty()) {

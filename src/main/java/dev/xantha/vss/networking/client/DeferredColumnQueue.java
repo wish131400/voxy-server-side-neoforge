@@ -97,14 +97,32 @@ final class DeferredColumnQueue implements Iterable<Long> {
     LongList pollClosestCandidates(int maxAttempts) {
         int count = Math.min(queued, Math.max(0, maxAttempts));
         LongArrayList candidates = new LongArrayList(count);
-        if (count == 0) return candidates;
+        pollInto(count, candidates);
+        return candidates;
+    }
+
+    /** A poll detaches the ring link, never the membership entry. */
+    void pollInto(int maxAttempts, LongArrayList candidates) {
+        int count = Math.min(queued, Math.max(0, maxAttempts));
+        if (count == 0) return;
         refreshRings();
         while (count-- > 0) {
             Entry entry = (urgent.empty() ? normal : urgent).first().head;
             unlink(entry);
             candidates.add(entry.packed);
         }
-        return candidates;
+    }
+
+    /** Restore only detached members. Sent or discarded columns must stay removed. */
+    void restoreDeferred(LongArrayList candidates, java.util.function.LongPredicate dirty) {
+        if (moved) return; // The next poll rebuilds all links from active membership.
+        for (int i = 0; i < candidates.size(); i++) {
+            Entry entry = columns.get(candidates.getLong(i));
+            if (entry == null || entry.bucket != null) continue;
+            entry.urgent = dirty.test(entry.packed);
+            enqueue(entry);
+            queued++;
+        }
     }
 
     void compact() {

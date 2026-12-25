@@ -71,7 +71,7 @@ final class PredictionDemandTestSupport {
         var uploaded = uploaded(manager, candidates, PredictionVoxyOwnership.radiusBlocks(voxyRadius));
         return new PredictionPlanPreparation.Input(i.dimension(), i.layout(), i.view(), i.focus(), i.x(), i.y(), i.z(),
                 i.pixels(), i.vanillaRadius(), i.surfaceExtension(), i.minY(), i.maxY(), i.vegetation(), i.initialAxes(),
-                i.settings(), i.revision(), i.removalRevision(), i.residents(), i.relief(), i.edited(), i.mixedEdits(),
+                i.settings(), i.revision(), i.removalRevision(), i.residents(), i.relief(), i.edited(),
                 i.ownershipCandidates(), i.previousOwned(), uploaded, voxyRadius, i.mediumBias(), i.visibility(), i.dirty(),
                 i.viewBands(), i.viewDependencies(), i.failed(), i.deferred(), i.idle(), i.ordinaryBusy(),
                 i.memoryReady(), i.idlePending(), i.now(), i.nativeDemand());
@@ -95,7 +95,7 @@ final class PredictionDemandTestSupport {
         i = withUploaded(i, uploaded(manager, candidates, PredictionVoxyOwnership.radiusBlocks(radius)));
         var input = new PredictionPlanPreparation.Input(i.dimension(), i.layout(), i.view(), i.focus(), i.x(), i.y(), i.z(),
                 i.pixels(), i.vanillaRadius(), i.surfaceExtension(), i.minY(), i.maxY(), i.vegetation(), i.initialAxes(),
-                i.settings(), i.revision(), i.removalRevision(), i.residents(), i.relief(), i.edited(), i.mixedEdits(),
+                i.settings(), i.revision(), i.removalRevision(), i.residents(), i.relief(), i.edited(),
                 Set.copyOf(candidates), i.previousOwned(), i.uploaded(), i.voxyRadius(), i.mediumBias(), i.visibility(), i.dirty(),
                 i.viewBands(), i.viewDependencies(), i.failed(), i.deferred(), i.idle(), i.ordinaryBusy(),
                 i.memoryReady(), i.idlePending(), i.now(), i.nativeDemand());
@@ -132,7 +132,7 @@ final class PredictionDemandTestSupport {
     static PredictionPlanPreparation.Input withUploaded(PredictionPlanPreparation.Input i, Set<PredictionTileKey> uploaded) {
         return new PredictionPlanPreparation.Input(i.dimension(), i.layout(), i.view(), i.focus(), i.x(), i.y(), i.z(),
                 i.pixels(), i.vanillaRadius(), i.surfaceExtension(), i.minY(), i.maxY(), i.vegetation(), i.initialAxes(),
-                i.settings(), i.revision(), i.removalRevision(), i.residents(), i.relief(), i.edited(), i.mixedEdits(),
+                i.settings(), i.revision(), i.removalRevision(), i.residents(), i.relief(), i.edited(),
                 i.ownershipCandidates(), i.previousOwned(), uploaded, i.voxyRadius(), i.mediumBias(), i.visibility(), i.dirty(),
                 i.viewBands(), i.viewDependencies(), i.failed(), i.deferred(), i.idle(), i.ordinaryBusy(),
                 i.memoryReady(), i.idlePending(), i.now(), i.nativeDemand());

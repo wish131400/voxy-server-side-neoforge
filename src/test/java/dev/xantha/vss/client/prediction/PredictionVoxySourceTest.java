@@ -9,6 +9,101 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class PredictionVoxySourceTest {
+    @Test void shorelineFilteringPreservesAquaticPlantsDesertPlantsAndOverhangingLeaves() {
+        var base = tile(-1,-1,0,32,1,4);
+        var boxes = new ArrayList<PredictionVoxySource.Box>();
+        var plants = List.of(Blocks.SHORT_GRASS, Blocks.TALL_GRASS, Blocks.OAK_LOG, Blocks.SPRUCE_LOG,
+                Blocks.DEAD_BUSH, Blocks.CACTUS, Blocks.SUGAR_CANE, Blocks.SEAGRASS,
+                Blocks.KELP, Blocks.OAK_LEAVES, Blocks.MANGROVE_LOG);
+        for (var substrate : List.of(Blocks.SAND, Blocks.RED_SAND, Blocks.ICE, Blocks.PACKED_ICE,
+                Blocks.FROSTED_ICE, Blocks.BLUE_ICE, Blocks.GRASS_BLOCK)) {
+            boxes.clear();
+            var column = new PredictionVoxySource.Column(List.of(
+                    new PredictionVoxySource.Run(0,4,substrate.defaultBlockState())), "minecraft:plains");
+            Arrays.fill(base.columns(),column);
+            for (int x=0;x<plants.size();x++) boxes.add(new PredictionVoxySource.Box(x,4,0,x+1,5,1,
+                    plants.get(x).defaultBlockState()));
+            var decorated = new PredictionVoxySource.Tile(base.key(),-32,-32,32,32,1,base.columns(),
+                    boxes,512,true,0,null,true,1,boxes.size());
+            try (var source = new PredictionVoxySource()) {
+                source.put(decorated);
+                var data = source.section(VoxyPredictionBridge.position(0,-1,0,-1),MAPPER);
+                for (int x=0;x<plants.size();x++) {
+                    boolean rejected = x<4 && substrate!=Blocks.GRASS_BLOCK;
+                    assertEquals(rejected ? 0L : 1L<<27, data[(4<<10)|x] & (0xfffffL<<27),
+                            substrate + " " + plants.get(x));
+                }
+            }
+        }
+    }
+
+    @Test void retainedGrassOnSnowCoveredIceCannotReplaceAnEarlierValidWrite() {
+        var base = tile(0,0,0,32,1,4);
+        var boxes = new ArrayList<PredictionVoxySource.Box>();
+        for (int x=0;x<32;x++) for (int z=0;z<32;z++) {
+            boxes.add(new PredictionVoxySource.Box(x,4,z,x+1,5,z+1,Blocks.DIRT.defaultBlockState()));
+            boxes.add(new PredictionVoxySource.Box(x,4,z,x+1,5,z+1,Blocks.SHORT_GRASS.defaultBlockState()));
+        }
+        var old = new PredictionVoxySource.Tile(base.key(),0,0,32,32,1,base.columns(),boxes,512,true,0);
+        var fine = tile(0,0,0,32,1,4);
+        fine.columns()[0]=new PredictionVoxySource.Column(List.of(
+                new PredictionVoxySource.Run(0,4,Blocks.WATER.defaultBlockState()),
+                new PredictionVoxySource.Run(3,4,Blocks.ICE.defaultBlockState()),
+                new PredictionVoxySource.Run(4,5,Blocks.SNOW.defaultBlockState())), "minecraft:plains");
+        var retained = fine.retainFeatures(old);
+        var mapper = new VoxyPredictionBridge.Mapper() {
+            @Override public boolean fullSkyFeatures() { return true; }
+            @Override public long map(net.minecraft.world.level.block.state.BlockState state, String biome) {
+                return (15L<<56) | MAPPER.map(state,biome);
+            }
+        };
+        try (var source=new PredictionVoxySource(); var direct=new PredictionVoxySource()) {
+            source.put(retained); direct.put(retained);
+            long pos=VoxyPredictionBridge.position(0,0,0,0);
+            var data=source.section(pos,mapper);
+            assertArrayEquals(direct.section(pos,mapper::map),data);
+            assertEquals(3L<<27,data[4<<10] & (0xfffffL<<27));
+            assertEquals(1L<<27,data[(4<<10)|1] & (0xfffffL<<27));
+        }
+    }
+
+    @Test void coarseTemplateProjectionRechecksShorelineWhenTerrainOwnerChanges() {
+        var base = tile(0,0,2,32,4,4);
+        var boxes = new ArrayList<PredictionVoxySource.Box>();
+        for (int x=0;x<128;x+=4) for (int z=0;z<128;z+=4) {
+            boxes.add(new PredictionVoxySource.Box(x,4,z,x+4,8,z+4,Blocks.DIRT.defaultBlockState()));
+            boxes.add(new PredictionVoxySource.Box(x,4,z,x+4,8,z+4,Blocks.OAK_LOG.defaultBlockState()));
+        }
+        var old = new PredictionVoxySource.Tile(base.key(),0,0,128,32,4,base.columns(),boxes,512,true,0,null,true);
+        var fine = tile(0,0,0,32,1,4);
+        var sand=new PredictionVoxySource.Column(List.of(
+                new PredictionVoxySource.Run(0,4,Blocks.SAND.defaultBlockState())), "minecraft:plains");
+        Arrays.fill(fine.columns(),sand);
+        var mapper = new VoxyPredictionBridge.Mapper() {
+            @Override public boolean fullSkyFeatures() { return true; }
+            @Override public long map(net.minecraft.world.level.block.state.BlockState state, String biome) {
+                return (15L<<56) | MAPPER.map(state,biome);
+            }
+        };
+        VoxyPredictionBridge.Mapper directMapper=mapper::map;
+        try (var source=new PredictionVoxySource(); var direct=new PredictionVoxySource()) {
+            source.put(old); direct.put(old);
+            long pos=VoxyPredictionBridge.position(2,0,0,0);
+            var initial=source.section(pos,mapper);
+            assertEquals(1L<<27,initial[1<<10] & (0xfffffL<<27));
+            assertEquals(1L,source.diagnostics().get("projectionBuilds"));
+            source.put(fine); direct.put(fine);
+            var data=source.section(pos,mapper);
+            assertArrayEquals(direct.section(pos,directMapper),data);
+            assertEquals(3L<<27,data[1<<10] & (0xfffffL<<27));
+            assertEquals(1L<<27,data[(1<<10)|8] & (0xfffffL<<27));
+            assertEquals(1L,source.diagnostics().get("projectionHits"));
+            for (int face=0;face<6;face++) assertArrayEquals(direct.face(pos,directMapper,face),source.face(pos,mapper,face));
+            source.remove(fine.key());
+            assertArrayEquals(initial,source.section(pos,mapper));
+        }
+    }
+
     @Test void localEditKeepsNeighborUntilExactReplacement() {
         var ground=tile(-1,-1,0,32,1,4);
         var cut=new PredictionVoxySource.Box(8,4,8,9,12,9,Blocks.DIRT.defaultBlockState());
@@ -972,10 +1067,12 @@ class PredictionVoxySourceTest {
     }
     @Test void completedCachePressureKeepsAnInFlightSectionAvailableToConcurrentReaders() throws Exception {
         for (boolean bytePressure : new boolean[]{false, true}) {
+            // Palette-coded stripes need more completed sections to exceed the byte budget.
+            int sectionCount = bytePressure ? 8 : 4;
             int capacity = bytePressure ? 64 : 2;
             long cacheBytes = bytePressure ? 256L * 1024 : 128L * 1024 * 1024;
             try (var source = new PredictionVoxySource(capacity, cacheBytes)) {
-                for (int x = 0; x < 4; x++) {
+                for (int x = 0; x < sectionCount; x++) {
                     var stripes = tile(x, 0, 0, 32, 1, 16);
                     var stone = new PredictionVoxySource.Column(List.of(
                             new PredictionVoxySource.Run(0, 16, Blocks.STONE.defaultBlockState())), "minecraft:plains");
@@ -996,7 +1093,7 @@ class PredictionVoxySourceTest {
                         return writable;
                     }));
                     assertTrue(entered.await(5, unit));
-                    for (int x = 1; x < 4; x++)
+                    for (int x = 1; x < sectionCount; x++)
                         assertNotNull(source.mappedSection(VoxyPredictionBridge.position(0, x, 0, 0), MAPPER));
                     assertTrue((long) source.diagnostics().get("cacheEvictions") > 0);
                     var shared = workers.submit(() -> source.mappedSection(pos, MAPPER));
@@ -1013,7 +1110,7 @@ class PredictionVoxySourceTest {
                     section.copyFace(0, expectedFace);
                     assertArrayEquals(expectedFace, plane.get(5, unit));
                     assertSame(section, source.mappedSection(pos, MAPPER));
-                    assertEquals(4L, source.diagnostics().get("sectionBuilds"));
+                    assertEquals((long)sectionCount, source.diagnostics().get("sectionBuilds"));
                     assertEquals(0L, source.diagnostics().get("faceBuilds"));
                 } finally {
                     resume.countDown();
@@ -1161,5 +1258,220 @@ class PredictionVoxySourceTest {
             for (int face = 0; face < 6; face++) for (int i = 0; i < 1024; i++)
                 assertEquals(section[dev.xantha.vss.compat.VoxyFaceData.index(face, i)], planes[face][i]);
         }
+    }
+    private static PredictionVoxySource.Tile decorated(PredictionVoxySource.Tile t, int spacing, int height) {
+        var tree = new PredictionVoxySource.Box(8,16,8,12,height,12,Blocks.DIRT.defaultBlockState());
+        return new PredictionVoxySource.Tile(t.key(),t.baseX(),t.baseZ(),t.span(),t.axis(),t.step(),
+                t.columns(),List.of(tree),256,true,0,null,true,spacing,1);
+    }
+
+    @Test void finerGroundCannotHideAnUpgradeToTheWinningTemplate() {
+        long pos = VoxyPredictionBridge.position(3,0,0,0);
+        var parent = tile(0,0,1,32,4,8);
+        try (var source = new PredictionVoxySource(); var full = new PredictionVoxySource()) {
+            source.put(decorated(parent,4,24));
+            for (int z=0;z<2;z++) for (int x=0;x<2;x++) {
+                var child = decorated(tile(x,z,0,32,2,8),16,24);
+                source.put(child);
+                full.put(child);
+            }
+            var old = source.section(pos,MAPPER);
+            var upgraded = decorated(parent,4,32);
+            source.put(upgraded);
+            full.put(upgraded);
+            assertEquals(1,source.diagnostics().get("patchBases"));
+            var far = tile(3,0,0,32,2,8);
+            source.put(far);
+            full.put(far);
+            var expected = full.section(pos,MAPPER);
+            assertNotEquals(old[3*1024+33],expected[3*1024+33]);
+            assertArrayEquals(expected,source.section(pos,MAPPER));
+            assertEquals(1L,source.diagnostics().get("patchBuilds"));
+        }
+    }
+
+    @Test void patchesRebuildRemovedAndAddedColumnsOnBothSidesOfZero() {
+        for (int level=2; level<=4; level++) for (int sx : new int[]{-1,0}) {
+            int step = 1 << level;
+            long pos = VoxyPredictionBridge.position(level,sx,0,sx);
+            var parent = tile(sx,sx,level,32,step,16);
+            var ground = tile(sx*4,sx*4,0,16,step/2,8);
+            var box = new PredictionVoxySource.Box(3,16,2,9,48,10,Blocks.DIRT.defaultBlockState());
+            var house = new PredictionVoxySource.Tile(ground.key(),ground.baseX(),ground.baseZ(),ground.span(),
+                    ground.axis(),ground.step(),ground.columns(),List.of(box),256,true,1);
+            var adjacent = tile(sx*4+1,sx*4,0,16,step/2,24);
+            try (var source = new PredictionVoxySource(); var full = new PredictionVoxySource()) {
+                source.put(parent);
+                full.put(parent);
+                long[] original = source.section(pos,MAPPER).clone();
+                source.put(house);
+                source.put(adjacent);
+                full.put(house);
+                full.put(adjacent);
+                long[] direct = new long[32768];
+                Arrays.fill(direct,-1);
+                assertTrue(source.copySection(pos,MAPPER,false,()->direct));
+                assertArrayEquals(full.section(pos,MAPPER),direct);
+                assertFalse(Arrays.equals(original,direct));
+                source.remove(house.key());
+                source.remove(adjacent.key());
+                assertArrayEquals(original,source.section(pos,MAPPER));
+                assertEquals(2L,source.diagnostics().get("patchBuilds"));
+                assertEquals(256L,source.diagnostics().get("patchColumns"));
+            }
+        }
+    }
+
+    @Test void invalidatedBasesShareCapacityButCannotBeReadOrCrossMapperLifetimes() {
+        var budget = new PredictionMemoryBudget(64L*PredictionMemoryBudget.MIB,0,()->Long.MAX_VALUE,System::nanoTime,1);
+        try (var source = new PredictionVoxySource(2,256L*1024)) {
+            source.budget(budget);
+            for (int x=0; x<6; x++) {
+                long pos = VoxyPredictionBridge.position(2,x,0,0);
+                var ground = tile(x*2,0,0,16,4,16);
+                source.put(ground);
+                assertNotNull(source.section(pos,MAPPER));
+                source.remove(ground.key());
+                assertNull(source.section(pos,MAPPER));
+                var stats = source.diagnostics();
+                assertTrue((int)stats.get("patchBases") <= 2);
+                assertEquals(0,stats.get("cachedSections"));
+                assertEquals(stats.get("patchBytes"),budget.usedBytes());
+                assertEquals(stats.get("mappedBytes"),budget.usedBytes(),"patches share the section cap");
+                assertTrue(budget.usedBytes() > 0);
+            }
+            source.releaseMapper(MAPPER);
+            assertEquals(0L,budget.usedBytes());
+            assertEquals(0L,source.diagnostics().get("patchBytes"));
+            source.put(tile(10,0,0,16,4,32));
+            assertNotNull(source.section(VoxyPredictionBridge.position(2,5,0,0),MAPPER));
+            assertEquals(0L,source.diagnostics().get("patchBuilds"));
+        }
+        assertEquals(0L,budget.usedBytes());
+    }
+
+    @Test void inputEvidenceRejectsReorderingOversizeAndMissingVersions() {
+        var a = tile(0,0,0,16,4,8);
+        var b = tile(1,0,0,16,4,8);
+        var c = tile(3,3,0,16,4,8);
+        var ids = Map.of(a.key(),1L,b.key(),2L,c.key(),3L);
+        var before = PredictionSectionInputs.capture(List.of(a,b),ids,2,0,0,8);
+        assertNotNull(before);
+        assertNull(before.changes(PredictionSectionInputs.capture(List.of(b,a,c),ids,3,0,0,8)));
+        assertNull(before.changes(PredictionSectionInputs.capture(List.of(b,c),ids,3,0,0,8)));
+        assertNull(PredictionSectionInputs.capture(List.of(c),Map.of(),3,0,0,8));
+        assertNull(PredictionSectionInputs.capture(Collections.nCopies(129,a),ids,3,0,0,8));
+        assertNull(PredictionSectionInputs.capture(List.of(a),ids,3,0,0,2));
+    }
+
+    private static final VoxyPredictionBridge.Mapper PROJECTED = new VoxyPredictionBridge.Mapper() {
+        @Override public boolean fullSkyFeatures() { return true; }
+        @Override public long map(net.minecraft.world.level.block.state.BlockState state, String biome) {
+            long sky = 15L << 56;
+            if (state.isAir()) return sky;
+            return SKY.map(state, biome) ^ (biome.equals("minecraft:ocean") ? 1L << 47 : 0L);
+        }
+    };
+    private static final VoxyPredictionBridge.Mapper UNFOLDED = PROJECTED::map;
+
+    private static PredictionVoxySource.Tile denseFeatures(int level, int n, int variant) {
+        int step = 1 << level;
+        var ground = tile(-1,-1,level,32,step,8);
+        var boxes = new ArrayList<PredictionVoxySource.Box>();
+        var states = List.of(Blocks.AIR, Blocks.DIRT, Blocks.WATER, Blocks.SEA_LANTERN, Blocks.STONE);
+        var random = new Random(2046);
+        for (int i=0; i<n; i++) {
+            int x=random.nextInt(8*step), z=random.nextInt(8*step), y=random.nextInt(36);
+            boxes.add(new PredictionVoxySource.Box(x,y,z,x+2,y+5,z+2,states.get(i%5).defaultBlockState()));
+        }
+        for (int i=0; i<ground.columns().length; i++) {
+            ground.columns()[i] = new PredictionVoxySource.Column(List.of(
+                    new PredictionVoxySource.Run(0,8,Blocks.STONE.defaultBlockState()),
+                    new PredictionVoxySource.Run(8,25,Blocks.WATER.defaultBlockState())),
+                    (i+variant)%2==0 ? "minecraft:ocean" : "minecraft:plains");
+        }
+        return new PredictionVoxySource.Tile(ground.key(),ground.baseX(),ground.baseZ(),ground.span(),32,step,
+                ground.columns(),boxes,4096,true,n/4,null,true,step,n/2);
+    }
+
+    @Test void denseProjectionMatchesDirectAcrossLayersPatchesAndBiomeRemaps() {
+        for (int level=2;level<=4;level++) {
+            int step=1<<level;
+            long pos=VoxyPredictionBridge.position(level,-1,0,-1);
+            try (var source=new PredictionVoxySource(); var direct=new PredictionVoxySource()) {
+                var parent=denseFeatures(level,1800,0);
+                source.put(parent); direct.put(parent);
+                for(int face=0;face<6;face++)assertArrayEquals(direct.face(pos,UNFOLDED,face),source.face(pos,PROJECTED,face));
+                assertEquals(0L,source.diagnostics().get("projectionBuilds"));
+                long[] expected=direct.section(pos,UNFOLDED);
+                assertArrayEquals(expected,source.section(pos,PROJECTED));
+                assertEquals(1L,source.diagnostics().get("projectionBuilds"));
+                var child=tile(-4,-4,0,16,step/2,32);
+                source.put(child);direct.put(child);
+                assertArrayEquals(direct.section(pos,UNFOLDED),source.section(pos,PROJECTED));
+                assertEquals(1L,source.diagnostics().get("patchBuilds"));
+                assertEquals(1L,source.diagnostics().get("projectionHits"));
+                source.remove(child.key());direct.remove(child.key());
+                assertArrayEquals(expected,source.section(pos,PROJECTED));
+                var remap=denseFeatures(level,1800,1);
+                source.put(remap);direct.put(remap);
+                long[] changed=direct.section(pos,UNFOLDED);
+                assertFalse(Arrays.equals(expected,changed));
+                assertArrayEquals(changed,source.section(pos,PROJECTED));
+                assertEquals(1L,source.diagnostics().get("projectionBuilds"));
+                assertEquals(0L,direct.diagnostics().get("projectionBuilds"));
+            }
+        }
+    }
+
+    @Test void denseProjectionRetiresOnGeometryChangeRemovalAndMapperRelease() {
+        var budget=new PredictionMemoryBudget(64L*PredictionMemoryBudget.MIB,0,()->Long.MAX_VALUE,System::nanoTime,1);
+        try (var source=new PredictionVoxySource()) {
+            source.budget(budget);
+            long pos=VoxyPredictionBridge.position(3,-1,0,-1);
+            var dense=denseFeatures(3,512,0);
+            source.put(dense);source.section(pos,PROJECTED);
+            var stats=source.diagnostics();
+            long bytes=(long)stats.get("projectionBytes");
+            assertTrue(bytes>0);
+            assertEquals(bytes+(long)stats.get("mappedBytes"),budget.usedBytes());
+            source.put(denseFeatures(3,511,0));
+            assertEquals(0L,source.diagnostics().get("projectionBytes"));
+            source.section(pos,PROJECTED);
+            assertEquals(1L,source.diagnostics().get("projectionBuilds"));
+            source.put(dense);source.section(pos,PROJECTED);
+            assertTrue((long)source.diagnostics().get("projectionBytes")>0);
+            source.remove(dense.key());
+            assertEquals(0L,source.diagnostics().get("projectionBytes"));
+            source.put(dense);source.section(pos,PROJECTED);
+            source.releaseMapper(PROJECTED);
+            assertEquals(0L,budget.usedBytes());
+            assertEquals(0L,source.diagnostics().get("projectionBytes"));
+        }
+    }
+
+    @Test void varyingSkyAndFineStepsStayOnOrderedPath() {
+        var varying = (VoxyPredictionBridge.Mapper)(state,biome) -> state.is(Blocks.DIRT) ? 3L<<56 : PROJECTED.map(state,biome);
+        for(int level=0;level<=4;level++)try(var source=new PredictionVoxySource()) {
+            source.put(denseFeatures(level,1200,0));
+            long pos=VoxyPredictionBridge.position(level,-1,0,-1);
+            assertNotNull(source.section(pos,level<2?PROJECTED:varying));
+            assertEquals(0L,source.diagnostics().get("projectionBuilds"));
+        }
+    }
+
+    @Test void partialProjectionNeverPoisonsFullFrameAndLargeSolidsFallBack() {
+        var builder=new PredictionFeatureProjection.Builder();
+        var tile=denseFeatures(3,1800,0);
+        var hits=new it.unimi.dsi.fastutil.ints.IntArrayList();
+        for(int i=0;i<tile.features().size();i++)hits.add(i);
+        var all=builder.project(tile,hits,-256,0,-256,8,0,32,0,32);
+        var partial=builder.project(tile,hits,-256,0,-256,8,2,5,3,6);
+        assertTrue(partial.length>0 && partial.length<all.length);
+        assertArrayEquals(Arrays.stream(all).filter(v->(v&31)>=2 && (v&31)<5 && (v>>5&31)>=3 && (v>>5&31)<6).toArray(),partial);
+        var box=new PredictionVoxySource.Box(0,0,0,256,256,256,Blocks.STONE.defaultBlockState());
+        var solid=new PredictionVoxySource.Tile(tile.key(),-256,-256,256,32,8,tile.columns(),Collections.nCopies(1800,box),4096,true,1800);
+        assertNull(builder.project(solid,hits,-256,0,-256,8,0,32,0,32));
+        assertArrayEquals(all,builder.project(tile,hits,-256,0,-256,8,0,32,0,32));
     }
 }

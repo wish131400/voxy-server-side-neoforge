@@ -14,6 +14,8 @@
 /vss bandwidth set_mbps <mbps>
 /vss queue get
 /vss distance get
+/vss coop [get|enable|disable]
+/vss 协同 [查看|开启|关闭]
 /vss generation get
 /vss generation stats
 /vss generation set_player_concurrency <数量>
@@ -22,6 +24,8 @@
 /vss dirty get
 /vss farplayers get
 ```
+
+地形协同命令立即保存配置并刷新在线玩家会话。关闭后由客户端自行计算预览。可使用 `/vss help coop` 查看帮助。
 
 普通生成并发命令立即保存配置并刷新玩家会话限制。`set_player_concurrency` 在单人游戏中修改单人额度，在独立服务器中修改服务器的每玩家额度；它们控制普通玩家请求，显式 chunky 任务使用独立的速度优先路径。
 
@@ -61,6 +65,14 @@ VSS 自带区域预生成，无需安装 Chunky 模组。任务生成真实 Mine
 ```
 
 `0 0 512` 覆盖区块 -32 到 32，共 4,225 列；矩形 `-256 -256 255 255` 覆盖 32 × 32，共 1,024 列。负坐标向下取整，-1 方块属于 -1 区块。
+
+## DCSharp 白名单
+
+安装 DCSharp 时，如果当前白名单不允许 VSS 生成远处真实区块，登录后单人存档主人或独立服务器权限等级 2 及以上的玩家会收到聊天提示。无需开启作弊即可在自己的单人世界处理此提示。
+
+- **允许并修复**：先在配置目录备份为 `dcsharp.json5.vss-*.bak`，再将 `vss_generation` 加入 `config/dcsharp.json5` 的 `performance.allowed_ticket_types`。配置对该游戏或服务端实例的所有存档生效，VSS 会重新提交等待中的请求。区块达到 FULL 不等于 Voxy 已完成全部写入。
+- **暂不处理**：不修改配置，下次登录再提示。**不再提醒**：记住当前存档中该玩家的选择。随时可以用 `/vss_dcsharp` 重新检查。
+- 如果配置格式不受支持、文件与运行时不一致或接口不可用，请手动检查白名单，必要时编辑后重启。要撤销授权，请先退出游戏或停服，再从白名单移除该项。
 
 ## 预生成队列上限
 

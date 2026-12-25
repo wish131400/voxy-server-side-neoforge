@@ -78,16 +78,16 @@ class PredictionMemoryBudgetTest {
         try {
             config.performanceTier = "low";
             assertEquals(1, PredictionMemoryBudget.workerCount(1));
-            assertEquals(1, PredictionMemoryBudget.workerCount(2));
-            assertEquals(1, PredictionMemoryBudget.workerCount(7));
+            assertEquals(2, PredictionMemoryBudget.workerCount(2));
+            assertEquals(2, PredictionMemoryBudget.workerCount(7));
             assertEquals(4, PredictionMemoryBudget.workerCount(16));
-            assertEquals(4, PredictionMemoryBudget.workerCount(32));
+            assertEquals(8, PredictionMemoryBudget.workerCount(32));
             config.performanceTier = "medium";
             assertEquals(1, PredictionMemoryBudget.workerCount(1));
             assertEquals(1, PredictionMemoryBudget.workerCount(2));
             assertEquals(3, PredictionMemoryBudget.workerCount(7));
             assertEquals(8, PredictionMemoryBudget.workerCount(16));
-            assertEquals(8, PredictionMemoryBudget.workerCount(32));
+            assertEquals(16, PredictionMemoryBudget.workerCount(32));
             config.performanceTier = "high";
             assertEquals(1, PredictionMemoryBudget.workerCount(1));
             assertEquals(1, PredictionMemoryBudget.workerCount(2));

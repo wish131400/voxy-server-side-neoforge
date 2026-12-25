@@ -187,4 +187,26 @@ class DeferredColumnQueueTest {
     private static long position(int cx, int cz) {
         return PositionUtil.packPosition(cx, cz);
     }
+
+    @Test void detachedMembersAreRestoredExactlyOnceAcrossPartialPolls() {
+        var queue = new DeferredColumnQueue(3);
+        queue.recenter(0, 0);
+        queue.defer(1L);
+        queue.defer(2L);
+        queue.defer(3L);
+        var batch = new it.unimi.dsi.fastutil.longs.LongArrayList();
+        queue.pollInto(1, batch);
+        queue.pollInto(2, batch);
+        assertEquals(3, queue.size());
+        assertEquals(0, queue.queuedEntries());
+        queue.remove(2L);
+        queue.restoreDeferred(batch, k -> k == 3L);
+        queue.restoreDeferred(batch, k -> false);
+        assertEquals(2, queue.queuedEntries());
+        assertIterableEquals(List.of(3L, 1L), queue.pollClosestCandidates(3));
+        queue.recenter(6, 1);
+        queue.restoreDeferred(batch, k -> true);
+        assertEquals(2, queue.pollClosestCandidates(3).size());
+        assertFalse(queue.contains(2L));
+    }
 }

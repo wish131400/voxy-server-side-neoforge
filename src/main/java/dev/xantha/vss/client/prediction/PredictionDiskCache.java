@@ -321,7 +321,7 @@ final class PredictionDiskCache implements AutoCloseable {
         try {
             if (header != null) try (var input = new DataInputStream(new ByteArrayInputStream(header))) {
                 int magic=input.readInt(), version=input.readInt();
-                if (magic == MAGIC && (version == PredictionVoxelCache.TEMPLATE_VERSION || version == PredictionVoxelCache.VERSION || version == 11 || version == 10)
+                if (magic == MAGIC && (PredictionVoxelCache.templateVersion(version) || version == PredictionVoxelCache.VERSION || version == 11 || version == 10)
                         && input.readLong() == fingerprint && input.readInt() == 4
                         && input.readInt() == key.x && input.readInt() == key.z && input.readInt() == key.detail) {
                     int axis = input.readInt();
@@ -341,7 +341,9 @@ final class PredictionDiskCache implements AutoCloseable {
                                         int settings, byte[] identity, boolean templatesOnly) {
         VoxelWrite observed;
         synchronized(shared){observed=voxelWrites.get(lease.key);}
-        var data = read(lease, (input, version) -> PredictionVoxelCache.read(input,key,settings,identity,templateIdentity,this,version).forMode(templatesOnly));
+        // Track the actual stored quality and digest, not a terrain-only view requested
+        // by a reader. Otherwise a later checkpoint can overwrite the complete record.
+        var data = read(lease, (input, version) -> PredictionVoxelCache.read(input,key,settings,identity,templateIdentity,this,version));
         synchronized (shared) {
             if(!lease.valid())return null;
             if (data != null) {
@@ -355,7 +357,7 @@ final class PredictionDiskCache implements AutoCloseable {
                 voxelWrites.remove(lease.key,observed);
             }
         }
-        return data;
+        return data == null ? null : data.forMode(templatesOnly);
     }
 
     CompletableFuture<Boolean> writeVoxelsLater(Lease lease, PredictionTileManager.PredictionTile tile,
@@ -909,7 +911,7 @@ final class PredictionDiskCache implements AutoCloseable {
             if (input.readInt() != MAGIC) { missCorrupt.increment(); throw new IOException("cache magic mismatch"); }
             int version=input.readInt();
             boolean templateRecord = (lease.key.kind == 1 || lease.key.kind == 2) && templateIdentity != null;
-            boolean validVersion = lease.key.kind == 4 ? version == PredictionVoxelCache.TEMPLATE_VERSION || version == PredictionVoxelCache.VERSION || version == 11 || version == 10
+            boolean validVersion = lease.key.kind == 4 ? PredictionVoxelCache.templateVersion(version) || version == PredictionVoxelCache.VERSION || version == 11 || version == 10
                     : templateRecord ? version == 7 || version == 8
                     : version == schema(lease.key) || lease.key.kind == 3 && version == 6 || version == 5 || version == 4 || version == 3
                     || lease.key.kind == 0 && (version == 1 || version == 2);

@@ -127,7 +127,7 @@ class PredictionDemandLifecycleTest {
                 assertSame(previous, f.ready().get(f.key), "cancellation cannot retire drawable ground");
                 assertTrue(stoppedSamples <= 66, "sampling must stop at a bounded grid checkpoint");
                 assertFalse(f.map("failedAt").containsKey(f.key), "a changed view is not a backend failure");
-                assertEquals(1L,((LongAdder)get(f.manager,"supersededBuilds")).sum());
+                assertEquals(1L,f.manager.metrics.supersededBuilds.sum());
             }
             f.assertReleased();
             f.face(1); f.enqueue(); f.awaitIdle();
@@ -314,7 +314,7 @@ class PredictionDemandLifecycleTest {
                     leaf, 0, 0, false);
             f.awaitIdle();
             assertEquals(64, f.ready().get(leaf).cellAxis(), "nearby detail completes without a medium-quality barrier");
-            assertEquals(0L, ((LongAdder)get(f.manager, "supersededBuilds")).sum());
+            assertEquals(0L, f.manager.metrics.supersededBuilds.sum());
             f.assertReleased();
         }
     }

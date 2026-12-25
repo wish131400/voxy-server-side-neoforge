@@ -26,7 +26,9 @@ class VSSServerCommandsTest {
     @Test void coordinateCommandsAndChineseAliasesParseCompletely() {
         CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
         VSSServerCommands.register(dispatcher);
-        for (String input : new String[] {"vss", "vss help chunky", "vss 帮助 预生成",
+        for (String input : new String[] {"vss", "vss coop", "vss coop get", "vss coop status",
+                "vss coop enable", "vss coop disable", "vss coop on", "vss coop off", "vss 协同 查看",
+                "vss 协同 状态", "vss 协同 开启", "vss 协同 关闭", "vss help coop", "vss 帮助 协同", "vss help chunky", "vss 帮助 预生成",
                 "vss chunky 0 0 512", "vss chunky start -17 -1 0", "vss 预生成 开始 -17 -1 16",
                 "vss chunky rect -256 -256 255 255", "vss 预生成 矩形 255 255 -256 -256",
                 "vss chunky here 128", "vss 预生成 当前位置 128", "vss chunky status", "vss 预生成 暂停",
@@ -42,7 +44,7 @@ class VSSServerCommandsTest {
         VSSServerCommands.register(dispatcher);
         assertFalse(dispatcher.getRoot().getChild("vss").canUse(source(1)));
         assertTrue(dispatcher.getRoot().getChild("vss").canUse(source(2)));
-        for (String input : new String[] {"vss chunky 0 0 512", "vss 预生成 0 0 512", "vss help"})
+        for (String input : new String[] {"vss chunky 0 0 512", "vss 预生成 0 0 512", "vss coop off", "vss 协同 开启", "vss help"})
             assertTrue(dispatcher.parse(input, source(1)).getReader().canRead(), input);
     }
 
@@ -92,5 +94,18 @@ class VSSServerCommandsTest {
         for (String input : new String[]{"vss 磁盘缓存 0","vss disk_cache 65"})
             assertThrows(com.mojang.brigadier.exceptions.CommandSyntaxException.class,
                 () -> dispatcher.execute(input,source(2)));
+    }
+
+    @Test void dynamicAliasesRequireOperator() {
+        CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+        VSSServerCommands.register(dispatcher);
+        for (String input : new String[]{"vss dynamic stats", "vss vehicle off", "vss projectile on",
+                "vss explosion disable", "vss sable enable", "vss 动态 统计", "vss 载具 开启", "vss 弹道 关闭",
+                "vss 爆炸 状态", "vss sable 开启"}) {
+            var parsed = dispatcher.parse(input, source(2));
+            assertFalse(parsed.getReader().canRead(), input);
+            assertNotNull(parsed.getContext().getCommand(), input);
+            assertTrue(dispatcher.parse(input, source(1)).getReader().canRead(), input);
+        }
     }
 }

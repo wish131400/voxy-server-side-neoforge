@@ -60,6 +60,11 @@ class PredictionFarDecorationTest {
         var wet=new PredictionVoxySource.Column(List.of(soil,new PredictionVoxySource.Run(64,68,Blocks.WATER.defaultBlockState())),dry.biome());
         var columns=new PredictionVoxySource.Column[64];
         Arrays.fill(columns,dry); columns[1]=wet; columns[2]=new PredictionVoxySource.Column(List.of(),dry.biome());
+        columns[3]=new PredictionVoxySource.Column(List.of(soil,
+                new PredictionVoxySource.Run(64,68,Blocks.WATER.defaultBlockState()),
+                new PredictionVoxySource.Run(67,68,Blocks.ICE.defaultBlockState())),dry.biome());
+        columns[4]=new PredictionVoxySource.Column(List.of(
+                new PredictionVoxySource.Run(0,64,Blocks.SAND.defaultBlockState())),dry.biome());
         var bare=new PredictionVoxySource.Tile(key,4096,0,512,8,64,columns,List.of(),1024,false,0);
         assertTrue(PredictionFarPolicy.preview(bare,0,0,1024,false));
         var sampler=org.mockito.Mockito.mock(ClientTerrainSampler.class);
@@ -81,7 +86,7 @@ class PredictionFarDecorationTest {
             var result=session.generate(4096,0,512,16,true);
             assertFalse(result.anchors().isEmpty(),()->"anchors="+session.anchors+", selected="+session.selected+", biomes="+session.groundByBiome+", ground="+new PredictionPreviewGround(bare,List.of(dry.biome())).sample(4100,1));
             assertFalse(result.boxes().isEmpty(),()->"accepted="+session.accepted+", emitted="+session.emitted);
-            assertFalse(result.anchors().stream().anyMatch(a->a.z()>=0 && a.z()<64 && a.x()>=4160 && a.x()<4288));
+            assertFalse(result.anchors().stream().anyMatch(a->a.z()>=0 && a.z()<64 && a.x()>=4160 && a.x()<4416));
             assertTrue(result.anchors().stream().allMatch(a->a.y()==64));
             assertTrue(session.tinyOmitted>0);
             // Compare full page selection against the streaming production preview, including mixed rules.

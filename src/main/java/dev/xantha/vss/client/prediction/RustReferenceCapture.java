@@ -173,7 +173,7 @@ public final class RustReferenceCapture {
             var at = new DensityFunction.SinglePointContext(x, y, z);
             JsonObject entry = point(x, y, z);
             for (var component : NoiseRouter.class.getRecordComponents()) {
-                DensityFunction function = (DensityFunction) component.getAccessor().invoke(router);
+                DensityFunction function = (DensityFunction) PredictionRawDensity.recordValue(router,component);
                 entry.addProperty(component.getName(), Double.toHexString(function.compute(at)));
             }
             line(density, entry);

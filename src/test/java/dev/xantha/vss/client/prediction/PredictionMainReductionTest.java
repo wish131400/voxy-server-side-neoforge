@@ -75,10 +75,10 @@ class PredictionMainReductionTest {
         var layout = input(Set.of(), false).layout();
         var key = new PredictionTileKey(Level.OVERWORLD, -1, 2, 0);
         int span = layout.tileBlocks(0) / 16;
-        var raw = new HashSet<Long>(); var mixed = new HashSet<Long>();
+        var raw = new HashSet<Long>(); var mixed = PredictionColumnSet.tracked();
         for (int z = 2 * span; z < 3 * span; z++) for (int x = -span; x < 0; x++) {
             long column = (long) x << 32 | z & 0xffffffffL;
-            raw.add(column); mixed.add(it.unimi.dsi.fastutil.HashCommon.mix(column));
+            raw.add(column); mixed.add(column);
         }
         var method = PredictionPlanPreparation.class.getDeclaredMethod("fullyAuthoritative", PredictionTileKey.class,
                 PredictionPlanPreparation.Input.class, PredictionExactCoverageIndex.View.class); method.setAccessible(true);
@@ -119,7 +119,7 @@ class PredictionMainReductionTest {
         var axes = new ArrayList<Integer>(); for (int j = 0; j < layout.levelCount(); j++) axes.add(PredictionWorkOrder.initialCellAxis(j));
         return new PredictionPlanPreparation.Input(Level.OVERWORLD, layout, null, null, -32, 80, -32, 20,
                 0, 768, -64, 320, false, List.copyOf(axes), 0, 0, ClientPredictionState.exactCoverageRemovalRevision(),
-                new PredictionTileManager.RenderSnapshot(Level.OVERWORLD, layout, Map.of(), Map.of()), Map.of(), Set.copyOf(edited), mixed,
+                new PredictionTileManager.RenderSnapshot(Level.OVERWORLD, layout, Map.of(), Map.of()), Map.of(), mixed ? new PredictionInputSnapshots().set(edited) : Set.copyOf(edited),
                 Set.of(), Set.of(), Set.of(), 0, 0, PredictionVisibilityFeedback.Snapshot.EMPTY, Set.of(), Map.of(), Set.of(),
                 Map.of(), Map.of(), new PredictionIdleRefinement(), true, true, false, System.nanoTime(), false);
     }

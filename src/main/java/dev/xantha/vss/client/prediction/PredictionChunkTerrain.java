@@ -22,6 +22,8 @@ final class PredictionChunkTerrain {
     private final NoiseSettings noise;
     private final Aquifer.FluidPicker fluids;
     private final boolean batch;
+    private final PredictionJavaExterior orderedReplay;
+    private final LongAdder replayedColumns = new LongAdder();
     private final LongAdder chunks = new LongAdder(), orderedColumns = new LongAdder();
 
     PredictionChunkTerrain(ClientTerrainSampler source) {
@@ -34,6 +36,18 @@ final class PredictionChunkTerrain {
         noise=generator==null ? null : generator.generatorSettings().value().noiseSettings().clampToHeightAccessor(heights);
         batch=noise!=null && 16 % noise.getCellWidth()==0 && FreeTerraForgedExteriorOrder.canBatch(random.router());
         fluids=batch ? fluids(generator) : null;
+        orderedReplay = !batch && noise!=null && noise.minY()==heights.getMinBuildHeight()
+                && noise.height()==heights.getHeight() && generator.getClass()==NoiseBasedChunkGenerator.class
+                ? orderedReplay(generator,random,heights) : null;
+    }
+    private static PredictionJavaExterior orderedReplay(NoiseBasedChunkGenerator generator,RandomState random,LevelHeightAccessor heights) {
+        if (!PredictionDensityOrder.canReuseColumnContext(random.router())) return null;
+        try {
+            var replay = new PredictionJavaExterior(generator,random,heights);
+            return replay.reusesContexts() ? replay : null;
+        } catch (RuntimeException | LinkageError unsupported) {
+            return null;
+        }
     }
     private static Aquifer.FluidPicker fluids(NoiseBasedChunkGenerator generator) {
         try {
@@ -85,9 +99,17 @@ final class PredictionChunkTerrain {
     }
     private void fillOrdered(ChunkPos pos,ProtoChunk chunk) {
         var cursor=new BlockPos.MutableBlockPos();
+        BlockState[] states=orderedReplay==null ? null : new BlockState[noise.height()];
         for(int z=0;z<16;z++)for(int x=0;x<16;x++) {
             active(); orderedColumns.increment();
             int bx=pos.getMinBlockX()+x,bz=pos.getMinBlockZ()+z;
+            if(states!=null && orderedReplay.orderedColumn(bx,bz,states)) {
+                replayedColumns.increment();
+                for(int i=0;i<states.length;i++) {
+                    if(!states[i].isAir())chunk.setBlockState(cursor.set(bx,noise.minY()+i,bz),states[i],false);
+                }
+                continue;
+            }
             var raw=generator.getBaseColumn(bx,bz,heights,random);
             for(int y=heights.getMinBuildHeight();y<heights.getMaxBuildHeight();y++) {
                 var state=raw.getBlock(y);
@@ -95,7 +117,7 @@ final class PredictionChunkTerrain {
             }
         }
     }
-    String diagnostics() { return "mode="+(batch?"chunkBatch":"orderedColumns")+",chunks="+chunks.sum()+",orderedColumns="+orderedColumns.sum(); }
+    String diagnostics() { return "mode="+(batch?"chunkBatch":"orderedColumns")+",chunks="+chunks.sum()+",orderedColumns="+orderedColumns.sum()+",replayedColumns="+replayedColumns.sum(); }
     private static final DensityFunctions.BeardifierOrMarker NO_STRUCTURES=new DensityFunctions.BeardifierOrMarker() {
         @Override public double compute(DensityFunction.FunctionContext point){return 0;}
         @Override public double minValue(){return 0;}

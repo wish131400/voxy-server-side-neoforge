@@ -48,6 +48,21 @@ final class VoxySectionSignature {
         }
         return worker.end();
     }
+    /** Stream the same logical run sequence as compact, independent of dictionary order. */
+    static Value palette(long[] values, byte[] ids, char[] ends) {
+        var worker = WORKER.get();
+        worker.begin();
+        worker.longs.put(1L).put(ids.length);
+        for (byte id : ids) {
+            worker.longs.put(values[id & 255]);
+            if (!worker.longs.hasRemaining()) worker.flush();
+        }
+        for (char end : ends) {
+            worker.longs.put(end);
+            if (!worker.longs.hasRemaining()) worker.flush();
+        }
+        return worker.end();
+    }
     private void begin() {digest.reset();buffer.clear();longs.clear();}
     private void add(long[] values) {
         for(int start=0;start<values.length;) {

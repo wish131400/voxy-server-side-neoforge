@@ -1,6 +1,5 @@
 package dev.xantha.vss.networking.client;
 
-import dev.xantha.vss.common.ChebyshevRingOffsets;
 import dev.xantha.vss.common.PositionUtil;
 import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.common.VSSLogger;
@@ -12,8 +11,6 @@ import dev.xantha.vss.config.VSSClientConfig;
 import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.BatchChunkRequestC2SPayload;
 import dev.xantha.vss.networking.payloads.SessionConfigS2CPayload;
-import it.unimi.dsi.fastutil.longs.LongIterator;
-import it.unimi.dsi.fastutil.longs.LongList;
 import it.unimi.dsi.fastutil.longs.Long2LongOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.Collection;
@@ -77,7 +74,7 @@ public final class LodRequestManager {
         requestScanPending = true;
     }
     // Unchanged discovery runs at 10 Hz; responses and dirty notifications wake it immediately.
-    private static final int SCAN_INTERVAL_TICKS = 2;
+    static final int SCAN_INTERVAL_TICKS = 2;
     private static final long SYNC_REQUEST_TIMEOUT_NANOS = 30_000_000_000L;
     private static final long GENERATION_REQUEST_TIMEOUT_NANOS = 300_000_000_000L;
     private static final long MAX_REQUEST_TIMEOUT_NANOS = 600_000_000_000L;
@@ -94,32 +91,23 @@ public final class LodRequestManager {
     // Unknown columns after a teleport are cache probes first. Keep their
     // bounded in-flight budget separate from actual worldgen requests.
     private static final int CACHE_PROBE_CONCURRENCY_LIMIT = 32;
-    private static final int MAX_SCAN_CANDIDATES_PER_TICK = 4096;
-    private static final int BOOSTED_SCAN_CANDIDATES_PER_TICK = 32768;
     private static final int MAX_REQUESTS_PER_TICK = 256;
     private static final int INTEGRATED_MAX_REQUESTS_PER_TICK = 96;
-    private static final long MAX_SCAN_NANOS_PER_TICK = 1_500_000L;
-    private static final long INTEGRATED_MAX_SCAN_NANOS_PER_TICK = 750_000L;
-    private static final int SCAN_DEADLINE_CHECK_INTERVAL = 64;
     private static final int SCAN_BOOST_TICKS = 100;
-    private static final int MAX_DEFERRED_CANDIDATES_PER_TICK = 2048;
     private static final int MAX_DEFERRED_COLUMNS = 65536;
     private static final int FAST_MOVE_CHUNK_THRESHOLD = 8;
     private static final int FAST_MOVE_KEEP_RADIUS_CHUNKS = 48;
     // Walk the whole active LOD window so stale cached entries cannot permanently
     // suppress requests outside the near ring. The Voxy query itself is asynchronous.
     private static final int PRESENCE_AUDIT_INTERVAL_TICKS = 4;
-    private static final int PRESENCE_AUDIT_CANDIDATES_PER_TICK = 256;
-    private static final long PRESENCE_AUDIT_MAX_NANOS = 250_000L;
-    private static final long FULL_SCAN_RETRY_INTERVAL_NANOS = 15_000_000_000L;
     private static final int ESTIMATED_SYNC_COLUMN_BYTES = 48 * 1024;
     private static final long REQUEST_DIAGNOSTIC_INTERVAL_NANOS = 5_000_000_000L;
 
-    private final Long2LongOpenHashMap columnTimestamps = new Long2LongOpenHashMap();
-    private final LongOpenHashSet dirtyColumns = new LongOpenHashSet();
+    final Long2LongOpenHashMap columnTimestamps = new Long2LongOpenHashMap();
+    final LongOpenHashSet dirtyColumns = new LongOpenHashSet();
     private final Long2LongOpenHashMap dirtyColumnTimestamps = new Long2LongOpenHashMap();
-    private final ClientRequestTracker requestTracker;
-    private final DeferredColumnQueue deferredColumns = new DeferredColumnQueue(MAX_DEFERRED_COLUMNS);
+    final ClientRequestTracker requestTracker;
+    final DeferredColumnQueue deferredColumns = new DeferredColumnQueue(MAX_DEFERRED_COLUMNS);
     private final RetryBackoff retryBackoff = new RetryBackoff(
             System::nanoTime,
             new RetryBackoffPolicy(
@@ -130,18 +118,18 @@ public final class LodRequestManager {
                     DIRTY_REFRESH_BACKOFF_MAX_SHIFT,
                     RATE_LIMIT_BACKOFF_MAX_SHIFT,
                     GENERATION_BACKOFF_MAX_SHIFT));
-    private final LongOpenHashSet diskMissedColumns = new LongOpenHashSet();
+    final LongOpenHashSet diskMissedColumns = new LongOpenHashSet();
     /** Responses from requests cancelled during a prediction toggle are stale. */
     private final LongOpenHashSet suppressedResponses = new LongOpenHashSet();
-    private final ClientPresenceReporter presenceReporter;
+    final ClientPresenceReporter presenceReporter;
     // Positive timestamps acknowledge delivery under this policy; they do not
     // certify full Voxy coverage and must never escape as complete-column presence.
     private final boolean filteredSession;
     private final Runnable transferReset;
     private final CacheOnlyReloadTracker cacheOnlyReload = new CacheOnlyReloadTracker();
 
-    private SessionConfigS2CPayload sessionConfig;
-    private ResourceKey<Level> lastDimension;
+    SessionConfigS2CPayload sessionConfig;
+    ResourceKey<Level> lastDimension;
     private boolean serverAnchorRequired;
     private LodAnchorS2CPayload serverAnchor;
     private int anchorTicksRemaining;
@@ -154,27 +142,15 @@ public final class LodRequestManager {
     private long overlapSince, lastNearRecoveryMs = -1L, recoveryCount;
     private int lastPlayerChunkX = Integer.MIN_VALUE;
     private int lastPlayerChunkZ = Integer.MIN_VALUE;
-    private int scanTickCounter = SCAN_INTERVAL_TICKS - 1;
+    int scanTickCounter = SCAN_INTERVAL_TICKS - 1;
     private boolean requestScanPending = true;
-    private int orderedOffsetDistance = -1;
-    private int orderedOffsetCount;
-    private int scanOffsetIndex;
-    private int nearScanOffsetIndex;
-    private int presenceAuditOffsetIndex;
     private int scanBoostTicks;
     private int presenceAuditTickCounter;
-    private int softFrontierRadius;
     private int lastEffectiveLodDistance = -1;
-    private boolean scanCompletedForCurrentOffsets;
-    private boolean nearScanCompletedForCurrentOffsets;
     private final AdaptiveSyncWindow syncWindow = new AdaptiveSyncWindow();
-    private int stalledOuterScans;
-    private boolean nearScanCompletedOnce;
-    private long nextNearAuditNanos;
-    private long nextFullScanRetryNanos;
     private double dirtyRefreshBudget;
     private long lastRequestDiagnosticNanos;
-    private final DiagnosticCounters generationDiagnostics = new DiagnosticCounters(
+    final DiagnosticCounters generationDiagnostics = new DiagnosticCounters(
             VSSLogger::isDebugEnabled, REQUEST_DIAGNOSTIC_INTERVAL_NANOS);
     private int diagnosticBatchLimit;
     private int diagnosticGenerationSlots;
@@ -182,7 +158,7 @@ public final class LodRequestManager {
     private int diagnosticGenerationLimit;
     private boolean diagnosticXaeroBackpressure;
 
-    private static class RequestBuffers {
+    static final class RequestBuffers {
         final int[] requestIds = new int[VSSConstants.MAX_BATCH_CHUNK_REQUESTS];
         final long[] positions = new long[VSSConstants.MAX_BATCH_CHUNK_REQUESTS];
         final long[] timestamps = new long[VSSConstants.MAX_BATCH_CHUNK_REQUESTS];
@@ -190,7 +166,8 @@ public final class LodRequestManager {
         final boolean[] cacheProbe = new boolean[VSSConstants.MAX_BATCH_CHUNK_REQUESTS];
     }
 
-    private final RequestBuffers requestBuffers = new RequestBuffers();
+    final RequestBuffers requestBuffers = new RequestBuffers();
+    final LodRequestScan scan = new LodRequestScan(this);
 
     public LodRequestManager() {
         this(ClientLodPresenceCache.currentScope(), new ClientRequestTracker(), () -> {
@@ -290,7 +267,7 @@ public final class LodRequestManager {
         if (!enabled) {
             resetSchedulerForPredictionDisable();
         } else {
-            resetScanCursorPastProtectedSyncWindow(lodDistance);
+            scan.resetScanCursorPastProtectedSyncWindow(lodDistance);
         }
         lastPlayerChunkX = playerCx;
         lastPlayerChunkZ = playerCz;
@@ -323,8 +300,8 @@ public final class LodRequestManager {
 
         // Revisit the center and its rings from the new cursor. Do not prune
         // valid Voxy presence or disk-miss markers; those are cache state.
-        resetScanCursor();
-        softFrontierRadius = 0;
+        scan.resetScanCursor();
+        scan.softFrontierRadius = 0;
         requestScanPending = true;
         scanBoostTicks = SCAN_BOOST_TICKS;
     }
@@ -466,7 +443,7 @@ public final class LodRequestManager {
         return sessionConfig.lodDistanceChunks() + VSSConstants.LOD_DISTANCE_BUFFER;
     }
 
-    private boolean outsideReadWindow(long packed) {
+    boolean outsideReadWindow(long packed) {
         if (!serverAnchorRequired || serverAnchor == null || sessionConfig == null) return false;
         int radius = serverReadRadius();
         if (Math.abs((long) PositionUtil.unpackX(packed) - serverAnchor.cx()) <= radius
@@ -484,12 +461,12 @@ public final class LodRequestManager {
         boolean near = gap + priorityScanRadius(distance) > radius;
         boolean outer = gap + distance > radius;
         if ((readsDetached && !detached) || (outerClipped && !outer)) {
-            resetScanCursor();
+            scan.resetScanCursor();
             requestScanPending = true;
             armScanBoost();
             readWindowResumes++;
         } else if (nearClipped && !near) {
-            resetNearScanCursor();
+            scan.resetNearScanCursor();
             requestScanPending = true;
         }
         if (detached) {
@@ -499,7 +476,7 @@ public final class LodRequestManager {
             // Wait for the authoritative window to cover the local center, not merely an outer edge.
             awaitingOverlap = false;
             overlapSince = System.nanoTime();
-            resetNearScanCursor();
+            scan.resetNearScanCursor();
             requestScanPending = true;
             armScanBoost();
         }
@@ -568,9 +545,9 @@ public final class LodRequestManager {
             }
             if (firstKnownPosition || isTeleport) {
                 predictionPriority.reset();
-                resetScanCursorPastProtectedSyncWindow(lodDistance);
+                scan.resetScanCursorPastProtectedSyncWindow(lodDistance);
             } else if (moveDistance > 0) {
-                rebaseScanCursorAfterMove(lodDistance);
+                scan.rebaseScanCursorAfterMove(lodDistance);
                 int radius = nearPreloadRadiusChunks();
                 if (radius > 0 && moveDistance <= 2) {
                     // Keep the full scan cursor advancing. Only queue the newly exposed strips.
@@ -597,7 +574,7 @@ public final class LodRequestManager {
             presenceReporter.drain(level, level.dimension(), allowPresenceZstd);
             if (++presenceAuditTickCounter >= PRESENCE_AUDIT_INTERVAL_TICKS) {
                 presenceAuditTickCounter = 0;
-                auditKnownPresence(level, playerCx, playerCz, lodDistance);
+                scan.auditKnownPresence(level, playerCx, playerCz, lodDistance);
             }
         }
         timeoutSweep();
@@ -1012,7 +989,7 @@ public final class LodRequestManager {
     private void finishCacheOnlyReloadPassIfReady() {
         if (!cacheOnlyReplayReadyToComplete(
                 cacheOnlyReload.isActive(),
-                scanCompletedForCurrentOffsets,
+                scan.scanCompletedForCurrentOffsets,
                 requestTracker.size(),
                 deferredColumns.queuedEntries(),
                 VSSClientNetworking.hasPendingColumnWork(),
@@ -1109,7 +1086,7 @@ public final class LodRequestManager {
     private void handleEffectiveLodDistance(int playerCx, int playerCz, int lodDistance) {
         if (lastEffectiveLodDistance < 0) {
             lastEffectiveLodDistance = lodDistance;
-            ensureOrderedOffsets(lodDistance);
+            scan.ensureOrderedOffsets(lodDistance);
             return;
         }
         if (lastEffectiveLodDistance == lodDistance) {
@@ -1117,16 +1094,16 @@ public final class LodRequestManager {
         }
 
         int previousDistance = lastEffectiveLodDistance;
-        int previousResumeRing = scanCompletedForCurrentOffsets
+        int previousResumeRing = scan.scanCompletedForCurrentOffsets
                 ? previousDistance + 1
-                : Math.max(0, softFrontierRadius);
+                : Math.max(0, scan.softFrontierRadius);
         if (lodDistance < previousDistance) {
             pruneAround(playerCx, playerCz, lodDistance + VSSConstants.LOD_DISTANCE_BUFFER);
-            ensureOrderedOffsets(lodDistance);
-            setScanCursorAtRing(Math.min(lodDistance + 1, previousResumeRing));
+            scan.ensureOrderedOffsets(lodDistance);
+            scan.setScanCursorAtRing(Math.min(lodDistance + 1, previousResumeRing));
         } else {
-            ensureOrderedOffsets(lodDistance);
-            setScanCursorAtRing(Math.min(lodDistance + 1, previousResumeRing));
+            scan.ensureOrderedOffsets(lodDistance);
+            scan.setScanCursorAtRing(Math.min(lodDistance + 1, previousResumeRing));
         }
         lastEffectiveLodDistance = lodDistance;
         scanTickCounter = SCAN_INTERVAL_TICKS - 1;
@@ -1183,7 +1160,7 @@ public final class LodRequestManager {
             deferColumn(packed);
             resumed++;
         }
-        resetScanCursorPastProtectedSyncWindow(lodDistance);
+        scan.resetScanCursorPastProtectedSyncWindow(lodDistance);
     }
 
     private void scanAndSend(ClientLevel level, LocalPlayer player) {
@@ -1228,13 +1205,12 @@ public final class LodRequestManager {
             return;
         }
 
-        ensureOrderedOffsets(lodDistance);
+        scan.ensureOrderedOffsets(lodDistance);
         int protectedSyncDistance = getVanillaProtectedSyncDistance();
         long now = System.nanoTime();
-        ScanBudget scanBudget = ScanBudget.create(scanBoostTicks > 0);
+        ScanBudget scanBudget = ScanBudget.create(scanBoostTicks > 0, isIntegratedServer());
 
-        count = collectRequests(playerCx, playerCz, lodDistance, protectedSyncDistance,
-                requestIds, positions, timestamps, allowGeneration, cacheProbe,
+        count = scan.collectRequests(playerCx, playerCz, lodDistance, protectedSyncDistance,
                 maxCount, requestWindow, now, scanBudget);
         if (scanBoostTicks > 0) {
             scanBoostTicks--;
@@ -1251,59 +1227,6 @@ public final class LodRequestManager {
                     - requestWindow.syncSent() - requestWindow.dirtySent());
             logRequestBatch(now, count, requestWindow.syncSent(), requestWindow.generationSent(), requestWindow.dirtySent(), lodDistance, playerCx, playerCz);
         }
-    }
-
-    // Service confirmed work before discovering more misses. Bound this phase so
-    // cooling/deferred candidates cannot consume the whole tick or probe budget.
-    private int collectRequests(int playerCx, int playerCz, int lodDistance, int protectedSyncDistance,
-                                int[] requestIds, long[] positions, long[] timestamps,
-                                boolean[] allowGeneration, boolean[] cacheProbe, int maxCount,
-                                RequestWindow requestWindow, long now, ScanBudget scanBudget) {
-        // Only promote the outer cursor after repeated contention. Never preempt the first near pass.
-        boolean competing = nearScanCompletedOnce && !scanCompletedForCurrentOffsets
-                && sessionConfig.sharedSyncWindow() && requestWindow.hasAnySyncCapacity();
-        int previousCursor = scanOffsetIndex;
-        boolean promoteOuter = competing && stalledOuterScans >= 7;
-        int count = 0;
-        // Read-only sessions share even the first near read with distant retries.
-        // Let the near cursor claim one slot first, instead of parking behind a retry backlog.
-        if (!promoteOuter && !nearScanCompletedForCurrentOffsets && deferredColumns.queuedEntries() > 0
-                && sessionConfig.sharedSyncWindow() && !usesCacheProbePass() && requestWindow.hasNearSyncCapacity()) {
-            count = scanNearSyncColumns(playerCx, playerCz, lodDistance, protectedSyncDistance,
-                    requestIds, positions, timestamps, allowGeneration, cacheProbe, 0,
-                    Math.min(1, maxCount), requestWindow, now, scanBudget.slice(4));
-        } else if (promoteOuter) {
-            count = scanNewSyncColumns(playerCx, playerCz, lodDistance, protectedSyncDistance,
-                    requestIds, positions, timestamps, allowGeneration, cacheProbe, 0,
-                    Math.min(1, maxCount), requestWindow, now, lodDistance, scanBudget.slice(4));
-        }
-        // Discovery only queues generation candidates. When these are the only free slots,
-        // reserving half of this batch for discovery leaves them idle until another scan.
-        boolean generationOnly = nearGenerationOnly() && requestWindow.hasGenerationCapacity()
-                && requestWindow.remaining() == requestWindow.generationRemaining();
-        int deferredLimit = generationOnly ? maxCount : Math.min(maxCount, count + Math.max(1, maxCount / 2));
-        count = drainDeferredColumns(playerCx, playerCz, lodDistance, protectedSyncDistance,
-                requestIds, positions, timestamps, allowGeneration, cacheProbe, count,
-                deferredLimit, requestWindow, now, scanBudget.slice(3));
-        count = scanNearSyncColumns(playerCx, playerCz, lodDistance, protectedSyncDistance,
-                requestIds, positions, timestamps, allowGeneration, cacheProbe, count,
-                maxCount, requestWindow, now, nearScanCompletedOnce ? scanBudget.slice(2) : scanBudget);
-        if (!nearScanCompletedOnce && nearScanCompletedForCurrentOffsets) {
-            // Do not immediately scan the same near columns a second time.
-            scanOffsetIndex = Math.max(scanOffsetIndex, Math.min(orderedOffsetCount,
-                    ChebyshevRingOffsets.firstIndexForRing(priorityScanRadius(lodDistance) + 1)));
-        }
-        nearScanCompletedOnce |= nearScanCompletedForCurrentOffsets;
-        // After a promoted read, spend any spare slots without crossing a second ring.
-        int outerLimit = promoteOuter ? RingScanGate.fromCursor(previousCursor, orderedOffsetCount).ringLimit() : lodDistance;
-        if (shouldRunOuterScan(nearScanCompletedOnce)) {
-            count = scanNewSyncColumns(playerCx, playerCz, lodDistance, protectedSyncDistance,
-                    requestIds, positions, timestamps, allowGeneration, cacheProbe, count,
-                    maxCount, requestWindow, now, outerLimit, scanBudget);
-        }
-        if (promoteOuter || scanOffsetIndex != previousCursor) stalledOuterScans = 0;
-        else if (competing) stalledOuterScans++;
-        return count;
     }
 
     private RequestWindow createRequestWindow() {
@@ -1352,529 +1275,12 @@ public final class LodRequestManager {
         return nearScanComplete;
     }
 
-    private int scanNearSyncColumns(
-            int playerCx,
-            int playerCz,
-            int lodDistance,
-            int protectedSyncDistance,
-            int[] requestIds,
-            long[] positions,
-            long[] timestamps,
-            boolean[] allowGeneration,
-            boolean[] cacheProbe,
-            int count,
-            int maxCount,
-            RequestWindow requestWindow,
-            long now,
-            ScanBudget scanBudget) {
-        // Revisit cooled-down holes without waiting for the entire outer scan.
-        if (nearScanCompletedForCurrentOffsets && now - nextNearAuditNanos >= 0L) {
-            nearScanOffsetIndex = 0;
-            nearScanCompletedForCurrentOffsets = false;
-        }
-        if (!nearScanCompletedForCurrentOffsets) nextNearAuditNanos = now + 5_000_000_000L;
-        if (nearScanCompletedForCurrentOffsets
-                || orderedOffsetCount == 0
-                || !hasScanCapacity(requestWindow, 0)
-                || lodDistance <= 0
-                || !scanBudget.canScanMore()) {
-            return count;
-        }
-
-        int maxAllowedRing = priorityScanRadius(lodDistance);
-        int totalCandidates = orderedOffsetCount;
-        while (count < maxCount
-                && hasScanCapacity(requestWindow, 0)
-                && scanBudget.canScanMore()) {
-            if (nearScanOffsetIndex >= totalCandidates) {
-                nearScanCompletedForCurrentOffsets = true;
-                return count;
-            }
-
-            long offset = ChebyshevRingOffsets.offsetAt(nearScanOffsetIndex);
-            int offsetRing = offsetRing(offset);
-            if (offsetRing > maxAllowedRing) {
-                nearScanCompletedForCurrentOffsets = true;
-                return count;
-            }
-
-            int cx = playerCx + decodeOffsetX(offset);
-            int cz = playerCz + decodeOffsetZ(offset);
-            long packed = PositionUtil.packPosition(cx, cz);
-            if (isInsideProtectedSyncWindow(packed, playerCx, playerCz, protectedSyncDistance)
-                    || dirtyColumns.contains(packed)
-                    || requeueGenerationCandidate(packed)
-                    || !shouldRequestColumn(packed, now)) {
-                nearScanOffsetIndex++;
-                scanBudget.recordCandidate();
-                updateSoftFrontier(offsetRing, lodDistance);
-                continue;
-            }
-            if (shouldWaitForFirstPassCacheProbe(packed, requestWindow)) {
-                break;
-            }
-            nearScanOffsetIndex++;
-            scanBudget.recordCandidate();
-            updateSoftFrontier(offsetRing, lodDistance);
-
-            count = appendRequestCluster(
-                    packed,
-                    playerCx,
-                    playerCz,
-                    lodDistance,
-                    protectedSyncDistance,
-                    requestIds,
-                    positions,
-                    timestamps,
-                    allowGeneration,
-                    cacheProbe,
-                    count,
-                    maxCount,
-                    requestWindow,
-                    now,
-                    maxAllowedRing);
-        }
-        return count;
-    }
-
-    private void auditKnownPresence(
-            ClientLevel level,
-            int playerCx,
-            int playerCz,
-            int lodDistance) {
-        if (!ModCompat.isVoxyLoaded() || lodDistance <= 0) {
-            return;
-        }
-        ensureOrderedOffsets(lodDistance);
-        int candidateCount = orderedOffsetCount;
-        if (candidateCount <= 0) {
-            return;
-        }
-
-        long deadline = System.nanoTime() + PRESENCE_AUDIT_MAX_NANOS;
-        for (int checked = 0; checked < PRESENCE_AUDIT_CANDIDATES_PER_TICK; checked++) {
-            if ((checked & 7) == 0 && System.nanoTime() >= deadline) {
-                break;
-            }
-            if (presenceAuditOffsetIndex >= candidateCount) {
-                presenceAuditOffsetIndex = 0;
-            }
-            long offset = ChebyshevRingOffsets.offsetAt(presenceAuditOffsetIndex++);
-            long packed = PositionUtil.packPosition(
-                    playerCx + decodeOffsetX(offset),
-                    playerCz + decodeOffsetZ(offset));
-            if (columnTimestamps.get(packed) <= 0L || requestTracker.contains(packed)) {
-                continue;
-            }
-            if (presenceReporter.getLocalColumnState(level, lastDimension, packed)
-                    == ModCompat.LocalColumnState.MISSING) {
-                reconcileMissingColumn(packed);
-            }
-        }
-    }
-
-    private int drainDeferredColumns(
-            int playerCx,
-            int playerCz,
-            int lodDistance,
-            int protectedSyncDistance,
-            int[] requestIds,
-            long[] positions,
-            long[] timestamps,
-            boolean[] allowGeneration,
-            boolean[] cacheProbeFlags,
-            int count,
-            int maxCount,
-            RequestWindow requestWindow,
-            long now,
-            ScanBudget scanBudget) {
-        if (count >= maxCount) {
-            generationDiagnostics.record("deferredAllBatchFull");
-            return count;
-        }
-        if (deferredColumns.queuedEntries() <= 0) {
-            return count;
-        }
-        if (!scanBudget.canScanMore()) {
-            generationDiagnostics.record("deferredAllBudgetExhausted");
-            return count;
-        }
-
-        var postponed = new it.unimi.dsi.fastutil.longs.LongArrayList();
-        int attempts = Math.min(MAX_DEFERRED_CANDIDATES_PER_TICK, deferredColumns.queuedEntries());
-        int pollLimit = Math.min(32, Math.min(maxCount - count, requestWindow.remaining()));
-        try {
-            while (attempts > 0 && count < maxCount && scanBudget.canScanMore()
-                    && (requestWindow.hasAnyNormalCandidateCapacity()
-                        || !dirtyColumns.isEmpty() && requestWindow.canSend(true, false, 0))) {
-                // The queue already orders urgent work and then distance. Pull
-                // small batches instead of removing/sorting/reinserting 2,048
-                // entries even when only one request slot remains.
-                // Avoid detaching 32 ready entries to use one slot. Ramp up only when a
-                // blocked prefix makes us search farther, still charging every candidate.
-                LongList candidates = deferredColumns.pollClosestCandidates(
-                        Math.min(pollLimit, Math.min(attempts, scanBudget.remainingCandidates())));
-                pollLimit = Math.min(32, pollLimit * 2);
-                if (candidates.isEmpty()) break;
-                attempts -= candidates.size();
-                generationDiagnostics.add("deferredAllPolled", candidates.size());
-                LongIterator candidateIterator = candidates.longIterator();
-                while (candidateIterator.hasNext()) {
-                    long packed = candidateIterator.nextLong();
-                    boolean dirtyRefresh = dirtyColumns.contains(packed);
-                    if (!scanBudget.canScanMore()) {
-                        generationDiagnostics.record("deferredCandidateBudgetExhausted");
-                        postponed.add(packed);
-                        continue;
-                    }
-                    scanBudget.recordCandidate();
-                    if (count >= maxCount || !requestWindow.hasCapacity()) {
-                        generationDiagnostics.record("deferredCandidateBatchOrWindowFull");
-                        postponed.add(packed);
-                        continue;
-                    }
-                    if (!deferredColumns.remove(packed)) {
-                        generationDiagnostics.record("deferredNoLongerQueued");
-                        continue;
-                    }
-
-                    int cx = PositionUtil.unpackX(packed);
-                    int cz = PositionUtil.unpackZ(packed);
-                    int ring = PositionUtil.chebyshevDistance(cx, cz, playerCx, playerCz);
-
-                    // Dirty notifications include the existing retention buffer. Fetch their
-                    // replacement there too; otherwise prediction waits on an unsendable request.
-                    if (ring > lodDistance + (dirtyRefresh ? VSSConstants.LOD_DISTANCE_BUFFER : 0)) {
-                        generationDiagnostics.record("deferredOutsideDistance");
-                        if (!dirtyRefresh) {
-                            clearMissState(packed);
-                        }
-                        continue;
-                    }
-
-                    // A clipped column has not been read. Preserve its queue entry (including dirty
-                    // urgency); never turn a distance rejection into a disk miss or a retry penalty.
-                    if (outsideReadWindow(packed)) {
-                        postponed.add(packed);
-                        continue;
-                    }
-                    if (isCoolingDown(packed, now)) {
-                        generationDiagnostics.record("deferredCooldown");
-                        postponed.add(packed);
-                        continue;
-                    }
-                    if (!shouldRequestColumn(packed, now)) {
-                        generationDiagnostics.record("deferredNotRequestable");
-                        continue;
-                    }
-
-                    if (!dirtyRefresh && skipDisabledBands() && ring > VSSConstants.SYNC_NEAR_DISTANCE_CHUNKS
-                            && disabledSyncBandEnd(ring) > 0) {
-                        clearMissState(packed);
-                        continue;
-                    }
-                    if (!dirtyRefresh && outerReadOnly(packed) && outerReadsFull()) {
-                        postponed.add(packed);
-                        continue;
-                    }
-                    boolean generationCandidate = !dirtyRefresh && isGenerationCandidate(packed);
-                    boolean cacheProbe = !dirtyRefresh
-                            && !generationCandidate
-                            && requiresFirstPassCacheProbe(packed);
-                    if (!dirtyRefresh
-                            && !generationCandidate
-                            && !cacheProbe
-                            && isInsideProtectedSyncWindow(packed, playerCx, playerCz, protectedSyncDistance)) {
-                        generationDiagnostics.record("deferredProtectedWindow");
-                        continue;
-                    }
-                    if (!requestWindow.canSend(dirtyRefresh, generationCandidate, cacheProbe, ring)) {
-                        generationDiagnostics.record(generationCandidate ? "deferredNoGenerationSlot"
-                                : dirtyRefresh ? "deferredNoDirtySlot" : cacheProbe ? "deferredNoProbeSlot"
-                                : "deferredNoSyncSlot");
-                        postponed.add(packed);
-                        continue;
-                    }
-
-                    count = appendRequest(
-                            packed,
-                            requestIds,
-                            positions,
-                            timestamps,
-                            allowGeneration,
-                            cacheProbeFlags,
-                            count,
-                            generationCandidate,
-                            cacheProbe,
-                            now);
-                    requestWindow.record(dirtyRefresh, generationCandidate, cacheProbe, ring);
-                }
-            }
-        } finally {
-            for (long packed : postponed) requeueDeferredColumn(packed, dirtyColumns.contains(packed));
-        }
-        return count;
-    }
-
-    private int scanNewSyncColumns(
-            int playerCx,
-            int playerCz,
-            int lodDistance,
-            int protectedSyncDistance,
-            int[] requestIds,
-            long[] positions,
-            long[] timestamps,
-            boolean[] allowGeneration,
-            boolean[] cacheProbe,
-            int count,
-            int maxCount,
-            RequestWindow requestWindow,
-            long now,
-            int maxAllowedRing,
-            ScanBudget scanBudget) {
-        if (!requestWindow.hasAnyNormalCandidateCapacity() || orderedOffsetCount == 0 || !scanBudget.canScanMore()) {
-            return count;
-        }
-        if (scanCompletedForCurrentOffsets) {
-            if (now - nextFullScanRetryNanos < 0L) {
-                return count;
-            }
-            scanCompletedForCurrentOffsets = false;
-            scanOffsetIndex = 0;
-        }
-
-        int totalCandidates = orderedOffsetCount;
-
-        RingScanGate ringGate = RingScanGate.fromCursor(scanOffsetIndex, totalCandidates);
-
-        while (count < maxCount
-                && requestWindow.hasAnyNormalCandidateCapacity()
-                && scanBudget.canScanMore()) {
-            if (scanOffsetIndex >= totalCandidates) {
-                scanCompletedForCurrentOffsets = true;
-                softFrontierRadius = lodDistance;
-                nextFullScanRetryNanos = now + FULL_SCAN_RETRY_INTERVAL_NANOS;
-                return count;
-            }
-
-            long offset = ChebyshevRingOffsets.offsetAt(scanOffsetIndex);
-            int offsetRing = offsetRing(offset);
-
-            if (offsetRing > maxAllowedRing) {
-                break;
-            }
-            // A disabled sync band must not pin the cursor in front of a later enabled band.
-            if (offsetRing > VSSConstants.SYNC_NEAR_DISTANCE_CHUNKS
-                    && (skipDisabledBands() || !usesCacheProbePass())) {
-                int skipTo = disabledSyncBandEnd(offsetRing);
-                if (skipTo > 0) {
-                    scanOffsetIndex = Math.min(totalCandidates, ChebyshevRingOffsets.firstIndexForRing(skipTo + 1));
-                    break;
-                }
-            }
-            if (!hasScanCapacity(requestWindow, offsetRing)) {
-                break;
-            }
-
-            // Scan at most the ring where this tick started. Cooldowns and known
-            // columns must not let the cursor leap over intermediate rings.
-            if (!ringGate.allows(offsetRing)) {
-                break;
-            }
-
-            int cx = playerCx + decodeOffsetX(offset);
-            int cz = playerCz + decodeOffsetZ(offset);
-            long packed = PositionUtil.packPosition(cx, cz);
-            if (isInsideProtectedSyncWindow(packed, playerCx, playerCz, protectedSyncDistance)
-                    || dirtyColumns.contains(packed)
-                    || requeueGenerationCandidate(packed)
-                    || !shouldRequestColumn(packed, now)) {
-                scanOffsetIndex++;
-                scanBudget.recordCandidate();
-                updateSoftFrontier(offsetRing, lodDistance);
-                continue;
-            }
-            if (shouldWaitForFirstPassCacheProbe(packed, requestWindow)) {
-                break;
-            }
-            scanOffsetIndex++;
-            scanBudget.recordCandidate();
-            updateSoftFrontier(offsetRing, lodDistance);
-
-            count = appendRequestCluster(
-                    packed,
-                    playerCx,
-                    playerCz,
-                    lodDistance,
-                    protectedSyncDistance,
-                    requestIds,
-                    positions,
-                    timestamps,
-                    allowGeneration,
-                    cacheProbe,
-                    count,
-                    maxCount,
-                    requestWindow,
-                    now,
-                    maxAllowedRing);
-
-        }
-        return count;
-    }
-
-    private int appendRequestCluster(
-            long centerPacked,
-            int playerCx,
-            int playerCz,
-            int lodDistance,
-            int protectedSyncDistance,
-            int[] requestIds,
-            long[] positions,
-            long[] timestamps,
-            boolean[] allowGeneration,
-            boolean[] cacheProbe,
-            int count,
-            int maxCount,
-            RequestWindow requestWindow,
-            long now,
-            int maxAllowedRing) {
-        int centerX = PositionUtil.unpackX(centerPacked);
-        int centerZ = PositionUtil.unpackZ(centerPacked);
-        int centerRing = chebyshevDistance(centerPacked, playerCx, playerCz);
-
-        if (centerRing > maxAllowedRing) {
-            return count;
-        }
-
-        count = appendClusterCandidate(centerPacked, playerCx, playerCz, lodDistance, protectedSyncDistance, requestIds,
-                positions, timestamps, allowGeneration, cacheProbe, count, maxCount, requestWindow, now, centerRing);
-
-        for (int dz = -1; dz <= 1 && count < maxCount && requestWindow.hasNormalCandidateCapacity(centerRing); dz++) {
-            for (int dx = -1; dx <= 1 && count < maxCount && requestWindow.hasNormalCandidateCapacity(centerRing); dx++) {
-                if (dx == 0 && dz == 0) {
-                    continue;
-                }
-                long packed = PositionUtil.packPosition(centerX + dx, centerZ + dz);
-                int neighborRing = chebyshevDistance(packed, playerCx, playerCz);
-
-                if (neighborRing <= centerRing && neighborRing <= maxAllowedRing) {
-                    count = appendClusterCandidate(packed, playerCx, playerCz, lodDistance, protectedSyncDistance, requestIds,
-                            positions, timestamps, allowGeneration, cacheProbe, count, maxCount, requestWindow, now, centerRing);
-                }
-            }
-        }
-        return count;
-    }
-
-    private int appendClusterCandidate(
-            long packed,
-            int playerCx,
-            int playerCz,
-            int lodDistance,
-            int protectedSyncDistance,
-            int[] requestIds,
-            long[] positions,
-            long[] timestamps,
-            boolean[] allowGeneration,
-            boolean[] cacheProbeFlags,
-            int count,
-            int maxCount,
-            RequestWindow requestWindow,
-            long now,
-            int maxClusterRing) {
-        int cx = PositionUtil.unpackX(packed);
-        int cz = PositionUtil.unpackZ(packed);
-        int ring = PositionUtil.chebyshevDistance(cx, cz, playerCx, playerCz);
-        if (count >= maxCount) {
-            return count;
-        }
-        if (ring > lodDistance
-                || (protectedSyncDistance > 0 && ring <= protectedSyncDistance)
-                || ring > maxClusterRing
-                || !shouldRequestColumn(packed, now)) {
-            return count;
-        }
-
-        // Clusters at an enabled band's inner edge can overlap a disabled band.
-        if (ring > VSSConstants.SYNC_NEAR_DISTANCE_CHUNKS && skipDisabledBands()
-                && disabledSyncBandEnd(ring) > 0) return count;
-        if (outerReadOnly(packed) && outerReadsFull()) return count;
-        if (dirtyColumns.contains(packed) || requeueGenerationCandidate(packed)) {
-            return count;
-        }
-
-        if (shouldWaitForFirstPassCacheProbe(packed, requestWindow)) {
-            return count;
-        }
-        boolean generationCandidate = isGenerationCandidate(packed);
-        boolean cacheProbe = !generationCandidate
-                && shouldUseFirstPassCacheProbe(packed, ring, requestWindow);
-        if (!requestWindow.canSend(false, generationCandidate, cacheProbe, ring)) {
-            return count;
-        }
-
-        count = appendRequest(
-                packed,
-                requestIds,
-                positions,
-                timestamps,
-                allowGeneration,
-                cacheProbeFlags,
-                count,
-                generationCandidate,
-                cacheProbe,
-                now);
-        requestWindow.record(false, generationCandidate, cacheProbe, ring);
-        return count;
-    }
-
-    private boolean shouldUseFirstPassCacheProbe(long packed, int ring, RequestWindow requestWindow) {
-        if (!requestWindow.hasCacheProbeCapacity() || !requiresFirstPassCacheProbe(packed)) {
-            return false;
-        }
-        return requestWindow.canSend(false, false, true, ring);
-    }
-
-    private boolean shouldWaitForFirstPassCacheProbe(long packed, RequestWindow requestWindow) {
-        return requiresFirstPassCacheProbe(packed) && !requestWindow.hasCacheProbeCapacity();
-    }
-
-    private boolean requiresFirstPassCacheProbe(long packed) {
-        return sessionConfig != null
-                && sessionConfig.enabled()
-                && usesCacheProbePass() && !outerReadOnly(packed)
-                && columnTimestamps.get(packed) <= 0L
-                && !diskMissedColumns.contains(packed)
-                && !hasKnownColumn(packed);
-    }
-
     // Read-only sync already opens both the VSS cache and existing chunk data.
-    private boolean usesCacheProbePass() {
+    boolean usesCacheProbePass() {
         return generationAllowed() || cacheOnlyReload.isActive();
     }
 
-    private boolean skipDisabledBands() {
-        return sessionConfig != null && (sessionConfig.sharedSyncWindow() || nearGenerationOnly());
-    }
-
-    private int disabledSyncBandEnd(int ring) {
-        if (ring <= VSSConstants.SYNC_MID_DISTANCE_CHUNKS) {
-            return sessionConfig.midSyncRateLimitPerTick() == 0 ? VSSConstants.SYNC_MID_DISTANCE_CHUNKS : 0;
-        }
-        if (ring <= VSSConstants.SYNC_FAR_DISTANCE_CHUNKS) {
-            return sessionConfig.farSyncRateLimitPerTick() == 0 ? VSSConstants.SYNC_FAR_DISTANCE_CHUNKS : 0;
-        }
-        return sessionConfig.distantSyncRateLimitPerTick() == 0 ? getEffectiveLodDistance() : 0;
-    }
-
-    private boolean hasScanCapacity(RequestWindow window, int ring) {
-        if (nearGenerationOnly() && ring > VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS) {
-            return window.hasSyncCapacity(ring) && !outerReadsFull();
-        }
-        return usesCacheProbePass() ? window.hasNormalCandidateCapacity(ring) : window.hasSyncCapacity(ring);
-    }
-
-    private boolean shouldRequestColumn(long packed, long now) {
+    boolean shouldRequestColumn(long packed, long now) {
         boolean dirty = dirtyColumns.contains(packed);
         if (requestTracker.contains(packed)) {
             return false;
@@ -2042,30 +1448,30 @@ public final class LodRequestManager {
 
     // Direct outer reads bypass the probe queue. Do not let a slow disk accumulate another
     // full request batch every tick. Dirty updates, near probes and worldgen keep their own slots.
-    private boolean outerReadsFull() {
+    boolean outerReadsFull() {
         return requestTracker.syncSize() >= (sessionConfig != null && sessionConfig.sharedSyncWindow()
                 ? syncWindow.limit() : MAX_REQUESTS_PER_TICK);
     }
 
-    private boolean nearGenerationOnly() {
+    boolean nearGenerationOnly() {
         return generationAllowed()
                 && (sessionConfig.serverCapabilities() & VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY) != 0;
     }
 
-    private boolean outerReadOnly(long packed) {
+    boolean outerReadOnly(long packed) {
         return nearGenerationOnly() && (lastPlayerChunkX == Integer.MIN_VALUE
                 || chebyshevDistance(packed, lastPlayerChunkX, lastPlayerChunkZ) > VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS
                 || serverAnchorRequired && !covers(serverAnchor, packed));
     }
 
-    private boolean isGenerationCandidate(long packed) {
+    boolean isGenerationCandidate(long packed) {
         if (!generationAllowed()) {
             return false;
         }
         return diskMissedColumns.contains(packed) && !outerReadOnly(packed);
     }
 
-    private boolean requeueGenerationCandidate(long packed) {
+    boolean requeueGenerationCandidate(long packed) {
         if (!isGenerationCandidate(packed)) {
             return false;
         }
@@ -2076,7 +1482,7 @@ public final class LodRequestManager {
         return true;
     }
 
-    private void clearMissState(long packed) {
+    void clearMissState(long packed) {
         diskMissedColumns.remove(packed);
         if (columnTimestamps.get(packed) == 0L) {
             columnTimestamps.remove(packed);
@@ -2097,10 +1503,10 @@ public final class LodRequestManager {
         int playerCx = player.getBlockX() >> 4;
         int playerCz = player.getBlockZ() >> 4;
         int ring = chebyshevDistance(packed, playerCx, playerCz);
-        return ring <= Math.max(nearPreloadRadiusChunks(), Math.min(getEffectiveLodDistance(), softFrontierRadius));
+        return ring <= Math.max(nearPreloadRadiusChunks(), Math.min(getEffectiveLodDistance(), scan.softFrontierRadius));
     }
 
-    private boolean hasKnownColumn(long packed) {
+    boolean hasKnownColumn(long packed) {
         return columnTimestamps.get(packed) > 0L;
     }
 
@@ -2108,13 +1514,8 @@ public final class LodRequestManager {
         return dirtyColumnTimestamps.get(packed) > 0L;
     }
 
-    private int appendRequest(
+    int appendRequest(
             long packed,
-            int[] requestIds,
-            long[] positions,
-            long[] timestamps,
-            boolean[] allowGeneration,
-            boolean[] cacheProbeFlags,
             int count,
             boolean generationCandidate,
             boolean cacheProbeRequest,
@@ -2127,9 +1528,9 @@ public final class LodRequestManager {
                 timeoutFor(packed, requestTracker.size()),
                 now);
         suppressedResponses.remove(packed);
-        requestIds[count] = requestId;
-        positions[count] = packed;
-        timestamps[count] = requestTimestampFor(packed);
+        requestBuffers.requestIds[count] = requestId;
+        requestBuffers.positions[count] = packed;
+        requestBuffers.timestamps[count] = requestTimestampFor(packed);
         if (!generationCandidate && !cacheProbeRequest && !dirtyColumns.contains(packed)
                 && serverAnchorRequired && nearGenerationOnly() && !covers(serverAnchor, packed)
                 && lastPlayerChunkX != Integer.MIN_VALUE && chebyshevDistance(packed, lastPlayerChunkX, lastPlayerChunkZ)
@@ -2138,8 +1539,8 @@ public final class LodRequestManager {
             nearReopened++;
             dev.xantha.vss.compat.StrictLodVisibility.workChanged();
         }
-        allowGeneration[count] = generationCandidate;
-        cacheProbeFlags[count] = cacheProbeRequest;
+        requestBuffers.allowGeneration[count] = generationCandidate;
+        requestBuffers.cacheProbe[count] = cacheProbeRequest;
         if (lastDimension != null) {
             ClientPredictionState.markRequested(
                     lastDimension,
@@ -2164,7 +1565,7 @@ public final class LodRequestManager {
         return dirtyTimestamp > 1L ? dirtyTimestamp - 1L : 1L;
     }
 
-    private int priorityScanRadius(int lodDistance) {
+    int priorityScanRadius(int lodDistance) {
         int preload = nearPreloadRadiusChunks();
         return Math.min(lodDistance, preload > 0 ? preload : VSSConstants.SYNC_NEAR_DISTANCE_CHUNKS);
     }
@@ -2194,7 +1595,7 @@ public final class LodRequestManager {
         return Math.max(0, maxCount);
     }
 
-    private int getEffectiveLodDistance() {
+    int getEffectiveLodDistance() {
         if (sessionConfig == null || !sessionConfig.enabled()) {
             return 0;
         }
@@ -2251,10 +1652,10 @@ public final class LodRequestManager {
                 + ", generationAllowed=" + generationAllowed()
                 + ", cacheOnly=" + cacheOnlyReload.isActive()
                 + ", xaeroBackpressure=" + diagnosticXaeroBackpressure
-                + ", nearScanComplete=" + nearScanCompletedForCurrentOffsets
-                + ", nearCursor=" + nearScanOffsetIndex
-                + ", outerScanComplete=" + scanCompletedForCurrentOffsets
-                + ", outerCursor=" + scanOffsetIndex + "/" + orderedOffsetCount
+                + ", nearScanComplete=" + scan.nearScanCompletedForCurrentOffsets
+                + ", nearCursor=" + scan.nearScanOffsetIndex
+                + ", outerScanComplete=" + scan.scanCompletedForCurrentOffsets
+                + ", outerCursor=" + scan.scanOffsetIndex + "/" + scan.orderedOffsetCount
                 + ", " + nearDiagnostics()
                 + ", nearGenerationOnly=" + nearGenerationOnly()
                 + ", serverAnchor=" + (serverAnchor != null ? serverAnchor.cx() + "," + serverAnchor.cz()
@@ -2262,7 +1663,7 @@ public final class LodRequestManager {
                 + ", syncInFlight=" + requestTracker.syncSize()
                 + ", syncWindow=" + (sessionConfig.sharedSyncWindow() ? syncWindow.limit() : "legacy")
                 + ", outerReadsFull=" + outerReadsFull()
-                + ", frontier=" + softFrontierRadius
+                + ", frontier=" + scan.softFrontierRadius
                 + ", missMarked=" + diskMissedColumns.size()
                 + ", deferred=" + deferredColumns.size()
                 + ", deferredQueued=" + deferredColumns.queuedEntries()
@@ -2464,10 +1865,6 @@ public final class LodRequestManager {
         deferredColumns.defer(packed, urgent);
     }
 
-    private void requeueDeferredColumn(long packed, boolean urgent) {
-        deferredColumns.requeue(packed, urgent);
-    }
-
     private static int maxRequestsPerTick() {
         return isIntegratedServer() ? INTEGRATED_MAX_REQUESTS_PER_TICK : MAX_REQUESTS_PER_TICK;
     }
@@ -2477,14 +1874,14 @@ public final class LodRequestManager {
         return minecraft != null && minecraft.getSingleplayerServer() != null;
     }
 
-    private static int chebyshevDistance(long packed, int playerCx, int playerCz) {
+    static int chebyshevDistance(long packed, int playerCx, int playerCz) {
         return PositionUtil.chebyshevDistance(PositionUtil.unpackX(packed), PositionUtil.unpackZ(packed),
                 playerCx, playerCz);
     }
 
     private void resetRequestState() {
         syncWindow.reset();
-        stalledOuterScans = 0;
+        scan.stalledOuterScans = 0;
         mapStableTicks = mapCursor = 0;
         predictionPriority.reset();
         PredictionCpuBudget.SHARED.observeLocalGeneration(false, 0);
@@ -2516,17 +1913,10 @@ public final class LodRequestManager {
         retryBackoff.clearAll();
         lastPlayerChunkX = Integer.MIN_VALUE;
         lastPlayerChunkZ = Integer.MIN_VALUE;
-        scanOffsetIndex = 0;
-        nearScanOffsetIndex = 0;
-        presenceAuditOffsetIndex = 0;
+        scan.resetScanCursor();
         presenceAuditTickCounter = 0;
-        softFrontierRadius = 0;
+        scan.softFrontierRadius = 0;
         lastEffectiveLodDistance = -1;
-        scanCompletedForCurrentOffsets = false;
-        nearScanCompletedForCurrentOffsets = false;
-        nearScanCompletedOnce = false;
-        nextFullScanRetryNanos = 0L;
-        scanTickCounter = SCAN_INTERVAL_TICKS - 1;
         dirtyRefreshBudget = 0.0D;
         presenceReporter.reset(lastDimension);
         armScanBoost();
@@ -2536,161 +1926,11 @@ public final class LodRequestManager {
         scanBoostTicks = SCAN_BOOST_TICKS;
     }
 
-    private void resetScanCursor() {
-        scanOffsetIndex = 0;
-        resetNearScanCursor();
-        nearScanCompletedOnce = false;
-        scanCompletedForCurrentOffsets = false;
-        nextFullScanRetryNanos = 0L;
-        scanTickCounter = SCAN_INTERVAL_TICKS - 1;
-    }
-
-    private void resetNearScanCursor() {
-        nearScanOffsetIndex = 0;
-        presenceAuditOffsetIndex = 0;
-        nearScanCompletedForCurrentOffsets = false;
-    }
-
-    private void resetScanCursorPastProtectedSyncWindow(int lodDistance) {
-        int protectedSyncDistance = getVanillaProtectedSyncDistance();
-        if (protectedSyncDistance <= 0) {
-            resetScanCursor();
-            return;
-        }
-        ensureOrderedOffsets(lodDistance);
-        setScanCursorAtRing(Math.min(lodDistance + 1, protectedSyncDistance + 1));
-    }
-
-    private void rebaseScanCursorAfterMove(int lodDistance) {
-        ensureOrderedOffsets(lodDistance);
-        // Preserve both incomplete passes while walking. Restarting each time the
-        // player crosses a chunk kept distant discovery pinned to the inner rings.
-        if (nearScanCompletedForCurrentOffsets) {
-            nearScanOffsetIndex = 0;
-            nearScanCompletedForCurrentOffsets = false;
-        }
-        // The new edge of the translated window must be visited on the next pass.
-        // Do not reset an active pass, the audit cursor, or accepted generation.
-        nextFullScanRetryNanos = 0L;
-    }
-
-    private void setScanCursorAtRing(int ring) {
-        if (orderedOffsetCount == 0 || ring <= 0) {
-            resetScanCursor();
-            return;
-        }
-        int clampedRing = Math.min(ring, orderedOffsetDistance + 1);
-        int index = Math.min(orderedOffsetCount, ChebyshevRingOffsets.firstIndexForRing(clampedRing));
-        resetNearScanCursor();
-        nearScanCompletedOnce = false;
-        scanOffsetIndex = index;
-        softFrontierRadius = Math.max(0, Math.min(ring - 1, orderedOffsetDistance));
-        scanCompletedForCurrentOffsets = index >= orderedOffsetCount;
-        nextFullScanRetryNanos = 0L;
-        scanTickCounter = SCAN_INTERVAL_TICKS - 1;
-    }
-
-    private void ensureOrderedOffsets(int lodDistance) {
-        if (orderedOffsetDistance == lodDistance) {
-            return;
-        }
-
-        orderedOffsetCount = ChebyshevRingOffsets.count(lodDistance);
-        orderedOffsetDistance = lodDistance;
-        resetScanCursor();
-    }
-
     static int getVanillaProtectedSyncDistance() {
         return 0;
     }
 
-    private static boolean isInsideProtectedSyncWindow(
-            long packed,
-            int playerCx,
-            int playerCz,
-            int protectedSyncDistance) {
-        return protectedSyncDistance > 0 && chebyshevDistance(packed, playerCx, playerCz) <= protectedSyncDistance;
-    }
-
-    private void updateSoftFrontier(int ring, int lodDistance) {
-        softFrontierRadius = Math.min(maxFrontierRadius(lodDistance), Math.max(softFrontierRadius, ring));
-    }
-
-    private static int maxFrontierRadius(int lodDistance) {
-        return lodDistance;
-    }
-
-    private static long encodeOffset(int dx, int dz) {
-        return ChebyshevRingOffsets.encode(dx, dz);
-    }
-
-    private static int decodeOffsetX(long offset) {
-        return ChebyshevRingOffsets.decodeX(offset);
-    }
-
-    private static int decodeOffsetZ(long offset) {
-        return ChebyshevRingOffsets.decodeZ(offset);
-    }
-
-    private static int offsetRing(long offset) {
-        return ChebyshevRingOffsets.ring(offset);
-    }
-
-    static final class ScanBudget {
-        private int remainingCandidates;
-        private int checksUntilDeadline = 1;
-        private final long deadlineNanos;
-        private final java.util.function.LongSupplier clock;
-        private final ScanBudget parent;
-        private boolean expired;
-
-        private ScanBudget(int remainingCandidates, long deadlineNanos) {
-            this(remainingCandidates, deadlineNanos, System::nanoTime, null);
-        }
-
-        ScanBudget(int remainingCandidates, long deadlineNanos, java.util.function.LongSupplier clock) {
-            this(remainingCandidates, deadlineNanos, clock, null);
-        }
-
-        private ScanBudget(int remainingCandidates, long deadlineNanos,
-                           java.util.function.LongSupplier clock, ScanBudget parent) {
-            this.remainingCandidates = Math.max(0, remainingCandidates);
-            this.deadlineNanos = deadlineNanos;
-            this.clock = clock;
-            this.parent = parent;
-        }
-
-        static ScanBudget create(boolean boosted) {
-            int candidateLimit = boosted ? BOOSTED_SCAN_CANDIDATES_PER_TICK : MAX_SCAN_CANDIDATES_PER_TICK;
-            long scanNanos = isIntegratedServer() ? INTEGRATED_MAX_SCAN_NANOS_PER_TICK : MAX_SCAN_NANOS_PER_TICK;
-            return new ScanBudget(candidateLimit, System.nanoTime() + scanNanos);
-        }
-
-        ScanBudget slice(int divisor) {
-            long now = clock.getAsLong();
-            return new ScanBudget(Math.max(1, remainingCandidates / divisor),
-                    now + Math.max(0L, deadlineNanos - now) / divisor, clock, this);
-        }
-
-        boolean canScanMore() {
-            if (expired || remainingCandidates <= 0 || parent != null && !parent.canScanMore()) return false;
-            if (--checksUntilDeadline > 0) return true;
-            checksUntilDeadline = SCAN_DEADLINE_CHECK_INTERVAL;
-            expired = clock.getAsLong() - deadlineNanos >= 0L;
-            return !expired;
-        }
-
-        void recordCandidate() {
-            remainingCandidates = Math.max(0, remainingCandidates - 1);
-            if (parent != null) parent.recordCandidate();
-        }
-
-        int remainingCandidates() {
-            return parent == null ? remainingCandidates : Math.min(remainingCandidates, parent.remainingCandidates());
-        }
-    }
-
-    private boolean isCoolingDown(long packed, long now) {
+    boolean isCoolingDown(long packed, long now) {
         return retryBackoff.isCoolingDown(packed, now);
     }
 

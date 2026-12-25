@@ -6,7 +6,6 @@ import com.mojang.serialization.Lifecycle;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile;
 import java.nio.file.*;
 import java.security.MessageDigest;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.core.*;
@@ -60,7 +59,7 @@ class PredictionEndColumnsTest {
             try (var manager = new PredictionTileManager(Level.END, end,
                     new PredictionMemoryBudget(256L * PredictionMemoryBudget.MIB, 0, () -> Long.MAX_VALUE, System::nanoTime, 1), null)) {
                 var field = PredictionTileManager.class.getDeclaredField("surfaceSettings"); field.setAccessible(true);
-                assertEquals(repairedSettings, field.getInt(manager), "Final voxel reads must use the new End identity too");
+                assertEquals(repairedSettings | PredictionVoxelCache.SURFACE_PREVIEW_VERSION, field.getInt(manager), "Final voxel reads must use the new End identity too");
             }
             var affected = PredictionDiskCache.affected(it.unimi.dsi.fastutil.longs.LongSets.singleton(0));
             assertTrue(affected.contains(PredictionDiskCache.Key.surface(0, 0, repairedSettings | 28)));
@@ -190,11 +189,8 @@ class PredictionEndColumnsTest {
         };
         try(var manager=new PredictionTileManager(Level.END,sampler,
                 new PredictionMemoryBudget(256L*PredictionMemoryBudget.MIB,0,()->Long.MAX_VALUE,System::nanoTime,1),null)) {
-            var method=PredictionTileManager.class.getDeclaredMethod("sampleGridFast",int.class,int.class,int.class,
-                    int.class,ClientColumnSample[].class,boolean.class,boolean.class,boolean.class,java.util.function.BooleanSupplier.class);
-            method.setAccessible(true);
             var samples=new ClientColumnSample[9];
-            method.invoke(manager,0,0,32,3,samples,true,false,false,(java.util.function.BooleanSupplier)()->true);
+            manager.gridSampler.sampleGridFast(0,0,32,3,samples,true,false,false,(java.util.function.BooleanSupplier)()->true);
             assertEquals(9,fullCalls.get());for(var sample:samples)assertNotNull(sample.volume());
             assertEquals(0,PredictionExteriorColumns.enrich(samples,3,32,0,0,sampler,()->true));
             assertEquals(9,fullCalls.get());
@@ -228,18 +224,32 @@ class PredictionEndColumnsTest {
         assertNotNull(input);var parent=PredictionParentLod.reduce(input);assertNotNull(parent);
         for(var sample:parent.samples())assertPublished(sample,volume);
     }
-    private static byte[] legacyVoxelIdentity(ClientTerrainSampler sampler) throws Exception {
-        var hash=MessageDigest.getInstance("SHA-256");var p=sampler.profile();
-        hash.update((p.seed()+":"+p.dimension()+":"+p.minY()+":"+p.height()+":"+p.generatorType()+":"
-                +p.generatorSettings()+":"+p.fingerprint()).getBytes(StandardCharsets.UTF_8));
-        hash.update(p.generatorData());
-        var method=PredictionVoxelCache.class.getDeclaredMethod("tagIdentity");method.setAccessible(true);
-        hash.update((byte[])method.invoke(null));return hash.digest();
+    // These profiles have no generator payload. Compare the current framed identity
+    // to the same profile treated as a heightfield, isolating the floating-terrain bit.
+    private static byte[] heightfieldIdentity(ClientTerrainSampler sampler) throws Exception {
+        var p = sampler.profile();
+        assertEquals(0, p.generatorData().length);
+        var fields = new com.google.gson.JsonArray();
+        fields.add(p.seed());
+        fields.add(p.dimension().toString());
+        fields.add(p.minY());
+        fields.add(p.height());
+        fields.add(p.generatorType());
+        fields.add(p.generatorSettings());
+        fields.add(sampler.predictionCacheNamespace());
+        fields.add(com.google.gson.JsonNull.INSTANCE);
+        fields.add(false);
+        fields.add(p.fingerprint());
+        var hash = MessageDigest.getInstance("SHA-256");
+        hash.update(dev.xantha.vss.common.worldgen.WorldgenJson.bytes(fields));
+        return hash.digest(PredictionVoxelCache.currentTagIdentity());
     }
+
     @Test void finishedEndVoxelCachesInvalidateWithoutChangingOtherDimensionsOrCachePaths(@TempDir Path directory) throws Exception {
-        var end=terrain(true);var overworld=terrain(false);
-        assertFalse(Arrays.equals(legacyVoxelIdentity(end),PredictionVoxelCache.identity(end)),"Reject old filled End geometry");
-        assertArrayEquals(legacyVoxelIdentity(overworld),PredictionVoxelCache.identity(overworld));
+        var end = terrain(true);
+        var overworld = terrain(false);
+        assertFalse(Arrays.equals(heightfieldIdentity(end), PredictionVoxelCache.identity(end)), "Reject filled End geometry");
+        assertArrayEquals(heightfieldIdentity(overworld), PredictionVoxelCache.identity(overworld));
         var storage=new PredictionCacheStorage(directory,null);
         assertTrue(storage.directory(end).endsWith(Path.of("minecraft/the_end/seed-2a")));
     }

@@ -53,7 +53,8 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
             // and one verified submit(task) delegation share the worker proof.
             List<MethodNode> raw = node.methods.stream().filter(m -> m.name.equals("rawIngest0")
                     && calls(m, DEQUE, "add", "(" + OBJECT + ")Z").size()
-                        + calls(m, node.name, "submit", submitDescriptor).size() == 1).toList();
+                        + calls(m, node.name, "submit", submitDescriptor).size()
+                        + calls(m, node.name, "enqueueSnapshot", submitDescriptor).size() == 1).toList();
             if (raw.size() != 1) return false;
             enqueue = raw.get(0);
             if (calls(enqueue, DEQUE, "add", "(" + OBJECT + ")Z").isEmpty()) {
@@ -62,8 +63,9 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
                 // ordinary native submissions have no raw scope and remain untracked.
                 String descriptor = "(L" + task + ";)Z";
                 var delegates = calls(enqueue, node.name, "submit", descriptor);
+                delegates.addAll(calls(enqueue, node.name, "enqueueSnapshot", descriptor));
                 if (delegates.size() != 1) return false;
-                enqueue = method(node, "submit", descriptor);
+                enqueue = method(node, delegates.get(0).name, descriptor);
                 if (enqueue == null || (enqueue.access & Opcodes.ACC_STATIC) != 0) return false;
             }
             if (calls(enqueue, DEQUE, "add", "(" + OBJECT + ")Z").size() != 1) return false;

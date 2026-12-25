@@ -20,6 +20,10 @@ import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
 
 public final class VSSClientPacketHandlers {
+    public static void handleDynamic(dev.xantha.vss.networking.dynamic.DynamicFrame frame) {
+        runOnClientThread(() -> DynamicRenderer.accept(frame));
+    }
+
     private static final long INTEGRATED_HOST_DELIVERY_DIAGNOSTIC_INTERVAL_NANOS = 5_000_000_000L;
     private static volatile long lastIntegratedHostDeliveryDiagnosticNanos;
 

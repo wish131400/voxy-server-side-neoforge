@@ -59,20 +59,16 @@ class PredictionRegionOwnershipTest {
             ((Map<?,?>)field(manager,"ready")).clear();
             ((Set<?>)field(manager,"desiredKeys")).clear();
             PredictionPlanningTestSupport.set(manager,"workView",PredictionWorkView.of(0,64,0,0,0,1,60,1));
-            var check = PredictionTileManager.class.getDeclaredMethod("anticipatePreviews",long.class);
-            check.setAccessible(true);
-            check.invoke(manager,System.nanoTime());
+            manager.previews.anticipatePreviews(System.nanoTime());
             assertEquals(1,Gate.BASE_OFFER.count.sum());
             PredictionTerrainHints.tickRegions(true,System.nanoTime(),packets::add);
             var packet = packets.get(0);
             assertEquals(8,packet.axis());
             assertTrue(packet.step()==32 || packet.step()==64);
-            check.invoke(manager,System.nanoTime()); // ordinary pruning must not withdraw it
+            manager.previews.anticipatePreviews(System.nanoTime()); // ordinary pruning must not withdraw it
             var point = new Point(0, 63, 63, 0, null, ResourceLocation.parse("minecraft:plains"));
             PredictionTerrainHints.accept(TerrainRegionS2CPayload.pack(packet.id(),Collections.nCopies(100,point)));
-            var resume = PredictionTileManager.class.getDeclaredMethod("resumeRegions",int.class,int.class,long.class);
-            resume.setAccessible(true);
-            synchronized (manager) { resume.invoke(manager,0,0,Long.MAX_VALUE); }
+            synchronized (manager) { manager.previews.resumeRegions(0,0,Long.MAX_VALUE); }
             assertEquals(1,Gate.REAR_PARKED.count.sum());
             assertTrue(((Set<?>)field(manager,"pending")).isEmpty());
             assertEquals(0,calls.get());
@@ -115,18 +111,14 @@ class PredictionRegionOwnershipTest {
         try (var manager = manager()) {
             PredictionPlanningTestSupport.set(manager,"workView",PredictionWorkView.of(0,64,0,0,0,1,60,1));
             PredictionPlanningTestSupport.set(manager,"scheduledPlan",List.of(key));
-            var check = PredictionTileManager.class.getDeclaredMethod("anticipatePreviews",long.class);
-            check.setAccessible(true);
-            check.invoke(manager,System.nanoTime());
+            manager.previews.anticipatePreviews(System.nanoTime());
             PredictionTerrainHints.tickRegions(true,System.nanoTime(),packets::add);
             PredictionTerrainHints.accept(TerrainRegionS2CPayload.ack(packets.get(0).id(),false));
-            var resume = PredictionTileManager.class.getDeclaredMethod("resumeRegions",int.class,int.class,long.class);
-            resume.setAccessible(true);
-            synchronized (manager) { resume.invoke(manager,0,0,Long.MAX_VALUE); }
+            synchronized (manager) { manager.previews.resumeRegions(0,0,Long.MAX_VALUE); }
             assertEquals(1,Gate.REAR_BACKOFF.count.sum());
             assertTrue(((Set<?>)field(manager,"pending")).isEmpty());
             assertEquals(0,calls.get());
-            check.invoke(manager,System.nanoTime()+200_000_000L);
+            manager.previews.anticipatePreviews(System.nanoTime()+200_000_000L);
             assertEquals(1,Gate.REAR_OFFER.count.sum());
         }
     }
@@ -136,9 +128,7 @@ class PredictionRegionOwnershipTest {
         try (var manager = manager()) {
             PredictionPlanningTestSupport.set(manager,"workView",PredictionWorkView.of(0,64,0,0,0,1,60,1));
             PredictionPlanningTestSupport.set(manager,"scheduledPlan",List.of(key));
-            var check = PredictionTileManager.class.getDeclaredMethod("anticipatePreviews",long.class);
-            check.setAccessible(true);
-            check.invoke(manager,System.nanoTime());
+            manager.previews.anticipatePreviews(System.nanoTime());
             assertEquals(1,Gate.REAR_OFFER.count.sum());
             PredictionTerrainHints.tickRegions(true,System.nanoTime(),packets::add);
             var packet = packets.get(0);
@@ -148,7 +138,7 @@ class PredictionRegionOwnershipTest {
             assertEquals(1,Gate.REAR_PARKED.count.sum());
             assertEquals(0,calls.get());
             assertTrue(((Set<?>)field(manager,"pending")).isEmpty());
-            assertFalse(((PredictionRegionOwnership)field(manager,"regionOwners")).contains(key));
+            assertFalse(manager.previews.regionOwners.contains(key));
             PredictionPlanningTestSupport.set(manager,"workView",PredictionWorkView.of(0,64,0,0,0,-1,60,1));
             assertEquals("QUEUED",enqueue(manager));
             for (int i=0;i<500 && Gate.GRID_BYPASSES.count.sum()==0;i++) Thread.sleep(10);
@@ -183,9 +173,7 @@ class PredictionRegionOwnershipTest {
             assertEquals(0, calls.get());
             var point = new Point(0, 63, 63, 0, null, ResourceLocation.parse("minecraft:plains"));
             PredictionTerrainHints.accept(TerrainRegionS2CPayload.pack(packet.id(), Collections.nCopies(wide ? 100 : 324, point)));
-            var resume = PredictionTileManager.class.getDeclaredMethod("resumeRegions", int.class, int.class, long.class);
-            resume.setAccessible(true);
-            synchronized (manager) { resume.invoke(manager, 0, 0, Long.MAX_VALUE); }
+            synchronized (manager) { manager.previews.resumeRegions(0, 0, Long.MAX_VALUE); }
             assertEquals(1, Gate.OWNER_RESUMED.count.sum());
             for (int i=0; i<500 && Gate.GRID_BYPASSES.count.sum()==0; i++) Thread.sleep(10);
             assertEquals(1, Gate.REGION_USED.count.sum());
@@ -209,10 +197,8 @@ class PredictionRegionOwnershipTest {
             assertEquals(1, packets.size());
             PredictionTerrainHints.accept(TerrainRegionS2CPayload.ack(packets.get(0).id(), true));
             PredictionPlanningTestSupport.set(manager, "workView", PredictionWorkView.of(0, 64, 0, 0, 0, -1, 60, 1));
-            var check = PredictionTileManager.class.getDeclaredMethod("anticipatePreviews", long.class);
-            check.setAccessible(true);
-            check.invoke(manager, System.nanoTime());
-            assertEquals(key, ((PredictionRegionOwnership)field(manager, "regionOwners")).next(System.nanoTime()));
+            manager.previews.anticipatePreviews(System.nanoTime());
+            assertEquals(key, manager.previews.regionOwners.next(System.nanoTime()));
             assertEquals("QUEUED", enqueue(manager));
             PredictionTerrainHints.tickRegions(true, System.nanoTime(), packets::add);
             assertEquals(2, packets.size());

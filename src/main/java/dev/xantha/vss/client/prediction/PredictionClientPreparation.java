@@ -52,13 +52,13 @@ final class PredictionClientPreparation<I, O> {
             return null;
         }
     }
-    void clear() {
+    boolean clear() {
+        if (pending == null || requestedGeneration != generation) return false;
         generation++;
         // Keep the slot until completion; repeated resets cannot enqueue more
         // work. Release a completed result even if an exited world never polls.
-        if (pending != null) {
-            var abandoned = pending;
-            abandoned.handle((result, failure) -> { abandoned.obtrudeValue(null); return null; });
-        }
+        var abandoned = pending;
+        abandoned.handle((result, failure) -> { abandoned.obtrudeValue(null); return null; });
+        return true;
     }
 }

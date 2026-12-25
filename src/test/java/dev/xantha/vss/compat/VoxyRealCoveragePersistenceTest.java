@@ -351,4 +351,23 @@ class VoxyRealCoveragePersistenceTest {
         assertTrue(VoxyRealCoveragePersistence.contains(b.engine, 0, 0, 0, 0));
         assertTrue(VoxyRealCoveragePersistence.contains(b.engine, 1, 0, 0, 0));
     }
+
+    @Test void concurrentJournalChurnBeyondLruCapacityPreservesProofs() throws Exception {
+        Session source = session("many-regions");
+        var pool = Executors.newFixedThreadPool(6);
+        try {
+            var jobs = new ArrayList<Future<?>>();
+            for (int i = -24; i < 24; i++) {
+                int x = i * 8;
+                VoxyRealCoveragePersistence.committed(source.engine, x, 0, 0);
+                jobs.add(pool.submit(() -> image(source, 0, x, 0, 0, image(x), true, true)));
+            }
+            for (var job : jobs) job.get(15, TimeUnit.SECONDS);
+        } finally { pool.shutdownNow(); }
+        var reader = session("many-regions");
+        for (int x = -192; x < 192; x += 8) {
+            image(reader, 0, x, 0, 0, image(x), false, true);
+            assertTrue(VoxyRealCoveragePersistence.contains(reader.engine, x, 0, 0, 0), "column " + x);
+        }
+    }
 }

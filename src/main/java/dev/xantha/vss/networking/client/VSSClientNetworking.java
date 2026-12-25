@@ -772,6 +772,8 @@ public final class VSSClientNetworking {
         if (LodByteCompression.isZstdAvailable()) {
             clientCaps |= VSSConstants.CAPABILITY_ZSTD_COLUMNS;
         }
+        if (VSSClientConfig.CONFIG.farDynamicRendering) clientCaps |= VSSConstants.CAPABILITY_DYNAMIC
+                | VSSConstants.CAPABILITY_WARFARE_REUSE | VSSConstants.CAPABILITY_LOCAL_TURRET;
         return clientCaps;
     }
 

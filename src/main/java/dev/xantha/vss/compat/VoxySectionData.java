@@ -11,14 +11,71 @@ public final class VoxySectionData {
     private static final ThreadLocal<int[]> BOUNDARIES = ThreadLocal.withInitial(() -> new int[2048]);
     private final long[] values;
     private final int[] ends;
+    private final char[] stops;
+    private final byte[] indices;
+    private static final boolean PALETTE = !Boolean.getBoolean("vss.disableSectionPalette");
+    private static final ThreadLocal<Palette> PALETTES = ThreadLocal.withInitial(Palette::new);
+
+    /** Scratch owns primitives only. A 32^3 section fits an unsigned 16-bit exclusive stop. */
+    private static final class Palette {
+        final it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap lookup =
+                new it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap(256);
+        final long[] entries = new long[256];
+        final byte[] ids = new byte[MAX_BOUNDARIES];
+
+        VoxySectionData encode(long[] data, int[] boundaries, int runs, boolean copy) {
+            lookup.clear();
+            for (int i = 0; i < runs; i++) {
+                long value = data[boundaries[i] - 1];
+                int next = lookup.size();
+                int known = lookup.putIfAbsent(value, next + 1);
+                if (known == 0) {
+                    if (next == 256) return null;
+                    entries[next] = value;
+                }
+                ids[i] = (byte) (known == 0 ? next : known - 1);
+            }
+            if (paletteCost(runs, lookup.size()) >= 16L + runs * 12L) return null;
+            char[] stops = new char[runs];
+            for (int i = 0; i < runs; i++) stops[i] = (char) boundaries[i];
+            return new VoxySectionData(Arrays.copyOf(entries, lookup.size()), stops,
+                    Arrays.copyOf(ids, runs), copy ? null : data);
+        }
+    }
+
+    private static long paletteCost(int runs, int count) {
+        return 48L + count * 8L + ((runs * 2 + 7) & ~7) + ((runs + 7) & ~7);
+    }
+
+    private VoxySectionData(long[] values, char[] stops, byte[] indices, long[] original) {
+        this.values = values;
+        this.stops = stops;
+        this.indices = indices;
+        this.ends = null;
+        this.expanded = new WeakReference<>(original);
+    }
+    private int length() {
+        if (stops != null) return stops[stops.length - 1];
+        return ends == null ? values.length : ends[ends.length - 1];
+    }
+    private int end(int run) { return stops == null ? ends[run] : stops[run]; }
+    private long value(int run) { return indices == null ? values[run] : values[indices[run] & 255]; }
+
     private WeakReference<long[]> expanded;
     private volatile VoxySectionSignature.Value contentIdentity;
     private Object[] faceIdentities;
     private static final ThreadLocal<long[]> FACE_BUFFER=ThreadLocal.withInitial(()->new long[1024]);
 
     private VoxySectionData(long[] values, int[] ends, long[] original) {
-        this.values = values; this.ends = ends;
+        this.values = values; this.ends = ends; this.stops = null; this.indices = null;
         expanded = new WeakReference<>(original);
+    }
+
+    /** The native pool can overwrite the input immediately. Dense results must be rejected. */
+    static VoxySectionData compactCold(long[] data) {
+        VoxySectionData result = compact(data, false);
+        result.expanded.clear();
+        return result;
     }
 
     public static VoxySectionData compact(long[] data) {
@@ -67,8 +124,12 @@ public final class VoxySectionData {
             }
             boundaries[runs-2] = start = i;
         }
-        long[] values = new long[runs]; int[] ends = new int[runs];
         boundaries[runs-1] = data.length;
+        if (PALETTE && runs >= 16) {
+            VoxySectionData packed = PALETTES.get().encode(data, boundaries, runs, copy);
+            if (packed != null) return packed;
+        }
+        long[] values = new long[runs]; int[] ends = new int[runs];
         System.arraycopy(boundaries, 0, ends, 0, runs);
         for (int i = 0; i < runs; i++) values[i] = data[ends[i]-1];
         return new VoxySectionData(values, ends, copy ? null : data);
@@ -76,15 +137,18 @@ public final class VoxySectionData {
 
     // Reserve the maximum lazy identity storage too, before the cache takes its lease.
     public long bytes() {
-        int size=ends==null?values.length:ends[ends.length-1];
+        int size = length();
         long overhead=size==1024?144L:464L;
+        if (stops != null) return overhead + paletteCost(stops.length, values.length);
         return overhead + values.length * 8L + (ends == null ? 0 : 16L + ends.length * 4L);
     }
 
     /** Small immutable evidence; no expansion or retention of a native array. */
     public Object contentIdentity() {
         var identity=contentIdentity;
-        if(identity==null)contentIdentity=identity=VoxySectionSignature.compact(values,ends);
+        if (identity == null) contentIdentity = identity = stops == null
+                ? VoxySectionSignature.compact(values, ends)
+                : VoxySectionSignature.palette(values, indices, stops);
         return identity;
     }
     public synchronized Object faceIdentity(int face) {
@@ -97,23 +161,29 @@ public final class VoxySectionData {
     }
 
     public void copyTo(long[] target) {
-        if (ends == null) { System.arraycopy(values, 0, target, 0, values.length); return; }
+        if (ends == null && stops == null) { System.arraycopy(values, 0, target, 0, values.length); return; }
         int start = 0;
-        for (int i = 0; i < ends.length; i++) { Arrays.fill(target, start, ends[i], values[i]); start = ends[i]; }
+        int runs = stops == null ? ends.length : stops.length;
+        for (int i = 0; i < runs; i++) {
+            int limit = end(i);
+            Arrays.fill(target, start, limit, value(i));
+            start = limit;
+        }
     }
 
     /** Reads a plane directly from runs; never materializes a 256 KiB expansion. */
     public void copyFace(int face,long[] target) {
         int first = VoxyFaceData.index(face, 0);
-        if (ends == null) { copyDenseFace(values, face, target, 0); return; }
+        if (ends == null && stops == null) { copyDenseFace(values, face, target, 0); return; }
         if (values.length == 1) { Arrays.fill(target, 0, 1024, values[0]); return; }
         if ((face >> 1) == 1) {
             // Y planes are contiguous; seek directly to the top plane's first run.
-            int run = first == 0 ? 0 : Arrays.binarySearch(ends, first + 1);
+            int run = first == 0 ? 0 : stops == null ? Arrays.binarySearch(ends, first + 1)
+                    : Arrays.binarySearch(stops, (char) (first + 1));
             if (run < 0) run = ~run;
             for (int i = 0; i < 1024; run++) {
-                int limit = Math.min(1024, ends[run] - first);
-                Arrays.fill(target, i, limit, values[run]);
+                int limit = Math.min(1024, end(run) - first);
+                Arrays.fill(target, i, limit, value(run));
                 i = limit;
             }
             return;
@@ -121,8 +191,8 @@ public final class VoxySectionData {
         int run = 0;
         for (int i = 0; i < 1024; i++) {
             int index = VoxyFaceData.index(face, i);
-            while (index >= ends[run]) run++;
-            target[i] = values[run];
+            while (index >= end(run)) run++;
+            target[i] = value(run);
         }
     }
 
@@ -142,9 +212,9 @@ public final class VoxySectionData {
 
     /** Compatibility readers may share a live expansion; the cache itself retains only compact data. */
     public synchronized long[] array() {
-        if (ends == null) return values;
+        if (ends == null && stops == null) return values;
         long[] data = expanded.get();
-        if (data == null) { data = new long[ends[ends.length-1]]; copyTo(data); expanded = new WeakReference<>(data); }
+        if (data == null) { data = new long[length()]; copyTo(data); expanded = new WeakReference<>(data); }
         return data;
     }
 }

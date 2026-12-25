@@ -30,7 +30,12 @@ class VoxyRenderPipelineMixinApplicationTest {
         assertAuxiliaryViewportsIgnored(common);
         for (String pipeline : new String[]{"NormalRenderPipeline","IrisVoxyRenderPipeline"}) {
             var node=new ClassNode();
-            new ClassReader(harness.apply("me.cortex.voxy.client.core."+pipeline)).accept(node,0);
+            String target = "me.cortex.voxy.client.core." + pipeline;
+            try (var jar = new java.util.zip.ZipFile(System.getProperty("vss.voxyJar"))) {
+                if (pipeline.startsWith("Iris") && jar.getEntry(target.replace('.','/') + ".class") == null)
+                    target = "me.cortex.voxy.client.iris." + pipeline;
+            }
+            new ClassReader(harness.apply(target)).accept(node,0);
             var observe=node.methods.stream().filter(m->m.name.equals("postOpaquePreTranslucent")).findFirst().orElseThrow();
             var finish=node.methods.stream().filter(m->m.name.equals("finish")).findFirst().orElseThrow();
             if(pipeline.equals("NormalRenderPipeline")) {
