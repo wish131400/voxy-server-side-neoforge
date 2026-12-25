@@ -12,11 +12,11 @@ enum LiveColumnMode {
     }
 
     LiveColumnMode limit(ServerPlayer player, int cx, int cz) {
-        return limit(player.server.isDedicatedServer(), player.getBlockX() >> 4, player.getBlockZ() >> 4, cx, cz);
+        return limit(player.getBlockX() >> 4, player.getBlockZ() >> 4, cx, cz);
     }
 
-    LiveColumnMode limit(boolean dedicated, int playerCx, int playerCz, int cx, int cz) {
-        if (this != GENERATE || !dedicated) return this;
+    LiveColumnMode limit(int playerCx, int playerCz, int cx, int cz) {
+        if (this != GENERATE) return this;
         long distance = Math.max(Math.abs((long) cx - playerCx), Math.abs((long) cz - playerCz));
         return distance > VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS ? RADIUS_LIMITED : GENERATE;
     }

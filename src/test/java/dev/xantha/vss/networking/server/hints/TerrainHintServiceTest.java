@@ -120,6 +120,12 @@ class TerrainHintServiceTest {
             for (long bits = remaining; bits != 0; bits &= bits - 1)
                 targets.add(new TerrainBatchSampler.Target(Long.numberOfTrailingZeros(bits), index.get(key)));
             var result = sampler.sample(index, queue, grid, targets, null, null, gen, random, heights);
+            // A time slice can end after caching the first sample, before the page is ready.
+            if (result.payload() == null) {
+                assertEquals(0, result.processed());
+                assertEquals(0, sampler.failures.sum());
+                continue;
+            }
             for (var sample : result.payload().unpack()) {
                 assertNull(sample.block());
                 assertEquals(gen.getBaseHeight(grid.blockX(sample.slot()), grid.blockZ(sample.slot()),

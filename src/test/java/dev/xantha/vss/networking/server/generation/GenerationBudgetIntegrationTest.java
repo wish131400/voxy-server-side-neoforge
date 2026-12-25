@@ -261,8 +261,14 @@ class GenerationBudgetIntegrationTest {
 
     @Test
     void promotionBetweenTicksRechecksDistanceAndPreservesChunky() throws Exception {
+        checkPromotionWithChunky(false);
+        checkPromotionWithChunky(true);
+    }
+
+    private void checkPromotionWithChunky(boolean dedicated) throws Exception {
         try (Fixture f = new Fixture()) {
             ServerPlayer moved = f.queueLivePlayer();
+            when(f.server.isDedicatedServer()).thenReturn(dedicated);
             assertTrue(f.service.submitGeneration(f.chunky, null, 2, f.level, 16, 16, 0));
             when(moved.getBlockZ()).thenReturn(-1);
             f.service.removePlayer(UUID.randomUUID());
@@ -320,17 +326,31 @@ class GenerationBudgetIntegrationTest {
     }
 
     @Test
-    void integratedQueueAndAlreadyStartedTicketsKeepSyncDistance() throws Exception {
+    void integratedQueueDropsRequestsOutsideTheNearRadius() throws Exception {
         try (Fixture f = new Fixture()) {
             ServerPlayer moved = f.queueLivePlayer();
             when(f.server.isDedicatedServer()).thenReturn(false);
             when(moved.getBlockX()).thenReturn(-1);
-            assertTrue(f.service.tick(f.server).isEmpty());
-            assertEquals(1, f.active.size());
-            when(f.server.isDedicatedServer()).thenReturn(true);
-            when(moved.getBlockX()).thenReturn(-17);
-            assertTrue(f.service.tick(f.server).isEmpty());
-            assertEquals(1, f.active.size());
+            var results = f.service.tick(f.server);
+            assertEquals(1, results.size());
+            assertTrue(results.get(0).radiusLimited());
+            assertEquals(0, field("startsThisTick").getInt(f.service));
+            f.assertNoRequests();
+        }
+    }
+
+    @Test
+    void startedTicketsKeepSyncDistanceOnBothServerTypes() throws Exception {
+        for (boolean dedicated : new boolean[] {false, true}) {
+            try (Fixture f = new Fixture()) {
+                ServerPlayer moved = f.queueLivePlayer();
+                when(f.server.isDedicatedServer()).thenReturn(dedicated);
+                assertTrue(f.service.tick(f.server).isEmpty());
+                assertEquals(1, f.active.size());
+                when(moved.getBlockX()).thenReturn(-17);
+                assertTrue(f.service.tick(f.server).isEmpty());
+                assertEquals(1, f.active.size());
+            }
         }
     }
 

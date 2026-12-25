@@ -385,7 +385,7 @@ public final class VSSServerNetworking {
         SERVER_RUNTIME.onServerTick(event.getServer());
         logLodTraffic(event.getServer(), false);
         MinecraftServer server = event.getServer();
-        if (server.isDedicatedServer() && !isServerStopping() && VSSServerConfig.CONFIG.enabled && !PLAYER_REGISTRY.isEmpty()) {
+        if (!isServerStopping() && VSSServerConfig.CONFIG.enabled && !PLAYER_REGISTRY.isEmpty()) {
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
                 PlayerRequestState state = PLAYER_REGISTRY.get(player.getUUID());
                 if (state == null || !player.connection.hasChannel(LodAnchorS2CPayload.TYPE)) continue;

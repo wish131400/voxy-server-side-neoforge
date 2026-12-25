@@ -44,21 +44,21 @@ class ColumnStorageReadPipelineTest {
     }
 
     @Test
-    void dedicatedGenerationUsesInclusiveChebyshevRadiusWithoutIntegerOverflow() {
+    void automaticGenerationUsesInclusiveChebyshevRadiusWithoutIntegerOverflow() {
         LiveColumnMode mode = LiveColumnMode.request(true, false);
-        assertEquals(LiveColumnMode.GENERATE, mode.limit(true, -20, 10, -4, -6));
-        assertEquals(LiveColumnMode.RADIUS_LIMITED, mode.limit(true, -20, 10, -37, 10));
-        assertEquals(LiveColumnMode.RADIUS_LIMITED, mode.limit(true, -20, 10, -20, 27));
-        assertEquals(LiveColumnMode.RADIUS_LIMITED, mode.limit(true, 0, 0, Integer.MIN_VALUE, 0));
-        assertEquals(LiveColumnMode.GENERATE, mode.limit(false, 0, 0, 100, 100));
+        assertEquals(LiveColumnMode.GENERATE, mode.limit(-20, 10, -4, -6));
+        assertEquals(LiveColumnMode.RADIUS_LIMITED, mode.limit(-20, 10, -37, 10));
+        assertEquals(LiveColumnMode.RADIUS_LIMITED, mode.limit(-20, 10, -20, 27));
+        assertEquals(LiveColumnMode.RADIUS_LIMITED, mode.limit(0, 0, Integer.MIN_VALUE, 0));
+        assertEquals(LiveColumnMode.RADIUS_LIMITED, mode.limit(0, 0, 100, 100));
     }
 
     @Test
     void movingAwayDuringReadDowngradesButReturningDoesNotUpgrade() {
-        LiveColumnMode initial = LiveColumnMode.request(true, false).limit(true, 0, 0, 16, 0);
-        LiveColumnMode moved = initial.limit(true, -1, 0, 16, 0);
+        LiveColumnMode initial = LiveColumnMode.request(true, false).limit(0, 0, 16, 0);
+        LiveColumnMode moved = initial.limit(-1, 0, 16, 0);
         assertEquals(LiveColumnMode.RADIUS_LIMITED, moved);
-        assertEquals(moved, moved.limit(true, 0, 0, 16, 0));
+        assertEquals(moved, moved.limit(0, 0, 16, 0));
         assertTrue(ColumnStorageReadPipeline.shouldReadExistingChunkNbt(
                 false, moved == LiveColumnMode.GENERATE, true, moved == LiveColumnMode.PROBE));
         assertEquals(VSSConstants.RESPONSE_RATE_LIMITED, moved.missResponse(true));
@@ -67,8 +67,8 @@ class ColumnStorageReadPipelineTest {
 
     @Test
     void remoteSyncAndProbeKeepTheirOriginalMissSemantics() {
-        LiveColumnMode sync = LiveColumnMode.request(false, false).limit(true, 0, 0, 17, 0);
-        LiveColumnMode probe = LiveColumnMode.request(true, true).limit(true, 0, 0, 17, 0);
+        LiveColumnMode sync = LiveColumnMode.request(false, false).limit(0, 0, 17, 0);
+        LiveColumnMode probe = LiveColumnMode.request(true, true).limit(0, 0, 17, 0);
         assertEquals(LiveColumnMode.READ_ONLY, sync);
         assertEquals(LiveColumnMode.PROBE, probe);
         assertEquals(VSSConstants.RESPONSE_NOT_GENERATED, sync.missResponse(true));

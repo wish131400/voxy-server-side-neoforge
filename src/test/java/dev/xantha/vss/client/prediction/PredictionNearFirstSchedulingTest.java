@@ -176,8 +176,11 @@ class PredictionNearFirstSchedulingTest {
             assertTrue(priorities.size()>=8);
             for(int admission=3;admission<priorities.size();admission+=4)
                 assertEquals(fairPriority,priorities.get(admission),"Fair admission "+(admission+1));
-            assertEquals(8,manager.renderSnapshot().tiles().size(),manager.surfaceDiagnostics()
-                    + "; terrainHints="+get(manager,"voxyDetailWork")+"; plants="+get(manager,"visibleSurfaceWork"));
+            // Worker completion can mutate both queues while the assertion formats its diagnostics.
+            synchronized (manager) {
+                assertEquals(8, manager.renderSnapshot().tiles().size(), manager.surfaceDiagnostics()
+                        + "; terrainHints=" + get(manager, "voxyDetailWork") + "; plants=" + get(manager, "visibleSurfaceWork"));
+            }
         } finally {held.close();release.countDown();}
     }
 

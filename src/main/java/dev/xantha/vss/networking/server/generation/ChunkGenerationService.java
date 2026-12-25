@@ -636,7 +636,7 @@ public final class ChunkGenerationService {
                 PendingGeneration generation = selection.generation();
 
                 // A cancellation or logout can promote before the next movement sweep.
-                if (server.isDedicatedServer() && pruneBeforeStart(server, generation, results)) {
+                if (pruneBeforeStart(server, generation, results)) {
                     // The last listener was removed or the shared column was requeued with fresh priority.
                     continue;
                 }
@@ -1392,7 +1392,7 @@ public final class ChunkGenerationService {
         if (player != null && player.serverLevel().dimension().equals(key.dimension())) {
             int distance = PositionUtil.chebyshevDistance(key.cx(), key.cz(),
                     player.getBlockX() >> 4, player.getBlockZ() >> 4);
-            radiusLimited = !ticketWait && generation.level.getServer().isDedicatedServer()
+            radiusLimited = !ticketWait
                     && !backgroundOwners.contains(requestKey.playerUuid())
                     && distance > VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS;
             if (!radiusLimited && distance <= maxSyncDistance()) return false;

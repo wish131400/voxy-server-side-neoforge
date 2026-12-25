@@ -22,10 +22,12 @@ class PlayerSessionManagerTest {
             var payload=(dev.xantha.vss.networking.payloads.SessionConfigS2CPayload)create.invoke(manager,server,true);
             assertEquals(2,payload.generationConcurrencyLimitPerPlayer());
             assertTrue(payload.sharedSyncWindow());
+            assertTrue((payload.serverCapabilities() & VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY) != 0);
             org.mockito.Mockito.when(server.isDedicatedServer()).thenReturn(true);
             payload=(dev.xantha.vss.networking.payloads.SessionConfigS2CPayload)create.invoke(manager,server,true);
             assertEquals(4,payload.generationConcurrencyLimitPerPlayer());
             assertTrue(payload.sharedSyncWindow());
+            assertTrue((payload.serverCapabilities() & VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY) != 0);
             var buf = new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.buffer());
             try {
                 dev.xantha.vss.networking.payloads.SessionConfigS2CPayload.encode(payload, buf);

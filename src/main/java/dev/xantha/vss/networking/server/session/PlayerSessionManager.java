@@ -158,8 +158,8 @@ public final class PlayerSessionManager {
     }
 
     private static int serverCapabilities(boolean dedicated) {
-        int capabilities = VSSConstants.CAPABILITY_VOXEL_COLUMNS | VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW;
-        if (dedicated) capabilities |= VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY;
+        int capabilities = VSSConstants.CAPABILITY_VOXEL_COLUMNS | VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW
+                | VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY;
         if (LodByteCompression.isZstdAvailable()) {
             capabilities |= VSSConstants.CAPABILITY_ZSTD_COLUMNS;
         }
