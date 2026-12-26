@@ -518,6 +518,7 @@ public final class VoxyPredictionBridge {
                     finally { VoxyMeshAudit.leave(); }
                 }
             } else if (mesh == null) mesh = invoke(generate, factory, fresh == null ? held : fresh);
+            VoxyTranslucentOrder.sort(mesh);
             if (overlay || ctx != null && ctx.keyPublication && version >= 0) {
                 BUILDS.put(mesh, new BuildStamp(ctx.self(), pos, version, display, faces));
             }
