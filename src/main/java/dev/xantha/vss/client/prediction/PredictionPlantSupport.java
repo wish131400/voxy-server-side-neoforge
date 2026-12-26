@@ -2,6 +2,7 @@ package dev.xantha.vss.client.prediction;
 
 import net.minecraft.tags.BlockTags;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.LiquidBlock;
 import net.minecraft.world.level.block.state.BlockState;
 
 /** Additional checks for terrestrial decorations whose placement filters were lost during capture. */
@@ -18,7 +19,9 @@ final class PredictionPlantSupport {
     static boolean unsuitable(BlockState state) {
         if (state.is(BlockTags.DIRT)) return false;
         var block = state.getBlock();
-        return block == Blocks.SAND || block == Blocks.RED_SAND || block == Blocks.SUSPICIOUS_SAND
+        // A refined shoreline can retain plants from a dry preview. Reject open
+        // liquid at the visible surface without treating waterlogged solids as water.
+        return block instanceof LiquidBlock || block == Blocks.SAND || block == Blocks.RED_SAND || block == Blocks.SUSPICIOUS_SAND
                 || block == Blocks.ICE || block == Blocks.FROSTED_ICE || block == Blocks.PACKED_ICE
                 || block == Blocks.BLUE_ICE || state.is(BlockTags.SAND) || state.is(BlockTags.ICE);
     }

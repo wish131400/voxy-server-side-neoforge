@@ -16,7 +16,7 @@ class PredictionVoxySourceTest {
                 Blocks.DEAD_BUSH, Blocks.CACTUS, Blocks.SUGAR_CANE, Blocks.SEAGRASS,
                 Blocks.KELP, Blocks.OAK_LEAVES, Blocks.MANGROVE_LOG);
         for (var substrate : List.of(Blocks.SAND, Blocks.RED_SAND, Blocks.ICE, Blocks.PACKED_ICE,
-                Blocks.FROSTED_ICE, Blocks.BLUE_ICE, Blocks.GRASS_BLOCK)) {
+                Blocks.FROSTED_ICE, Blocks.BLUE_ICE, Blocks.WATER, Blocks.LAVA, Blocks.GRASS_BLOCK)) {
             boxes.clear();
             var column = new PredictionVoxySource.Column(List.of(
                     new PredictionVoxySource.Run(0,4,substrate.defaultBlockState())), "minecraft:plains");
@@ -33,6 +33,35 @@ class PredictionVoxySourceTest {
                     assertEquals(rejected ? 0L : 1L<<27, data[(4<<10)|x] & (0xfffffL<<27),
                             substrate + " " + plants.get(x));
                 }
+            }
+        }
+    }
+
+    @Test void retainedLandPlantsFollowTheNewWaterlineWithoutErasingAquaticPlants() {
+        var base = tile(0,0,0,32,1,4);
+        var boxes = new ArrayList<PredictionVoxySource.Box>();
+        var plants = List.of(Blocks.SHORT_GRASS, Blocks.DANDELION, Blocks.TALL_GRASS, Blocks.POPPY,
+                Blocks.SEAGRASS, Blocks.KELP, Blocks.LILY_PAD, Blocks.OAK_LEAVES, Blocks.SHORT_GRASS);
+        for (int x=0;x<plants.size();x++) {
+            int y = x==3 || x==4 || x==5 ? 3 : 4;
+            boxes.add(new PredictionVoxySource.Box(x,y,0,x+1,y+1,1,plants.get(x).defaultBlockState()));
+        }
+        var old = new PredictionVoxySource.Tile(base.key(),0,0,32,32,1,base.columns(),boxes,512,true,0);
+        var fine = tile(0,0,0,32,1,4);
+        var wet = new PredictionVoxySource.Column(List.of(
+                new PredictionVoxySource.Run(0,3,Blocks.DIRT.defaultBlockState()),
+                new PredictionVoxySource.Run(3,4,Blocks.WATER.defaultBlockState())), "minecraft:river");
+        Arrays.fill(fine.columns(),0,8,wet);
+        try (var source = new PredictionVoxySource()) {
+            source.put(fine.retainFeatures(old));
+            var data = source.section(VoxyPredictionBridge.position(0,0,0,0),MAPPER);
+            var map = source.mapChunk(0,0);
+            for (int x=0;x<plants.size();x++) {
+                int y=boxes.get(x).minY();
+                long expected=x<3 ? 0L : x==3 ? 2L : 1L;
+                assertEquals(expected<<27, data[(y<<10)|x] & (0xfffffL<<27), plants.get(x).toString());
+                var plant=plants.get(x);
+                assertEquals(x>=4, map.pixels()[x*16].runs().stream().anyMatch(r -> r.state().is(plant)));
             }
         }
     }
