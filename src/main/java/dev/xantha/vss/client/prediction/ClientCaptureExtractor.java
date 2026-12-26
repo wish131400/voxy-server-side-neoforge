@@ -84,10 +84,14 @@ final class ClientCaptureExtractor {
                 fluidFound = true;
                 fluid = state.getFluidState().is(FluidTags.LAVA) ? 2 : 1;
                 fluidY = y + 1;
-                BlockState above = access.state(x, y + 1, z);
-                if (above != null && above.is(Blocks.ICE)) {
-                    flags |= ClientColumnSample.FLAG_ICE | ClientColumnSample.FLAG_SNOW;
-                }
+                continue;
+            }
+            if (!fluidFound && state.is(Blocks.ICE) && isWater(access.state(x, y - 1, z))) {
+                // The frozen top of open water. Taken as ground, the ice would lie on the bed and the water would be gone.
+                fluidFound = true;
+                fluid = 1;
+                fluidY = y + 1;
+                flags |= ClientColumnSample.FLAG_ICE;
                 continue;
             }
             if (!portalContext && state.is(Blocks.OBSIDIAN)) {
@@ -114,7 +118,9 @@ final class ClientCaptureExtractor {
             }
         }
 
-        int biomeIndex = sampler.captureBiomeIndex(access.biome(x, topY == Integer.MIN_VALUE ? minY : topY - 1, z), predicted.biomeIndex());
+        // Water takes its colour from its surface: a deep bed can already lie in a cave biome.
+        int biomeY = fluidFound ? fluidY - 1 : topY == Integer.MIN_VALUE ? minY : topY - 1;
+        int biomeIndex = sampler.captureBiomeIndex(access.biome(x, biomeY, z), predicted.biomeIndex());
         if (topY == Integer.MIN_VALUE) {
             return new ClientColumnSample(minY, fluidFound ? fluidY : minY,
                     biomeIndex, ClientColumnSample.NO_BLOCK, 0, 0, 0, 0, fluid,
@@ -184,6 +190,10 @@ final class ClientCaptureExtractor {
         // Keep a natural obsidian surface; a frame suspended over air or a
         // vertical stack above terrain must not become a solid ground column.
         return !isGround(below) || below.is(Blocks.OBSIDIAN);
+    }
+
+    private static boolean isWater(BlockState state) {
+        return state != null && !state.getFluidState().isEmpty() && !state.getFluidState().is(FluidTags.LAVA);
     }
 
     static boolean isGround(BlockState state) {

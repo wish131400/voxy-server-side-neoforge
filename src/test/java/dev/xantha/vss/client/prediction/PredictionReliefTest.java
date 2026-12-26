@@ -72,6 +72,14 @@ class PredictionReliefTest {
         assertTrue(relief(water, 4).coast());
     }
 
+    @Test void frozenSeaIsAsPlainAsOpenWater() {
+        for (int ice : new int[]{0, FLAG_ICE}) {
+            assertTrue(relief(grid(column(60, 64, 1, FLAG_CAPTURED | ice, 0)), 4).visualSafe());
+            assertTrue(relief(grid(new ClientColumnSample(60, 64, 0, 1, 0, 0, 0, 0, 1, ice, 0, 2, 3,
+                    NO_SPAN, NO_SPAN, NO_SPAN, NO_SPAN, new PredictionColumnVolume(new int[]{0, 60, 1, 0, 60, 64, 9, 1}))), 4).materialSafe());
+        }
+    }
+
     @Test void completedChunkAlongsidePendingPointsOnlyPermitsFullResolution() {
         var samples = grid(column(64,64,0,FLAG_SURFACE_PENDING,0));
         var volume = new PredictionColumnVolume(new int[]{40, 50, 1, 0, 60, 64, 1, 0});

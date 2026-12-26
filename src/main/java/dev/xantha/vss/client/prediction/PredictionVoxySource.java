@@ -1488,6 +1488,38 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
         return Math.min(Math.floorDiv(waterCap(runs, index) - 1, step), -Math.floorDiv(-run.bottom(), step));
     }
 
+    // Voxy's own reduction keeps a sheet of ice for one level only. From this cell size on a real frozen sea is drawn
+    // as the water under it, where a predicted sheet would grow into ice as thick as the cell.
+    private static final int OPEN_ICE_STEP_BLOCKS = 4;
+    /** Whether a cell of this size shows the water under this run instead of the run, a sheet of ice on that water. */
+    static boolean iceShowsWater(List<Run> runs, int index, int step) {
+        if (step < OPEN_ICE_STEP_BLOCKS || index == 0 || !runs.get(index).state().is(Blocks.ICE)) return false;
+        Run under = runs.get(index - 1);
+        return water(under) && under.top() >= runs.get(index).bottom();
+    }
+    /** Whether that sheet is the lowest block of its cell. It lies on a cell full of water, so water in its place would stand one cell too high. */
+    private static boolean iceIsLost(List<Run> runs, int index, int step) {
+        return iceShowsWater(runs, index, step) && Math.floorMod(runs.get(index).bottom(), OPEN_ICE_STEP_BLOCKS) == 0
+                && runs.get(index - 1).bottom() < runs.get(index).bottom();
+    }
+    /** The runs of a column for this cell size, with their indices. A water run reaches up through its ice; under a lost sheet it ends below it. */
+    private static List<Run> runsAt(List<Run> runs, int step) {
+        if (step < OPEN_ICE_STEP_BLOCKS) return runs;
+        List<Run> cut = runs;
+        for (int i = 1; i < runs.size(); i++) {
+            if (!iceIsLost(runs, i, step)) continue;
+            int bottom = runs.get(i).bottom();
+            // A full volume and the surface fluid can both cover the same water.
+            for (int j = i - 1; j >= 0 && water(runs.get(j)); j--) {
+                Run under = runs.get(j);
+                if (under.top() <= bottom) continue;
+                if (cut == runs) cut = new ArrayList<>(runs);
+                cut.set(j, new Run(under.bottom(), bottom, under.state()));
+            }
+        }
+        return cut;
+    }
+
     private static long underwaterSky(long value, int depth) {
         int sky = Math.min((int)(value >>> 56) & 15, Math.max(0, 15 - depth));
         return (value & ~SKY_MASK) | ((long) sky << 56);
@@ -1535,9 +1567,11 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 if (column == previous) continue;
                 if (column != first) uniform = null;
                 previous = column;
-                var runs=column.runs();
+                var runs=runsAt(column.runs(), step);
                 for(int i=runs.size()-1;i>=0;i--) {
                     var run=runs.get(i);
+                    if (iceIsLost(runs, i, step)) continue;
+                    if (iceShowsWater(runs, i, step)) run = new Run(run.bottom(), run.top(), runs.get(i - 1).state());
                     int bottom = Math.floorDiv(run.bottom() + bottomBias, step);
                     int top = -Math.floorDiv(sampleOffset - run.top(), step);
                     if (sampleOffset == 0 && step > 1 && water(run)) bottom = waterBottom(runs, i, step, bottom);
@@ -2259,20 +2293,24 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 for(int cz=firstZ;cz<=lastZ;cz++) for(int cx=firstX;cx<=lastX;cx++) {
                 Column column = tile.columns()[cz * tile.axis() + cx];
                 int materialOffset=-1;
-                for (int r = 0; r < column.runs().size(); r++) {
-                    Run run = column.runs().get(r);
+                List<Run> spans = runsAt(column.runs(), step);
+                for (int r = 0; r < spans.size(); r++) {
+                    Run run = spans.get(r);
+                    int material = r;
+                    if (iceIsLost(spans, r, step)) continue;
+                    if (iceShowsWater(spans, r, step)) run = new Run(run.bottom(), run.top(), spans.get(material = r - 1).state());
                     int first = Math.floorDiv(run.bottom() + bottomBias, step);
-                    if (sampleOffset == 0 && step > 1 && water(run)) first = waterBottom(column.runs(), r, step, first);
+                    if (sampleOffset == 0 && step > 1 && water(run)) first = waterBottom(spans, r, step, first);
                     int bottom = Math.max(y0, first - baseY);
                     int endY = -Math.floorDiv(by + sampleOffset - run.top(), step);
                     int top = Math.min(y1, endY);
                     if (bottom >= top) continue;
                     // Columns outside this section or face need no material mapping.
                     if (materialOffset < 0) materialOffset=scratch.mapColumn(column);
-                    long value = dev.xantha.vss.compat.VoxyFluidSurface.body(scratch.mappedRuns[materialOffset+r],run.state(),step);
+                    long value = dev.xantha.vss.compat.VoxyFluidSurface.body(scratch.mappedRuns[materialOffset+material],run.state(),step);
                     int surfaceY=endY-1;
                     long surface=dev.xantha.vss.compat.VoxyFluidSurface.top(value,run.state(),run.top(),step);
-                    int cap=lighting==null ? waterCap(column.runs(),r) : run.top();
+                    int cap=lighting==null ? waterCap(spans,r) : run.top();
                     boolean wet=lighting==null && water(run) && (value & SKY_MASK)!=0;
                     if(!wet && cap>run.top()) surface=underwaterSky(surface,cap-run.top());
                     byte opacity = lighting == null ? 0 : lighting.opacity(run.state());

@@ -38,7 +38,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
             if (!terrain.hasSurface() || !PredictionColumnAdmission.inland(terrain.surfaceY(), sea)) return null;
             var resolved = context.resolveStagedColumn(terrain, x, z, wet);
             return resolved == null || resolved.volume() == null ? null
-                    : sample(resolved.volume(), UNRESOLVED_BIOME, x, z, null);
+                    : sample(resolved.volume(), UNRESOLVED_BIOME, false, x, z, null);
         });
     }
 
@@ -49,7 +49,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
     private final java.util.concurrent.atomic.LongAdder anchorHits = new java.util.concurrent.atomic.LongAdder();
     private final PredictionSurfaceCache<Result> completed = new PredictionSurfaceCache<>(
             MAX_BYTES - BIOME_BYTES - PredictionSurfaceAnchors.BUDGET, 4096,
-            (key, result) -> anchors.retain(key, result.columns, result.biomes));
+            (key, result) -> anchors.retain(key, result.columns, result.biomes, result.ice));
     private final HashMap<Long,CompletableFuture<Result>> pending=new HashMap<>();
     private final long biomeSeed;
     private final int minQuartY, maxQuartY;
@@ -105,22 +105,25 @@ final class PredictionSurfaceStage implements AutoCloseable {
     long builds(){return builds.sum();}
     boolean hasFreeTerraForgedPlan() { return freeTerraForged != null; }
     private static final int UNRESOLVED_BIOME = Integer.MIN_VALUE;
+    private static final int WATER_ID = BuiltInRegistries.BLOCK.getId(Blocks.WATER);
     // Expose only an immutable block lookup. The volume page stays private to its
     // stage and a decoration job can pin it without resolving 256 surface biomes.
     interface VolumePage { int block(int x,int y,int z); }
-    private record Result(PredictionColumnVolume[] columns, int[] biomes, long bytes)
+    private record Result(PredictionColumnVolume[] columns, int[] biomes, java.util.BitSet ice, long bytes)
             implements PredictionSurfaceCache.Sized, VolumePage {
         @Override public int block(int x,int y,int z) {
             return columns[(z & 15)*16+(x & 15)].blockAt(y);
         }
     }
     VolumePage volumePage(int x,int z) { return chunk(x,z); }
+    private final BiomeManager blockBiomes;
 
     PredictionSurfaceStage(ClientTerrainSampler context,BiConsumer<ChunkPos,ProtoChunk> terrain) {
         this.context=context;this.terrain=terrain;
         this.freeTerraForged = FreeTerraForgedSurfaceStage.create(context.generatorContext());
         heights=LevelHeightAccessor.create(context.profile().minY(),context.profile().height());
         biomeSeed = BiomeManager.obfuscateSeed(context.profile().seed());
+        blockBiomes = PredictionSeaIce.blockBiomes(context, false);
         minQuartY = context.profile().minY() >> 2;
         maxQuartY = (context.profile().minY() + context.profile().height() - 1) >> 2;
         biomePages = new PredictionBiomePages(minQuartY, maxQuartY, BIOME_BYTES);
@@ -222,7 +225,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
                     if (page != null) {
                         int slot = PredictionSurfaceAnchors.Page.slot(bx, bz);
                         if (slot < 0 || page.biomes()[slot] == UNRESOLVED_BIOME) continue;
-                        last = sample(page.columns()[slot], page.biomes()[slot], bx, bz, last);
+                        last = sample(page.columns()[slot], page.biomes()[slot], page.ice().get(slot), bx, bz, last);
                         anchorHits.increment();
                     } else {
                         if (result.biomes[(bz & 15) * 16 + (bx & 15)] == UNRESOLVED_BIOME) continue;
@@ -244,11 +247,12 @@ final class PredictionSurfaceStage implements AutoCloseable {
         int slot = (z & 15) * 16 + (x & 15);
         var volume = result.columns[slot];
         int index = result.biomes == null ? UNRESOLVED_BIOME : result.biomes[slot];
-        return sample(volume, index, x, z, last);
+        return sample(volume, index, result.ice.get(slot), x, z, last);
     }
-    private ClientColumnSample sample(PredictionColumnVolume volume, int index, int x, int z, ClientColumnSample last) {
-        // Share only identical post-hook geometry and resolved biome. Fallback is coordinate-dependent.
-        if (index != UNRESOLVED_BIOME && last != null && last.volume() == volume && last.biomeIndex() == index) {
+    private ClientColumnSample sample(PredictionColumnVolume volume, int index, boolean ice, int x, int z, ClientColumnSample last) {
+        // Share only identical post-hook geometry, ice and resolved biome. Fallback is coordinate-dependent.
+        if (index != UNRESOLVED_BIOME && last != null && last.volume() == volume && last.biomeIndex() == index
+                && last.ice() == ice) {
             biomeSampleHits.increment();
             return last;
         }
@@ -266,9 +270,20 @@ final class PredictionSurfaceStage implements AutoCloseable {
         } else {
             biomeSampleHits.increment();
         }
-        return new ClientColumnSample(floor,water,index,block,0,0,0,0,fluid,bare ? ClientColumnSample.FLAG_NO_SURFACE : 0,0,
+        int flags = (bare ? ClientColumnSample.FLAG_NO_SURFACE : 0) | (ice ? ClientColumnSample.FLAG_ICE : 0);
+        return new ClientColumnSample(floor,water,index,block,0,0,0,0,fluid,flags,0,
                 volume.blockAt(floor-2),volume.blockAt(floor-7),ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN,
                 ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN,volume);
+    }
+    /**
+     * Whether the game's freeze step, which runs after the surface, covers the column's open water with ice. Like that step
+     * it reads the biome of the block above the water.
+     */
+    private static boolean freezes(BiomeManager biomes, PredictionColumnVolume volume, int x, int z) {
+        int top = volume.size() - 1;
+        if (top < 0 || volume.block(top) != WATER_ID) return false;
+        var water = new BlockPos(x, volume.top(top) - 1, z);
+        return biomes.getBiome(water.above()).value().coldEnoughToSnow(water);
     }
     /** Hold the current chunk's result across columns, even if another worker evicts its entry. */
     void refineChunk(int baseX,int baseZ,int step,int grid,ClientColumnSample[] samples,
@@ -297,7 +312,8 @@ final class PredictionSurfaceStage implements AutoCloseable {
                 }
                 samples[i] = last = sample(result, bx, bz, last);
                 if (columns != null && result.biomes != null && result.biomes[(bz & 15) * 16 + (bx & 15)] >= 0)
-                    columns.compare(bx, bz, step, last);
+                    // A single column cannot know its ice, which depends on the whole chunk.
+                    columns.compare(bx, bz, step, last.withFlags(last.flags() & ~ClientColumnSample.FLAG_ICE));
             }
         }
     }
@@ -386,6 +402,10 @@ final class PredictionSurfaceStage implements AutoCloseable {
         int[] biomes = fallback ? null : new int[256];
         var surfaceBiomes = fallback ? null : new SurfaceBiomes();
         if (biomes != null) bytes += 16 + 256 * 4;
+        // Decided while the chunk's terrain and biomes are at hand: a preview that reuses it must not wait for them.
+        var ice = new java.util.BitSet(256);
+        bytes += 72;
+        BiomeManager zoomed = fallback ? blockBiomes : biomeManager(chunk);
         int minY = heights.getMinBuildHeight();
         // ProtoChunk reads hasOnlyAir sections as air. Trim after hooks, preserving interior gaps.
         int low = minY, high = heights.getMaxBuildHeight();
@@ -436,9 +456,11 @@ final class PredictionSurfaceStage implements AutoCloseable {
                         ? surfaceBiomes.capture(context, chunk, bx >> 2, y, bz >> 2)
                         : UNRESOLVED_BIOME;
             }
+            if (freezes(zoomed, column, bx, bz)) ice.set(slot);
         }
+        if (!ice.isEmpty() && !PredictionSeaIce.freezeStep(context, blockBiomes, baseX >> 4, baseZ >> 4)) ice.clear();
         sharedVolumes.add(result.length - unique.size());
-        return new Result(result,biomes,bytes);
+        return new Result(result,biomes,ice,bytes);
     }
     BiomeManager biomeManager(ProtoChunk chunk) {
         int cx = chunk.getPos().getMinBlockX() >> 4, cz = chunk.getPos().getMinBlockZ() >> 4;

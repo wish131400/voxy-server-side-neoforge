@@ -54,6 +54,8 @@ final class PredictionLodSampler extends ClientTerrainSampler {
     @Override PredictionColumnVolume exteriorColumn(int x, int z) { return source.column(x, z); }
     @Override ClientColumnSample sampleInterior(int x, int z) { return source.sample(x, z, 1); }
     @Override ClientColumnSample wallEvidence(int x, int z, ClientColumnSample sample) { return sample; }
+    /** The source's own samples say whether its water is frozen. */
+    @Override void finishWater(ClientColumnSample[] samples, int grid, int baseX, int baseZ, int step) { }
     @Override Holder<Biome> noiseBiome(int x, int y, int z) {
         Holder<Biome> result = source.biome(x, y, z);
         return result != null ? result : super.noiseBiome(x, y, z);

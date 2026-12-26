@@ -7,8 +7,10 @@ import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionPro
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.resources.ResourceKey;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -125,6 +127,69 @@ class ClientCaptureExtractorTest {
         assertEquals(1,captured.lowerTop());
         assertTrue(PredictionWallEvidence.intervals(captured,1,15,1).isEmpty());
         assertFalse(PredictionWallEvidence.intervals(captured,1,15,4).isEmpty());
+    }
+
+    @Test
+    void waterKeepsItsDepthUnderIceAndTheBiomeOfItsSurface() {
+        var cave = net.minecraft.world.level.biome.Biomes.DRIPSTONE_CAVES;
+        var shore = net.minecraft.world.level.biome.Biomes.TAIGA;
+        var bed = section(cave);
+        bed.setBlockState(8, 3, 8, Blocks.SAND.defaultBlockState());
+        for (int y = 4; y < 16; y++) bed.setBlockState(8, y, 8, Blocks.WATER.defaultBlockState());
+        var top = section(shore);
+        for (var surface : new BlockState[]{Blocks.WATER.defaultBlockState(), Blocks.ICE.defaultBlockState()}) {
+            top.setBlockState(8, 0, 8, Blocks.WATER.defaultBlockState());
+            top.setBlockState(8, 1, 8, surface);
+            var column = capture(shore, bed, top);
+            assertEquals(52, column.surfaceY(), "the bed under " + surface);
+            assertEquals(BuiltInRegistries.BLOCK.getId(Blocks.SAND), column.topBlockIndex());
+            assertEquals(1, column.fluid());
+            assertEquals(66, column.fluidY(), "ice belongs to the water's own top block");
+            assertEquals(surface.is(Blocks.ICE), column.ice());
+            assertFalse(column.snow());
+        }
+    }
+
+    @Test
+    void iceThatLiesOnTheGroundIsGround() {
+        var plains = net.minecraft.world.level.biome.Biomes.PLAINS;
+        var section = section(plains);
+        section.setBlockState(8, 0, 8, Blocks.SAND.defaultBlockState());
+        section.setBlockState(8, 1, 8, Blocks.ICE.defaultBlockState());
+        var column = capture(plains, section(plains), section);
+        assertEquals(66, column.surfaceY());
+        assertEquals(BuiltInRegistries.BLOCK.getId(Blocks.ICE), column.topBlockIndex());
+        assertEquals(0, column.fluid());
+        assertFalse(column.ice());
+    }
+
+    /** Captures the middle column of two sections, 48 to 79, and checks which biome it was given. */
+    private static ClientColumnSample capture(ResourceKey<net.minecraft.world.level.biome.Biome> biome,
+                                              LevelChunkSection lower, LevelChunkSection upper) {
+        var asked = new java.util.HashSet<ResourceKey<net.minecraft.world.level.biome.Biome>>();
+        var base = sampler();
+        var recording = new ClientTerrainSampler(42L, base.profile()) {
+            @Override public ClientColumnSample sample(int x, int z) { return base.sample(x, z); }
+            @Override int captureBiomeIndex(net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> holder, int fallback) {
+                if (holder != null) asked.add(holder.unwrapKey().orElseThrow());
+                return fallback;
+            }
+        };
+        var data = new VoxelColumnData(new VoxelColumnData.SectionData[]{
+                new VoxelColumnData.SectionData(3, lower, null, null),
+                new VoxelColumnData.SectionData(4, upper, null, null)}, 1L, true);
+        var column = ClientCaptureExtractor.extract(0, 0, data, recording);
+        assertEquals(java.util.Set.of(biome), asked);
+        return column;
+    }
+
+    private static LevelChunkSection section(ResourceKey<net.minecraft.world.level.biome.Biome> biome) {
+        // Sand and ice are ground by their vanilla tags.
+        FarVanillaTags.bootstrap();
+        var registry = dev.xantha.vss.testutil.TerrainPredictionFixtures.access().registryOrThrow(Registries.BIOME);
+        return new LevelChunkSection(new LevelChunkSection(registry).getStates(),
+                new net.minecraft.world.level.chunk.PalettedContainer<>(registry.asHolderIdMap(), registry.getHolderOrThrow(biome),
+                        net.minecraft.world.level.chunk.PalettedContainer.Strategy.SECTION_BIOMES));
     }
 
     private static ClientTerrainSampler sampler() {

@@ -5,8 +5,11 @@ import dev.xantha.vss.networking.payloads.TerrainHintS2CPayload;
 import dev.xantha.vss.testutil.ColumnFilterFixtures;
 import io.netty.buffer.Unpooled;
 import net.minecraft.network.FriendlyByteBuf;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.biome.Biomes;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.LevelChunkSection;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.*;
@@ -212,6 +215,34 @@ class TerrainHintServiceTest {
             assertEquals("minecraft:stone", p.block().toString());
             bytes[0] = 0;
             assertTrue(TerrainHintSampler.generated(data, ColumnFilterFixtures.biomes()).isEmpty());
+        } finally { b.release(); }
+    }
+    @Test void theFrozenTopOfWaterIsNoGround() throws Exception {
+        LevelChunkSection deep = ColumnFilterFixtures.stone(), surface = new LevelChunkSection(ColumnFilterFixtures.biomes());
+        var biomes = ColumnFilterFixtures.biomes();
+        deep.fillBiomesFromNoise((x, y, z, climate) -> biomes.getHolderOrThrow(Biomes.DRIPSTONE_CAVES), null, 0, 0, 0);
+        surface.fillBiomesFromNoise((x, y, z, climate) -> biomes.getHolderOrThrow(Biomes.SNOWY_PLAINS), null, 0, 0, 0);
+        for (int y = 1; y < 16; y++) for (int x : new int[]{0, 8}) deep.setBlockState(x, y, 0, Blocks.WATER.defaultBlockState());
+        surface.setBlockState(0, 0, 0, Blocks.ICE.defaultBlockState());
+        surface.setBlockState(4, 0, 0, Blocks.STONE.defaultBlockState());
+        surface.setBlockState(4, 1, 0, Blocks.ICE.defaultBlockState());
+        surface.setBlockState(8, 0, 0, Blocks.PACKED_ICE.defaultBlockState());
+        var b = new FriendlyByteBuf(Unpooled.buffer());
+        try {
+            b.writeVarInt(2).writeByte(-1);
+            deep.write(b);
+            b.writeBoolean(false).writeBoolean(false).writeByte(0);
+            surface.write(b);
+            b.writeBoolean(false).writeBoolean(false);
+            byte[] bytes = new byte[b.readableBytes()];
+            b.readBytes(bytes);
+            var points = TerrainHintSampler.generated(new EncodedColumnData(1, 1, 0, bytes.length, bytes, 10, 5, true), biomes);
+            var plains = Biomes.SNOWY_PLAINS.location();
+            assertEquals(java.util.List.of(
+                    new TerrainHintS2CPayload.Point(0, -15, 1, 1, ResourceLocation.withDefaultNamespace("stone"), plains),
+                    // Ice on ground and an iceberg stay ground.
+                    new TerrainHintS2CPayload.Point(1, 2, 2, 0, ResourceLocation.withDefaultNamespace("ice"), plains),
+                    new TerrainHintS2CPayload.Point(2, 1, 1, 0, ResourceLocation.withDefaultNamespace("packed_ice"), plains)), points);
         } finally { b.release(); }
     }
     @Test void highestSectionWinsAndAirIsUnknown() throws Exception {

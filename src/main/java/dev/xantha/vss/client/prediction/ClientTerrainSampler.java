@@ -746,8 +746,10 @@ public class ClientTerrainSampler implements AutoCloseable {
         int fluid = !empty && floor < seaLevel && !fluidState.getFluidState().isEmpty()
                 ? (lavaOcean ? 2 : 1) : 0;
         int fluidY = fluid == 0 ? floor : seaLevel;
-        var biome = sparse ? PredictionBiomeCache.sample(biomeSource, climate, x >> 2, (floor - 1) >> 2, z >> 2)
-                : previewBiome(x, floor - 1, z);
+        // Under deep water the bed can lie in a cave biome. The ice and the colour of the water follow the biome at its surface.
+        int biomeY = Math.max(floor, fluidY) - 1;
+        var biome = sparse ? PredictionBiomeCache.sample(biomeSource, climate, x >> 2, biomeY >> 2, z >> 2)
+                : previewBiome(x, biomeY, z);
         boolean snow = biome.value().coldEnoughToSnow(new net.minecraft.core.BlockPos(x,
                 fluid == 0 ? floor : fluidY - 1, z));
         int flags = ClientColumnSample.FLAG_APPROXIMATE | (sparse ? ClientColumnSample.FLAG_SPARSE_PREVIEW : 0)
@@ -787,6 +789,34 @@ public class ClientTerrainSampler implements AutoCloseable {
         return cache.get(x >> 2,y >> 2,z >> 2);
     }
 
+    /** As noiseBiome. A preview may take the biome from unfiltered terrain, as its columns do, and so waits for no terrain. */
+    Holder<Biome> noiseBiomeForLod(int quartX, int quartY, int quartZ, boolean preview) {
+        return preview && biomeSource != null ? previewBiome(quartX << 2, quartY << 2, quartZ << 2) : noiseBiome(quartX, quartY, quartZ);
+    }
+
+    private volatile PredictionSeaIce seaIce;
+
+    /**
+     * Gives the predicted water of a finished grid the ice that the game's last decoration step leaves on it. The first sample
+     * stands one step, in blocks, before baseX and baseZ; the array changes in place. Captured columns stay as they are, and a
+     * repeated call changes nothing. Any prediction worker may call this; it may wait for terrain as noiseBiome does.
+     */
+    void finishWater(ClientColumnSample[] samples, int grid, int baseX, int baseZ, int step) {
+        var context = decorationContext();
+        if (context != this) {
+            context.finishWater(samples, grid, baseX, baseZ, step);
+            return;
+        }
+        if (generatorContext() == null || biomeSourceContext() == null) return;
+        boolean wet = false;
+        for (var sample : samples) if (PredictionSeaIce.predictedWater(sample)) { wet = true; break; }
+        if (!wet) return;
+        if (seaIce == null) synchronized (this) {
+            if (seaIce == null) seaIce = new PredictionSeaIce(this);
+        }
+        seaIce.apply(samples, grid, baseX, baseZ, step);
+    }
+
     int surfaceColorForLod(int x, int y, int z, boolean preview) {
         return preview && biomeSource != null ? previewBiome(x,y,z).value().getGrassColor(x,z) : surfaceColor(x,y,z);
     }
@@ -809,8 +839,9 @@ public class ClientTerrainSampler implements AutoCloseable {
         boolean submerged = surface < seaLevel;
         int fluidKind = submerged ? (lavaOcean ? 2 : 1) : 0;
         int fluidY = submerged ? seaLevel : surface;
+        int biomeY = Math.max(surface, fluidY) - 1;
         Holder<Biome> biome = noiseBiome(
-                QuartPos.fromBlock(blockX), QuartPos.fromBlock(surface - 1),
+                QuartPos.fromBlock(blockX), QuartPos.fromBlock(biomeY),
                 QuartPos.fromBlock(blockZ));
         String biomePath = biome.unwrapKey().map(key -> key.location().getPath()).orElse("");
         boolean snow = (fluidKind == 1 && biome.value().coldEnoughToSnow(

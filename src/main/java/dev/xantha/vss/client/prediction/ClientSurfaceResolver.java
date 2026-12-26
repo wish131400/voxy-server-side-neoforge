@@ -267,7 +267,7 @@ final class ClientSurfaceResolver {
             int top = worker.material(sample, 0);
             int under = worker.material(sample, 1);
             int deep = worker.material(sample, 6);
-            Biome biome = worker.biomeAt(new BlockPos(x, sample.surfaceY(), z)).value();
+            Biome biome = worker.biomeAt(new BlockPos(x, sample.hasFluid() ? sample.fluidY() : sample.surfaceY(), z)).value();
             int flags = sample.flags() & ~(ClientColumnSample.FLAG_SNOW | ClientColumnSample.FLAG_ICE);
             int weatherY = sample.hasFluid() ? sample.fluidY() - 1 : sample.surfaceY();
             if (weatherY >= heights.getMinBuildHeight() && weatherY < heights.getMaxBuildHeight()

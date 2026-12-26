@@ -25,7 +25,7 @@ import net.minecraft.world.level.storage.LevelResource;
 /** Worker-only, direct-mapped derivative cache. Never use a slot to discover a column.
  * Collisions replace one record; torn writes are misses. No scan, write queue or open world handles. */
 final class TerrainSummaryStore {
-    private static final int FORMAT = 0x54530101; // bump for changes to extraction or point encoding
+    private static final int FORMAT = 0x54530102; // bump for changes to extraction or point encoding
     private static final int SLOT = 1024;
     static final int SLOTS = 65536;
     static final long MAX_BYTES = (long) SLOT * SLOTS;

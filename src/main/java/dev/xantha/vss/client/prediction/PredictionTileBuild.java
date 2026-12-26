@@ -615,6 +615,9 @@ final class PredictionTileBuild implements Runnable {
                 for (int i = 0; i < samples.length; i++) heights[i] = samples[i].surfaceY();
             requireCurrent();
             owner.sampler().resolveBiomeIndices(samples, gridSize, baseBlockX, baseBlockZ, stepBlocks);
+            // Records and the tiles that a parent is reduced from have been through this.
+            if (!diskHit && derivedParent == null)
+                owner.sampler().finishWater(samples, gridSize, baseBlockX, baseBlockZ, stepBlocks);
             metrics.exteriorNanos.add(System.nanoTime() - exteriorStartedNanos);
             if (captureEpoch != owner.captureEpochs.getOrDefault(key, 0L)) { metrics.captureEarlyExits.increment(); return; }
             requireCurrent();

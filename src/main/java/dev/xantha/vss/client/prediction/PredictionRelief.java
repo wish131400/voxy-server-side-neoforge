@@ -64,10 +64,10 @@ record PredictionRelief(int maxStep, boolean structure, int spacing, boolean vis
         // never change their pending flags or promote an unverified raw approximation.
         int allowed = ClientColumnSample.FLAG_SURFACE_ONLY | ClientColumnSample.FLAG_CAPTURED
                 | ClientColumnSample.FLAG_TREE_HERE | ClientColumnSample.FLAG_SNOW | ClientColumnSample.FLAG_DISPLAY
-                | ClientColumnSample.FLAG_SURFACE_PENDING | ClientColumnSample.FLAG_APPROXIMATE;
+                | ClientColumnSample.FLAG_SURFACE_PENDING | ClientColumnSample.FLAG_APPROXIMATE | ClientColumnSample.FLAG_ICE;
         if (s.approximate() && !s.surfacePending() && (s.flags() & ClientColumnSample.FLAG_DISPLAY) == 0) return false;
         if ((s.flags() & ~allowed) != 0 || s.cityGround()
-                || s.volume() != null && (s.flags() != 0 || s.volume().highestSolid() < 0
+                || s.volume() != null && ((s.flags() & ~ClientColumnSample.FLAG_ICE) != 0 || s.volume().highestSolid() < 0
                         || s.volume().top(s.volume().highestSolid()) != s.surfaceY())
                 || s.floating() || s.lowerTop() != ClientColumnSample.NO_SPAN
                 || s.lowerBottom() != ClientColumnSample.NO_SPAN || s.spanFloor() != ClientColumnSample.NO_SPAN
