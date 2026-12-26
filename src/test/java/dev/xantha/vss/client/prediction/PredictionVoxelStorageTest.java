@@ -21,7 +21,7 @@ class PredictionVoxelStorageTest {
 
     @BeforeAll static void bootstrap() { ClientTerrainSamplerTest.bootstrapMinecraft(); }
 
-    @Test void unavailableNativeStorageKeepsFallbackValidAcrossRecovery() throws Exception {
+    @Test void unavailableNativeStorageKeepsFallbackValidUntilTheNextProcessStartsOver() throws Exception {
         var key = PredictionDiskCache.Key.voxels(1, 2, 0);
         var bytes = new ByteArrayOutputStream();
         try (var out = new DeflaterOutputStream(bytes)) { out.write(new byte[64]); }
@@ -45,18 +45,97 @@ class PredictionVoxelStorageTest {
             cache.flush();
             assertNull(cache.readRecord(key));
         } finally { PredictionCacheTestFiles.awaitBackgroundClose(); }
-        // A fresh process must select the same namespace even after JNI recovers.
+        // A fresh process must not see a record from before the edit, in the database or in the shared regions.
         try (var nativeBackend = org.mockito.Mockito.mockStatic(RustWorldgenBackend.class)) {
             nativeBackend.when(RustWorldgenBackend::available).thenReturn(true);
             try (var store = new PredictionVoxelStorage(directory);
                  var regions = new PredictionRegionStorage(directory, store.regionOnly())) {
-                assertFalse(store.canWrite());
+                assertTrue(store.canWrite());
                 assertNull(store.payload(key));
                 assertNull(regions.read(key));
-                assertTrue(regions.path(key).getParent().getFileName().toString().startsWith("4-fallback-"));
+                assertEquals("4-0", regions.path(key).getParent().getFileName().toString());
             }
         }
-        assertTrue(Files.exists(database));
+        assertFalse(Files.exists(database));
+        assertFalse(Files.exists(directory.resolve("voxels.region-only")));
+    }
+
+    @Test void aFailureThatPassesKeepsTheDatabase() throws Exception {
+        try (var cache = new PredictionDiskCache(directory, 77)) { assertTrue(save(cache, 0, 8)); }
+        finally { PredictionCacheTestFiles.awaitBackgroundClose(); }
+        // SQLite cannot open its log here, like a file that another program holds.
+        Path log = Files.createDirectory(directory.resolve(PredictionVoxelStorage.FILE_NAME + "-wal"));
+        try (var cache = new PredictionDiskCache(directory, 77)) {
+            assertFalse(save(cache, 1, 16));
+            assertEquals(1L, cache.voxelStorageStats().get("sqliteWriteErrors"));
+            assertEquals("sqlite", cache.voxelStorageStats().get("backend"));
+            assertFalse(Files.exists(directory.resolve("voxels.region-only")));
+            Files.delete(log);
+            assertTrue(save(cache, 1, 16));
+            assertEquals(8, axis(cache, 0));
+            assertEquals(16, axis(cache, 1));
+        } finally { PredictionCacheTestFiles.awaitBackgroundClose(); }
+    }
+
+    @Test void aDamagedDatabaseIsReplacedByTheNextProcess() throws Exception {
+        try (var cache = new PredictionDiskCache(directory, 77)) { assertTrue(save(cache, 0, 8)); }
+        finally { PredictionCacheTestFiles.awaitBackgroundClose(); }
+        Path database = directory.resolve(PredictionVoxelStorage.FILE_NAME);
+        byte[] damaged = Files.readAllBytes(database);
+        java.util.Arrays.fill(damaged, 4096, damaged.length, (byte) 0x5a); // The header and the schema stay readable.
+        Files.write(database, damaged);
+        try (var cache = new PredictionDiskCache(directory, 77)) {
+            assertTrue(save(cache, 1, 16));
+            assertEquals("isolated-region", cache.voxelStorageStats().get("backend"));
+            assertEquals(16, axis(cache, 1));
+        } finally { PredictionCacheTestFiles.awaitBackgroundClose(); }
+        try (var store = new PredictionVoxelStorage(directory);
+             var regions = new PredictionRegionStorage(directory, store.regionOnly())) {
+            for (int x = 0; x < 2; x++) {
+                assertNull(store.payload(PredictionDiskCache.Key.voxels(x, 0, 1)));
+                assertNull(regions.read(PredictionDiskCache.Key.voxels(x, 0, 1)));
+            }
+            var bytes = new ByteArrayOutputStream();
+            try (var out = new DeflaterOutputStream(bytes)) { out.write(new byte[64]); }
+            store.write(PredictionDiskCache.Key.voxels(0, 0, 1), bytes.toByteArray());
+            assertArrayEquals(bytes.toByteArray(), store.payload(PredictionDiskCache.Key.voxels(0, 0, 1)));
+        }
+        assertFalse(Files.exists(directory.resolve("voxels.region-only")));
+        assertFalse(Files.exists(directory.resolve("4-fallback-1")));
+    }
+
+    @Test void aCacheThatCannotBeClearedKeepsItsIsolatedRecords() throws Exception {
+        Path held = Files.createDirectories(directory.resolve(PredictionVoxelStorage.FILE_NAME).resolve("held"));
+        try (var cache = new PredictionDiskCache(directory, 77)) { assertTrue(save(cache, 1, 16)); }
+        finally { PredictionCacheTestFiles.awaitBackgroundClose(); }
+        var key = PredictionDiskCache.Key.voxels(1, 0, 1);
+        try (var store = new PredictionVoxelStorage(directory);
+             var regions = new PredictionRegionStorage(directory, store.regionOnly())) {
+            assertFalse(store.canWrite());
+            assertNotNull(regions.read(key));
+        }
+        Files.delete(held);
+        try (var store = new PredictionVoxelStorage(directory);
+             var regions = new PredictionRegionStorage(directory, store.regionOnly())) {
+            assertTrue(store.canWrite());
+            assertNull(regions.read(key));
+        }
+    }
+
+    private static boolean save(PredictionDiskCache cache, int x, int axis) throws Exception {
+        var key = new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, x, 0, 1);
+        try (var lease = cache.lease(PredictionDiskCache.Key.voxels(x, 0, 1))) {
+            return cache.writeVoxelsLater(lease, PredictionVoxelCacheTest.tile(key, axis, true), 3, new byte[32])
+                    .get(10, TimeUnit.SECONDS);
+        }
+    }
+
+    private static int axis(PredictionDiskCache cache, int x) {
+        var key = new PredictionTileManager.PredictionTileKey(Level.OVERWORLD, x, 0, 1);
+        try (var lease = cache.lease(PredictionDiskCache.Key.voxels(x, 0, 1))) {
+            var restored = cache.readVoxels(lease, key, 3, new byte[32]);
+            return restored == null ? 0 : restored.voxels().axis();
+        }
     }
 
     @Test void longPathEmptyDatabaseSurvivesReopenAndHeaderProbe() throws Exception {
