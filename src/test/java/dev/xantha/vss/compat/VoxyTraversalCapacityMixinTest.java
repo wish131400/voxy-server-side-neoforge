@@ -48,7 +48,7 @@ class VoxyTraversalCapacityMixinTest {
         Object tree=null;Class<?> type=null;
         try {
             org.lwjgl.glfw.GLFW.glfwMakeContextCurrent(window);org.lwjgl.opengl.GL.createCapabilities();
-            var fields=java.util.Set.of("topNodeCount","topNode2idxMapping","idx2topNodeMapping","topNodeIds","scratchQueueA","scratchQueueB","nodeManager","SCRATCH");
+            var fields=java.util.Set.of("topNodeCount","topNode2idxMapping","idx2topNodeMapping","topNodeIds","scratchQueueA","scratchQueueB","nodeManager","SCRATCH","rejectedTLNs");
             original.fields.removeIf(f->!fields.contains(f.name)&&!f.name.contains("vss$capacity"));
             original.methods.removeIf(m->!m.name.equals("addTLN")&&!m.name.equals("remTLN")
                     &&!m.name.equals("vss$capacity")&&!java.util.stream.StreamSupport.stream(m.instructions.spliterator(),false)
@@ -79,6 +79,15 @@ class VoxyTraversalCapacityMixinTest {
             VoxyTraversalCapacity.field(type,"nodeManager").set(tree,new VoxyTraversalCapacityTest.Nodes());
             var ids=new it.unimi.dsi.fastutil.ints.Int2IntOpenHashMap();ids.defaultReturnValue(-1);
             VoxyTraversalCapacity.field(type,"topNode2idxMapping").set(tree,ids);
+            // The fixture replaces the constructor. Some remTLN implementations
+            // also consult a rejection set before removing a live node.
+            for (var field : type.getDeclaredFields()) {
+                if (field.getName().equals("rejectedTLNs") &&
+                        field.getType() == it.unimi.dsi.fastutil.ints.IntOpenHashSet.class) {
+                    field.setAccessible(true);
+                    field.set(tree,new it.unimi.dsi.fastutil.ints.IntOpenHashSet());
+                }
+            }
             var manager=new VoxyTraversalCapacity(tree,VoxyCapacityPlan.create(16,0,8192,-64,2031));
             for(var f:type.getDeclaredFields())if(f.getType()==VoxyTraversalCapacity.class){f.setAccessible(true);f.set(tree,manager);}
             var add=type.getDeclaredMethod("addTLN",int.class);add.setAccessible(true);
