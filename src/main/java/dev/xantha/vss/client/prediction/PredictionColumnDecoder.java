@@ -2,7 +2,6 @@ package dev.xantha.vss.client.prediction;
 
 import dev.xantha.vss.client.prediction.PredictionVoxySource.Column;
 import dev.xantha.vss.client.prediction.PredictionVoxySource.Run;
-import java.io.DataInputStream;
 import java.io.IOException;
 import java.util.List;
 import net.minecraft.world.level.block.state.BlockState;
@@ -23,7 +22,7 @@ final class PredictionColumnDecoder {
 
     long bytes() { return bytes + palette.bytes(); }
 
-    Column read(DataInputStream in, String biome, int count) throws IOException {
+    Column read(PredictionRecordInput in, String biome, int count) throws IOException {
         if (count * 3 > triples.length) triples = new int[count * 3];
         int hash = biome.hashCode() * 31 + count;
         for (int j = 0; j < count * 3; j += 3) {

@@ -180,7 +180,7 @@ class PredictionVoxySourceTest {
         var bytes = new java.io.ByteArrayOutputStream();
         var out = new java.io.DataOutputStream(bytes);
         for (int v : new int[]{0,64,0, 1,33,0, 0,64,0, 0,64,1}) out.writeInt(v);
-        var input = new java.io.DataInputStream(new java.io.ByteArrayInputStream(bytes.toByteArray()));
+        var input = new PredictionRecordInput(new java.io.ByteArrayInputStream(bytes.toByteArray()), null);
         var decoder = new PredictionColumnDecoder(4,
                 new net.minecraft.world.level.block.state.BlockState[]{Blocks.STONE.defaultBlockState()});
         var first = decoder.read(input, "test:a", 1);

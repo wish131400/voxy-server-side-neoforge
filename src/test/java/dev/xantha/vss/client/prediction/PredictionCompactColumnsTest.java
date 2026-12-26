@@ -48,7 +48,7 @@ class PredictionCompactColumnsTest {
                 out.writeInt(i);out.writeInt(i+1);out.writeInt(i&1);
             }
         }
-        var in = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()));
+        var in = new PredictionRecordInput(new ByteArrayInputStream(bytes.toByteArray()), null);
         var retained = new ArrayList<PredictionVoxySource.Column>();
         for (int n=0; n<18; n++) {
             runs.clear();
