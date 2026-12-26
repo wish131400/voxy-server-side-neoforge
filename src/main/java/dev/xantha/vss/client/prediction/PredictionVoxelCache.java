@@ -20,7 +20,8 @@ final class PredictionVoxelCache {
     static final int VERSION = 12;
     // Only final templates use this schema. Bump it if placement semantics change.
     static final int CROWNS_ONLY_VERSION = 13;
-    static final int TEMPLATE_VERSION = 19;
+    // Version 20 replants weighted selectors, including on tiles without cities.
+    static final int TEMPLATE_VERSION = 20;
     static boolean templateVersion(int version) {
         return version >= CROWNS_ONLY_VERSION && version <= TEMPLATE_VERSION;
     }

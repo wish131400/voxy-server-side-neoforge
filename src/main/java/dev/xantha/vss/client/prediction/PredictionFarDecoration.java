@@ -423,6 +423,16 @@ final class PredictionFarDecoration {
             }
             return out;
         }
+        var weighted=LithostitchedWeightedSelector.branches(feature.config());
+        if(weighted!=null) {
+            for(var branch:weighted) {
+                var choices=parsePlaced(branch.feature(),depth+1);
+                // Without templates of every tree the group keeps its three samples below, which can lack some of them.
+                if(choices.isEmpty()){out.clear();break;}
+                for(var choice:choices)out.add(new Choice(choice.feature,choice.weight*branch.share(),choice.models,choice.corner));
+            }
+            if(!out.isEmpty())return out;
+        }
         List<Template> models=templates.computeIfAbsent(feature,this::capture);
         return models.isEmpty()?List.of():List.of(new Choice(feature,1,models,true));
     }
