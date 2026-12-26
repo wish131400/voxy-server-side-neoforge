@@ -86,6 +86,7 @@ flowchart TD
 | 客户端网络会话 | `VSSClientNetworking`；接口同步读取，重同步由实现切回客户端线程 | 重连/离开世界复用原清理路径，适配器不复制状态 |
 | 预测 CPU 数据与任务 | `ClientPredictionState` 管维度会话，`PredictionTileManager` 管任务/缓存 | 完成结果须带版本；过期结果丢弃并释放租约/暂存 |
 | 性能审查快照 | `PredictionPerformanceMonitor` 在客户端持有最多 600 条标量快照；`PredictionPerformanceService` 后台读取与服务 | 只观察计数，不修改工作预算；世界/模式变化重建速率基线，后台查询线程不访问 Minecraft 或 GL |
+| Voxy 丢掉区段的列 | `VoxyIngestTracker` 记录，Voxy 的摄取回调在任意线程写入；`LodRequestManager` 在客户端 tick 中读取并重新请求 | 重新交付成功或离开范围后删除；其他维度的列改为从已接收记录中移除；离开世界时清空 |
 | Voxy 真实覆盖 | `StrictLodVisibility` 与现有 Voxy 节点/管线索引 | 只有已确认可绘制的覆盖才能撤销预测；真实覆盖撤销需恢复回退 |
 | GPU 场景、上传与缓冲 | Voxy 渲染系统；VSS 不创建第二套预测 GPU 场景 | 不能让后台线程直接操作 OpenGL，停用/切维度需清理 |
 | 配置对象 | 具体 CONFIG 持有者；加载/显式保存做同步 I/O | 存储器不另缓存，动态调用读取当前配置；坏文件不覆盖 |

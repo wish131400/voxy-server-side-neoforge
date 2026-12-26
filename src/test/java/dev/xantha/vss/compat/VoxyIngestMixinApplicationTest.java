@@ -28,6 +28,12 @@ class VoxyIngestMixinApplicationTest {
                 .anyMatch(i -> i instanceof MethodInsnNode call && call.name.equals("workerDone"))));
         assertTrue(java.util.stream.StreamSupport.stream(body.instructions.spliterator(), false)
                 .anyMatch(i -> i instanceof MethodInsnNode call && call.name.contains("vss$committedIngest")));
+        // A queue with a pending map drops sections, and drops all it still holds when it closes.
+        boolean dropsSections = node.fields.stream().anyMatch(f -> f.name.equals("pending"));
+        for (var reported : java.util.Map.of("offered", "enqueueJob", "discarded", "shutdown").entrySet())
+            assertEquals(dropsSections ? 1 : 0, node.methods.stream().filter(m -> m.name.equals(reported.getValue()))
+                    .flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
+                    .filter(i -> i instanceof MethodInsnNode call && call.name.equals(reported.getKey())).count(), reported.getKey());
         for (MethodNode method : node.methods) {
             new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
         }

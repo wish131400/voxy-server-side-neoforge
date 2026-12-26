@@ -104,28 +104,7 @@ public class VoxyIngestBytecodeTest {
     }
 
     @Test void originalForkEnqueueExecutesTheReal40000NodeCapAndSupersession() throws Throwable {
-        ClassNode node = nativeNode(Objects.requireNonNull(System.getProperty("vss.voxyJar")));
-        assertTrue(StrictVoxyIngestPlugin.instrument(node));
-        MethodNode original = node.methods.stream().filter(m -> m.name.equals("enqueueJob")).findFirst().orElseThrow();
-        ClassNode fixture = fixtureNode();
-        fixture.methods.removeIf(m -> m.name.equals("enqueueJob"));
-        Remapper remapper = new Remapper() {
-            @Override public String map(String name) {
-                if (name.equals(NATIVE)) return FIXTURE;
-                if (name.startsWith(NATIVE + "$")) return FIXTURE + name.substring(NATIVE.length());
-                if (name.equals(WORLD)) return FIXTURE + "$WorldEngine";
-                if (name.equals("me/cortex/voxy/common/thread/Service")) return FIXTURE + "$Service";
-                if (name.equals("me/cortex/voxy/commonImpl/PerfStats")) return FIXTURE + "$PerfStats";
-                if (name.equals("me/cortex/voxy/common/Logger")) return FIXTURE + "$Logger";
-                if (name.startsWith("net/minecraft/")) return "java/lang/Object";
-                return name;
-            }
-        };
-        MethodNode copy = new MethodNode(original.access, original.name, remapper.mapMethodDesc(original.desc), null, null);
-        original.accept(new MethodRemapper(copy, remapper));
-        fixture.methods.add(copy);
-        // Only the enqueue method is replaced with native bytecode. Constructor/worker are fixture resources.
-        Probe p = load(fixture);
+        Probe p = nativeEnqueue();
         p.queued().set(40000);
         Object section = new Object();
         assertTrue(p.offer(section, 5));
@@ -139,7 +118,89 @@ public class VoxyIngestBytecodeTest {
         assertEquals(1, VoxyIngestTracker.taskCount());
     }
 
-    private static Probe fixture() throws Exception {
+    @Test void onlyASectionPushedOutOfTheRealFullQueueIsNotedAndShownOnceVoxyIsIdle() throws Throwable {
+        VoxyIngestTracker.resetWorld();
+        Probe p = nativeEnqueue();
+        p.offer(new Object(), 0);
+        p.offer(new Object(), 0);
+        p.offerNative(new Object(), 1);
+        p.offerNative(new Object(), 1);
+        assertFalse(VoxyIngestTracker.hasEvictedColumns(), "a newer copy only replaced the first one");
+        for (int x = 2; VoxyIngestTracker.pendingColumn(0, 0); x++) assertTrue(p.offerNative(new Object(), x));
+        assertTrue(VoxyIngestTracker.hasEvictedColumns());
+        assertEquals(0, VoxyIngestTracker.evictedColumnsOnceIdle().length);
+        while (p.queued().get() > 0) p.process();
+        assertArrayEquals(new long[] {dev.xantha.vss.common.PositionUtil.packPosition(0, 0)},
+                VoxyIngestTracker.evictedColumnsOnceIdle());
+        VoxyIngestTracker.resetWorld();
+        assertFalse(VoxyIngestTracker.hasEvictedColumns());
+    }
+
+    @Test void aSectionTheRealQueueHasNoRoomForIsNotedAndARefusedOneIsNot() throws Throwable {
+        VoxyIngestTracker.resetWorld();
+        Probe p = nativeEnqueue();
+        assertTrue(p.offer(new Object(), 0));
+        Object service = p.type.getField("service").get(p.instance);
+        service.getClass().getField("fail").setBoolean(service, true);
+        assertFalse(p.offer(new Object(), 1));
+        assertTrue(VoxyIngestTracker.runRawIngest(new Object(), 2, 0, () -> true), "a layout that is not known to do this");
+        assertFalse(VoxyIngestTracker.hasEvictedColumns());
+        int waiting = p.queued().getAndSet(40000);
+        assertTrue(p.offer(new Object(), 5));
+        p.queued().set(waiting);
+        while (p.queued().get() > 0) p.process();
+        assertArrayEquals(new long[] {dev.xantha.vss.common.PositionUtil.packPosition(5, 0)},
+                VoxyIngestTracker.evictedColumnsOnceIdle());
+        VoxyIngestTracker.resetWorld();
+    }
+
+    @Test void whatTheRealQueueStillHoldsWhenItClosesIsNotedAndNothingElse() throws Throwable {
+        VoxyIngestTracker.resetWorld();
+        Probe p = nativeEnqueue();
+        for (int x = 0; x < 3; x++) p.offer(new Object(), x);
+        p.offerNative(new Object(), 3);
+        p.process();
+        p.shutdown();
+        assertEquals(0, p.refs());
+        assertEquals(0, VoxyIngestTracker.pendingTasks());
+        long[] noted = VoxyIngestTracker.evictedColumnsOnceIdle();
+        Arrays.sort(noted);
+        assertArrayEquals(java.util.stream.LongStream.of(1, 2)
+                .map(x -> dev.xantha.vss.common.PositionUtil.packPosition((int) x, 0)).sorted().toArray(), noted);
+        VoxyIngestTracker.resetWorld();
+    }
+
+    /** The fixture with the enqueue and shutdown methods of the installed Voxy in place of its own. */
+    private static Probe nativeEnqueue() throws Exception {
+        ClassNode node = nativeNode(Objects.requireNonNull(System.getProperty("vss.voxyJar")));
+        assertTrue(StrictVoxyIngestPlugin.instrument(node));
+        ClassNode fixture = fixtureNode();
+        assertTrue(StrictVoxyIngestPlugin.instrument(fixture));
+        Remapper remapper = new Remapper() {
+            @Override public String map(String name) {
+                if (name.equals(NATIVE)) return FIXTURE;
+                if (name.startsWith(NATIVE + "$")) return FIXTURE + name.substring(NATIVE.length());
+                if (name.equals(WORLD)) return FIXTURE + "$WorldEngine";
+                if (name.equals("me/cortex/voxy/common/thread/Service")) return FIXTURE + "$Service";
+                if (name.equals("me/cortex/voxy/commonImpl/PerfStats")) return FIXTURE + "$PerfStats";
+                if (name.equals("me/cortex/voxy/common/Logger")) return FIXTURE + "$Logger";
+                if (name.startsWith("net/minecraft/")) return "java/lang/Object";
+                return name;
+            }
+        };
+        for (String name : List.of("enqueueJob", "shutdown")) {
+            MethodNode original = node.methods.stream().filter(m -> m.name.equals(name)).findFirst().orElseThrow();
+            MethodNode copy = new MethodNode(original.access, original.name, remapper.mapMethodDesc(original.desc), null, null);
+            original.accept(new MethodRemapper(copy, remapper));
+            fixture.methods.removeIf(m -> m.name.equals(name));
+            fixture.methods.add(copy);
+        }
+        // Only these methods are replaced with native bytecode. Constructor/worker are fixture resources.
+        return load(fixture);
+    }
+
+    /** The small queue with VSS's hooks woven in as in the game. It holds two sections; one more evicts the oldest. */
+    static Probe fixture() throws Exception {
         ClassNode node = fixtureNode();
         assertTrue(StrictVoxyIngestPlugin.instrument(node));
         return load(node);
@@ -194,7 +255,7 @@ public class VoxyIngestBytecodeTest {
         for (MethodNode m : node.methods) {
             String name = m.name.equals("vss$processTrackedIngestBody") ? "processJob" : m.name;
             if (m.name.equals("processJob") && node.methods.stream().anyMatch(x -> x.name.equals("vss$processTrackedIngestBody"))) continue;
-            if (!Set.of("processJob", "enqueueJob", "rawIngest0").contains(name)) continue;
+            if (!Set.of("processJob", "enqueueJob", "rawIngest0", "shutdown").contains(name)) continue;
             List<String> calls = new ArrayList<>();
             for (var insn : m.instructions) {
                 if (insn instanceof MethodInsnNode call && !call.owner.equals(TRACKER))
@@ -217,7 +278,7 @@ public class VoxyIngestBytecodeTest {
 
     private static void verifyTransformedMethods(ClassNode node) throws Exception {
         for (MethodNode method : node.methods) {
-            if (!Set.of("processJob", "vss$processTrackedIngestBody", "enqueueJob", "rawIngest0")
+            if (!Set.of("processJob", "vss$processTrackedIngestBody", "enqueueJob", "rawIngest0", "shutdown")
                     .contains(method.name)) continue;
             try {
                 new Analyzer<>(new BasicVerifier()).analyze(node.name, method);
@@ -228,7 +289,7 @@ public class VoxyIngestBytecodeTest {
         }
     }
 
-    private static final class Probe {
+    static final class Probe {
         final Class<?> type, worldType, taskType;
         final Object instance, world;
         Probe(Class<?> type) throws Exception {
@@ -239,13 +300,15 @@ public class VoxyIngestBytecodeTest {
             world = worldType.getConstructor().newInstance();
         }
         boolean offer(Object section, int x) throws Throwable {
+            return VoxyIngestTracker.runRawIngest(section, x, 0, () -> offerNative(section, x));
+        }
+        /** A section Voxy takes from a loaded chunk by itself. */
+        boolean offerNative(Object section, int x) throws Throwable {
             Object task = taskType.getConstructors()[0].newInstance(x, 0, 0, world, null, section, null, null);
             var method = type.getDeclaredMethod("enqueueJob", worldType, taskType);
             method.setAccessible(true);
-            return VoxyIngestTracker.runRawIngest(section, x, 0, () -> {
-                try { return (boolean) method.invoke(instance, world, task); }
-                catch (InvocationTargetException e) { throw e.getCause(); }
-            });
+            try { return (boolean) method.invoke(instance, world, task); }
+            catch (InvocationTargetException e) { throw e.getCause(); }
         }
         void process() throws Throwable {
             try { type.getMethod("processJob").invoke(instance); }
@@ -254,6 +317,8 @@ public class VoxyIngestBytecodeTest {
         java.util.concurrent.atomic.AtomicInteger queued() throws Exception {
             return (java.util.concurrent.atomic.AtomicInteger) type.getField("queuedNodes").get(instance);
         }
+        /** What /voxy reload and turning Voxy off do to the queue. */
+        void shutdown() throws Exception { type.getMethod("shutdown").invoke(instance); }
         int refs() throws Exception { return worldType.getField("refs").getInt(world); }
     }
 }
