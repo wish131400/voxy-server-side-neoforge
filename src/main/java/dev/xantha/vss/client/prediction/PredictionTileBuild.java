@@ -417,7 +417,7 @@ final class PredictionTileBuild implements Runnable {
             PredictionParentLod.Input parentSource = !cacheOnly && !diskHit
                     ? owner.parentInput(key, cellAxis, tileLayout) : null;
             if (parentSource != null) requireCurrent();
-            derivedParent = parentSource == null ? null : PredictionParentLod.reduce(parentSource);
+            derivedParent = parentSource == null ? null : PredictionParentLod.reduce(parentSource, owner.sampler());
             if (derivedParent != null) batch = derivedParent.samples();
             requireCurrent();
             preview = cellAxis < tileLayout.cellAxis(key.lod());
