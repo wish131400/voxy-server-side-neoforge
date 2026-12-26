@@ -28,7 +28,7 @@ allprojects {
             include '**/VoxyRenderAccessTest.class', '**/StrictVoxyPipelineTest.class', '**/StrictVoxyNodeIndexTest.class'
             include '**/VoxyPredictionCapabilitiesTest.class'
             include '**/VoxyIngestMixinApplicationTest.class'
-            include '**/VoxyNeighborVariantMixinTest.class'
+            include '**/VoxyNeighborVariantMixinTest.class', '**/VoxyRootOrderMixinTest.class'
             include '**/PredictionFeatureMemoryTest.class', '**/PredictionVoxyPreparationTest.class', '**/VoxyNativeFaceContractTest.class'
             include '**/StrictIngestCompletionTest.class', '**/VoxyCompatIngestHookTest.class', '**/VoxyIngestControlTest.class'
             forkEvery = 1
@@ -74,6 +74,7 @@ allprojects {
                     include '**/VoxyFluidSurfaceTest.class'
                     include '**/VoxyPredictionMixinApplicationTest.class', '**/VoxyPredictionCapabilitiesTest.class', '**/VoxyIngestMixinApplicationTest.class'
                     include '**/VoxyNativeFaceContractTest.class', '**/VoxyRenderPipelineMixinApplicationTest.class', '**/PredictionIrisHookTest.class'
+                    include '**/VoxyRootOrderMixinTest.class'
                     forkEvery = 1
                     maxHeapSize = '2G'
                     systemProperty 'vss.voxyJar', project.file(row.jar).absolutePath
