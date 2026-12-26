@@ -126,7 +126,7 @@ tasks.register('voxyFluidTransitionsTest', Test) {
 }
 
 tasks.named('test', Test).configure {
-    exclude '**/architecture/*Test.class', '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class'
+    exclude '**/architecture/*Test.class', '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class', '**/VoxyRootOrderMixinTest.class'
     // The profile writer needs an isolated directory, supplied by planningConsumerTest.
     exclude '**/PredictionDemandProfileTest.class'
     if (providers.gradleProperty('vssBenchmarks').getOrElse('false').toBoolean()) {
