@@ -832,7 +832,11 @@ public class ClientTerrainSampler implements AutoCloseable {
 
     boolean snowAt(int index, net.minecraft.core.BlockPos pos) {
         var holder = cacheBiomeHolder(index);
-        return holder != null && holder.value().getPrecipitationAt(pos) == Biome.Precipitation.SNOW;
+        if (holder == null) return false;
+        // Prediction describes generated terrain. Live precipitation can be
+        // redirected to a season or a world that the prediction holder never joined.
+        var biome = holder.value();
+        return biome.getModifiedClimateSettings().hasPrecipitation() && biome.coldEnoughToSnow(pos);
     }
 
     public int seaLevel() {
