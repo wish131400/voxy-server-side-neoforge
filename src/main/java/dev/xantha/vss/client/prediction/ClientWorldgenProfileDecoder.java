@@ -178,7 +178,8 @@ final class ClientWorldgenProfileDecoder {
                                 + ": generator supplied no reproducible snapshot (" + profile.generatorType() + ")");
                         continue;
                     }
-                    String unsupported = PredictionWorldgenCapabilities.rejection(generatorRoot);
+                    String unsupported = PredictionWorldgenCapabilities.rejection(generatorRoot, registryRoot,
+                            profile.levelKey().equals(Level.OVERWORLD));
                     if (unsupported != null) {
                         VSSLogger.warn("VSS prediction unavailable for " + profile.dimension() + ": " + unsupported);
                         continue;

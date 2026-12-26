@@ -11,6 +11,10 @@ The adapter targets https://github.com/ETcodehome/FreeTerraForged.
 - `reterraforged-0.0.6005-neoforge-1.21.1.jar`, tag `1.21.1_V0.0.6005`.
 - `ftf-unstable-1.0.0015+mc1.21.1-neoforge.jar` through
   `ftf-unstable-1.0.0023+mc1.21.1-neoforge.jar`; all nine builds are checked individually.
+- `reterraforged-0.0.8.jar`, `0.0.9`, `0.0.9.1`, `0.0.10` and `0.0.11` from
+  https://github.com/Campione01/ReterraForged, with `hydrologyMode` `FLAT` only.
+  A `REALISTIC` Overworld is refused with one log line. The 0.0.8 JAR was built from
+  its tag `v0.0.8` and not compared with the published file.
 
 The upstream releases page groups the stable `1.0.0` release and rolling
 `1.21.1_unstable-latest` release separately. The latter retains multiple numbered
@@ -19,7 +23,7 @@ checks use the actual numbered NeoForge JARs rather than assuming that the rolli
 tag's source matches every asset.
 
 These are tested in isolated JVMs against the actual release JARs. Other releases,
-ReTerraForged forks and combinations of terrain mods are not covered by this
+other ReTerraForged forks and combinations of terrain mods are not covered by this
 version claim. The shared adapter is also synchronized into VSS Forge 1.20.1;
 these upstream NeoForge 1.21.1 artifacts cannot run on Forge 1.20.1.
 
@@ -103,6 +107,13 @@ spawn-search state restores FTF's own `WORLD_ORIGIN` / `BlockPos.ZERO` default;
 an existing source search is copied unchanged. This fixes prediction initialization
 failing with `NullPointerException: spawnSearch`. See the
 [repair record](freeterraforged-spawn-context-20261102.md).
+
+For each ReTerraForged release from 0.0.8, `LegacyRtfRuntimeTest` initializes the
+released RandomState fields from snapshot registries and compares density with a
+context the release builds itself. `RtfFeaturePlacementTest` applies its released
+feature Mixins and grows trees on prediction levels.
+`FreeTerraForgedFilterEquivalenceTest`, a program with its own `main`, compares
+every cell field of 64 tiles with the released Java filters.
 
 Server snapshot tests cover both namespaces, absent presets and missing runtime
 dependencies. Java sampler/compiler regressions run on both VSS loaders. The

@@ -10,6 +10,22 @@ class PredictionWorldgenCapabilitiesTest {
         assertTrue(PredictionWorldgenCapabilities.nativeTerrainRejection(root, new com.google.gson.JsonObject()).contains("UltraTerraForged"));
     }
 
+    @Test void reTerraForgedIsPredictedWithFlatRiversOnlyAndNoOtherLevelOrVariantIsRefused() {
+        var root = JsonParser.parseString("{\"settings\":{},\"biome_source\":{},\"vss_freeterraforged_variant\":\"reterraforged\"}").getAsJsonObject();
+        String preset = "{\"custom_registries\":{\"%s:worldgen/preset\":{\"%s:preset\":{\"rivers\":{%s}}}}}";
+        var realistic = JsonParser.parseString(preset.formatted("reterraforged", "reterraforged", "\"hydrologyMode\":\"REALISTIC\"")).getAsJsonObject();
+        assertEquals("ReTerraForged's hydrologyMode REALISTIC is not supported yet, only FLAT is",
+                PredictionWorldgenCapabilities.rejection(root, realistic, true));
+        assertNull(PredictionWorldgenCapabilities.rejection(root, realistic, false), "the Nether has no rivers of ReTerraForged");
+        for (String rivers : new String[]{"\"hydrologyMode\":\"FLAT\"", ""}) assertNull(PredictionWorldgenCapabilities.rejection(root,
+                JsonParser.parseString(preset.formatted("reterraforged", "reterraforged", rivers)).getAsJsonObject(), true), rivers);
+        assertNull(PredictionWorldgenCapabilities.rejection(root, new com.google.gson.JsonObject(), true));
+        root.addProperty("vss_freeterraforged_variant", "freeterraforged");
+        assertNull(PredictionWorldgenCapabilities.rejection(root, realistic, true));
+        root.addProperty("vss_unsupported_reason", "region context");
+        assertEquals("region context", PredictionWorldgenCapabilities.rejection(root, realistic, true));
+    }
+
     @Test void sourceAndJavaOnlyPlansCannotAccidentallyUseTheRustGraph() {
         var root = JsonParser.parseString("{\"settings\":{},\"biome_source\":{\"type\":\"minecraft:fixed\"}}").getAsJsonObject();
         var plan = dev.xantha.vss.common.worldgen.TerrainPredictionPlan.noise("example:java_context", 1, false);

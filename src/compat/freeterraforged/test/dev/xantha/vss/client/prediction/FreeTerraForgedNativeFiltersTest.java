@@ -66,7 +66,17 @@ class FreeTerraForgedNativeFiltersTest {
         try (var in = getClass().getResourceAsStream("/dev/xantha/vss/mixin/client/FreeTerraForgedPredictionFiltersMixin.class")) {
             new org.objectweb.asm.ClassReader(in).accept(mixin, 0);
         }
-        int matches = 0;
+        String tile = "L" + variant.worldgenClass("densityfunction.tile.Tile").replace('.', '/') + ";";
+        var expected = new java.util.HashSet<String>();
+        expected.add("apply(" + tile + "Z)V");
+        if (variant == FreeTerraForgedVariant.LEGACY) {
+            for (var method : target.methods) {
+                String entry = method.name + method.desc;
+                if (entry.equals("apply(" + tile + "ZLjava/lang/Runnable;)V")
+                        || entry.equals("reapplyRequiredFilters(" + tile + ")V")) expected.add(entry);
+            }
+        }
+        var matches = new java.util.ArrayList<String>();
         for (var method : mixin.methods) {
             if (method.visibleAnnotations == null) continue;
             for (var a : method.visibleAnnotations) {
@@ -75,13 +85,14 @@ class FreeTerraForgedNativeFiltersTest {
                 for (int i = 0; i < a.values.size(); i += 2) values.put((String) a.values.get(i), a.values.get(i + 1));
                 var selectors = (java.util.List<?>) values.get("method");
                 for (Object selector : selectors) {
-                    matches += (int) target.methods.stream().filter(m -> selector.equals(m.name + m.desc)).count();
+                    target.methods.stream().map(m -> m.name + m.desc).filter(selector::equals).forEach(matches::add);
                 }
                 assertEquals(true, values.get("cancellable"));
                 assertEquals(false, values.get("remap"));
             }
         }
-        assertEquals(1, matches);
+        assertEquals(expected, new java.util.HashSet<>(matches));
+        assertEquals(expected.size(), matches.size());
     }
 
     @Test void completePipelineMatchesReleasedTileFilters() throws Throwable {

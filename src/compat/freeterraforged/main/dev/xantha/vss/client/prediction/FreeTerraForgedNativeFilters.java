@@ -40,11 +40,15 @@ public final class FreeTerraForgedNativeFilters {
     }
 
     public static boolean apply(Object filters, Object tile, boolean optional) {
+        return apply(filters, tile, optional, null);
+    }
+
+    public static boolean apply(Object filters, Object tile, boolean optional, Runnable finishTerrain) {
         Binding binding = BINDINGS.get(filters);
         if (binding == null) return false;
         try {
             var options = binding.options.deepCopy(); options.addProperty("optional", optional);
-            binding.access.apply(tile, options);
+            binding.access.apply(tile, options, finishTerrain);
             return true;
         } catch (RuntimeException | Error error) { throw error; }
         catch (Throwable failure) { throw new IllegalStateException("FreeTerraForged native prediction filters failed", failure); }
@@ -125,6 +129,10 @@ public final class FreeTerraForgedNativeFilters {
             absent = lookup.unreflect(cell.getMethod("isAbsent")).asType(MethodType.methodType(boolean.class, Object.class));
         }
         void apply(Object tile, JsonObject options) throws Throwable {
+            apply(tile, options, null);
+        }
+
+        private void apply(Object tile, JsonObject options, Runnable finishTerrain) throws Throwable {
             Object size = filterable.getMethod("getBlockSize").invoke(tile);
             int total = (int) size.getClass().getMethod("total").invoke(size);
             Object[] cells = (Object[]) filterable.getMethod("getBacking").invoke(tile);
@@ -136,6 +144,25 @@ public final class FreeTerraForgedNativeFilters {
             doc.addProperty("block_z", (int) filterable.getMethod("getBlockZ").invoke(tile));
             ByteBuffer data = org.lwjgl.system.MemoryUtil.memAlloc(cells.length * 36).order(ByteOrder.LITTLE_ENDIAN);
             try {
+                if (finishTerrain != null) {
+                    if (doc.get("optional").getAsBoolean()) {
+                        // ABI 6 always computes steepness and beach. Keep those scratch results
+                        // private: the callback must see only erosion and smoothing.
+                        JsonObject before = doc.deepCopy();
+                        before.addProperty("noise_correction", false);
+                        runPass(cells, data, before, true);
+                        // Keep optional=true for noise correction, without repeating either filter.
+                        doc.addProperty("droplets_per_chunk", 0);
+                        doc.addProperty("smoothing_iterations", 0);
+                    }
+                    finishTerrain.run();
+                    data.clear();
+                }
+                runPass(cells, data, doc, false);
+            } finally { org.lwjgl.system.MemoryUtil.memFree(data); }
+        }
+
+        private void runPass(Object[] cells, ByteBuffer data, JsonObject doc, boolean optionalOnly) throws Throwable {
             for (Object cell : cells) {
                 Object t = (Object) terrain.invokeExact(cell);
                 for (int i = 0; i < 8; i++) data.putFloat(i == 4 ? (float) erosionModifier.invokeExact(t) : (float) getters[i].invokeExact(cell));
@@ -145,11 +172,11 @@ public final class FreeTerraForgedNativeFilters {
                         | ((Object) delegate.invokeExact(t) == beachCategory ? 32 : 0));
             }
             RustWorldgenBackend.freeTerraForgedFilters(data, doc.toString());
+            int fields = optionalOnly ? 3 : 4;
             for (int i = 0; i < cells.length; i++) {
-                for (int field = 0; field < 4; field++) setters[field].invokeExact(cells[i], data.getFloat(i * 36 + field * 4));
-                if ((data.getInt(i * 36 + 32) & 256) != 0) setTerrain.invokeExact(cells[i], beachTerrain);
+                for (int field = 0; field < fields; field++) setters[field].invokeExact(cells[i], data.getFloat(i * 36 + field * 4));
+                if (!optionalOnly && (data.getInt(i * 36 + 32) & 256) != 0) setTerrain.invokeExact(cells[i], beachTerrain);
             }
-            } finally { org.lwjgl.system.MemoryUtil.memFree(data); }
         }
     }
 

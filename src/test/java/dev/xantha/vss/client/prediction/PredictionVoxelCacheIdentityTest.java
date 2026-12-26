@@ -45,6 +45,13 @@ class PredictionVoxelCacheIdentityTest {
         assertSame(b, WorldgenRegistryTags.cacheView(b));
     }
 
+    @Test void reTerraForgedRecordsAreFoundAgainByContent() {
+        String world = "{\"vss_original_stages\":{},\"vss_freeterraforged_variant\":\"reterraforged\"," + GENERATOR.substring(1);
+        var registries = new JsonObject();
+        registries.add("registry_tags", new JsonObject());
+        assertArrayEquals(identity(world, 1, registries, ""), identity(world, 2, registries, ""));
+    }
+
     @Test void incompleteOrFallbackNamespacesRetainTransportFingerprint() {
         var legacy = new JsonObject();
         assertFalse(Arrays.equals(identity(GENERATOR, 1, legacy, ""), identity(GENERATOR, 2, legacy, "")));

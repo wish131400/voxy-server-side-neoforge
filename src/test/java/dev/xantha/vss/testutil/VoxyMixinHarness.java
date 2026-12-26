@@ -68,6 +68,11 @@ public final class VoxyMixinHarness extends MixinServiceAbstract implements ICla
         return transformer.transformClass(MixinEnvironment.getCurrentEnvironment(), name, bytes);
     }
 
+    /** The merged copy of an applied mixin's inner class, which only the transformer has. Null for any other name. */
+    public byte[] generate(String name) {
+        return transformer.generateClass(MixinEnvironment.getCurrentEnvironment(), name);
+    }
+
     /** A host mod's own configuration applied beside the VSS one, such as the mixin a VSS patch repairs. */
     public VoxyMixinHarness addConfiguration(String name, String json) {
         if (transformer != null) throw new IllegalStateException("Mixin already prepared");

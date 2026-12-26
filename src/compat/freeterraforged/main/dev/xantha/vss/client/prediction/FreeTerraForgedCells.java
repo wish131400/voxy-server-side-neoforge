@@ -10,6 +10,9 @@ final class FreeTerraForgedCells implements AutoCloseable {
     private final Object context, cache;
     private final MethodHandle provide, lookup;
     private final boolean tiled;
+    private static final class Column { int x, z; Object cell; }
+    /** The last cell of each thread, where a tile unpacks a new one for every lookup. Null where a lookup returns the tile's own. */
+    private final ThreadLocal<Column> unpacked;
     private final java.util.concurrent.atomic.LongAdder storageReads = new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder storageNanos = new java.util.concurrent.atomic.LongAdder();
 
@@ -50,6 +53,18 @@ final class FreeTerraForgedCells implements AutoCloseable {
                 : handles.unreflect(loader.loadClass(prefix + "cell.filter.ChunkFilterGrid")
                     .getMethod("getPaddedCell", method.getReturnType(), int.class, int.class)))
                 .asType(MethodType.methodType(Object.class, Object.class, int.class, int.class));
+        unpacked = tiled && unpacks(method.getReturnType()) ? ThreadLocal.withInitial(Column::new) : null;
+    }
+
+    /** RTF tells readers to fill a cell of their own where it keeps finished tiles packed. */
+    private static boolean unpacks(Class<?> tile) throws NoSuchMethodException {
+        Class<?> cell = tile.getMethod("lookup", int.class, int.class).getReturnType();
+        try {
+            tile.getMethod("read", int.class, int.class, cell);
+            return true;
+        } catch (NoSuchMethodException whole) {
+            return false;
+        }
     }
 
     boolean tiled() { return tiled; }
@@ -99,16 +114,47 @@ final class FreeTerraForgedCells implements AutoCloseable {
         }
     }
 
+    /** What {@link #cellAt} does for a caller that only needs the column's terrain to be there: no cell is unpacked for it. */
+    void load(int x, int z) {
+        if (!tiled) {
+            cellAt(x, z);
+            return;
+        }
+        try { readStorage(x, z); }
+        catch (RuntimeException | Error failure) { throw failure; }
+        catch (Throwable failure) { throw new IllegalStateException("FreeTerraForged filtered cell query failed", failure); }
+    }
+
     Object cellAt(int x, int z) {
         try {
             Object storage = storageAt(x, z);
-            return (Object) lookup.invokeExact(storage, tiled ? x : x & 15, tiled ? z : z & 15);
+            Column last = unpacked == null ? null : unpacked.get();
+            // After the storage was asked: a read that has to wait must not be answered from here.
+            if (last != null && last.cell != null && last.x == x && last.z == z) return last.cell;
+            Object cell = (Object) lookup.invokeExact(storage, tiled ? x : x & 15, tiled ? z : z & 15);
+            if (last != null) {
+                last.x = x;
+                last.z = z;
+                last.cell = cell;
+            }
+            return cell;
         } catch (RuntimeException | Error failure) { throw failure; }
         catch (Throwable failure) { throw new IllegalStateException("FreeTerraForged filtered cell query failed", failure); }
     }
 
     @Override public void close() throws ReflectiveOperationException {
-        if (tiled) FreeTerraForgedCompat.releaseTileCache(cache);
-        else context.getClass().getMethod("close").invoke(context);
+        if (tiled) {
+            if (FreeTerraForgedVariant.fromClass(context.getClass()) == FreeTerraForgedVariant.LEGACY) {
+                // Overlay-aware RTF owns a generator lease in addition to the tile cache.
+                try {
+                    context.getClass().getMethod("fluvialOverlay");
+                    context.getClass().getMethod("close").invoke(context);
+                    return;
+                } catch (NoSuchMethodException legacy) {
+                    // Earlier releases expose only the original tile-cache lifecycle.
+                }
+            }
+            FreeTerraForgedCompat.releaseTileCache(cache);
+        } else context.getClass().getMethod("close").invoke(context);
     }
 }
