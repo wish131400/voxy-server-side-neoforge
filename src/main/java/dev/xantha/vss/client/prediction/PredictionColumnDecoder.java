@@ -11,18 +11,17 @@ import net.minecraft.world.level.block.state.BlockState;
 final class PredictionColumnDecoder {
     private final BlockState[] states;
     private final Column[] table;
-    private final Run[] recent;
+    private final PredictionVoxyColumns.Palette palette = new PredictionVoxyColumns.Palette();
     private int[] triples = new int[48];
-    private long bytes;
+    private final long bytes;
 
     PredictionColumnDecoder(int cells, BlockState[] states) {
         this.states = states;
         table = new Column[Integer.highestOneBit(cells) * 4];
-        recent = new Run[Math.min(4096, table.length)];
         bytes = 256L + 8L * cells;
     }
 
-    long bytes() { return bytes; }
+    long bytes() { return bytes + palette.bytes(); }
 
     Column read(DataInputStream in, String biome, int count) throws IOException {
         if (count * 3 > triples.length) triples = new int[count * 3];
@@ -41,19 +40,7 @@ final class PredictionColumnDecoder {
             if (biome.equals(candidate.biome()) && matches(candidate.runs(), count)) return candidate;
             slot = (slot + 1) & (table.length - 1);
         }
-        Run[] runs = new Run[count];
-        for (int i = 0; i < count; i++) {
-            int bottom = triples[i * 3], top = triples[i * 3 + 1], id = triples[i * 3 + 2];
-            int index = mix((bottom * 31 + top) * 31 + id) & (recent.length - 1);
-            Run run = recent[index];
-            if (run == null || run.bottom() != bottom || run.top() != top || run.state() != states[id]) {
-                recent[index] = run = new Run(bottom, top, states[id]);
-                bytes += 40;
-            }
-            runs[i] = run;
-        }
-        bytes += 64L + 8L * count;
-        return table[slot] = new Column(List.of(runs), biome);
+        return table[slot] = new Column(palette.decode(triples, count, states), biome);
     }
 
     private boolean matches(List<Run> runs, int count) {

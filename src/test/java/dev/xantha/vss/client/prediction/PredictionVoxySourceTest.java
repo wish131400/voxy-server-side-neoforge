@@ -305,8 +305,12 @@ class PredictionVoxySourceTest {
         var rebuilt=PredictionVoxySource.build(key,samples,grid,step,sampler,PredictionVegetation.Tile.EMPTY,null);
         assertArrayEquals(rebuilt.columns(),reused.columns());
         assertEquals(rebuilt.bytes(),reused.bytes());
-        for(int i=0;i<axis*axis;i++)if(i!=axis+2)assertSame(before.columns()[i],reused.columns()[i]);
+        for(int i=0;i<axis*axis;i++)if(i!=axis+2)assertEquals(before.columns()[i],reused.columns()[i]);
         assertNotEquals(before.columns()[axis+2],reused.columns()[axis+2]);
+        // Only the reuse path can carry this marker; a rebuilt column takes its biome from the sampler.
+        before.columns()[0]=new PredictionVoxySource.Column(before.columns()[0].runs(),"test:kept");
+        var marked=PredictionVoxySource.build(key,samples,grid,step,sampler,PredictionVegetation.Tile.EMPTY,null,false,before,previous);
+        assertEquals("test:kept",marked.columns()[0].biome());
     }
 
     @Test void relocatedHorizonProvesOldPredictionAbsentBeforeDeferredCpuRetirement() {

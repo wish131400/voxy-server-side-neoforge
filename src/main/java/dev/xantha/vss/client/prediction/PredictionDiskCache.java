@@ -544,6 +544,7 @@ final class PredictionDiskCache implements AutoCloseable {
             for (int i = 0; i < biomeCount; i++) biomes[i] = mappings.biomeId(input.readUTF());
         }
         ClientColumnSample[] samples = new ClientColumnSample[size];
+        int[] intervals = new int[0];
         for (int i = 0; i < size; i++) {
             int y = input.readInt(), fluidY = input.readInt(), biome = input.readInt();
             biome = biomes != null ? biomes[index(biome, biomes.length)]
@@ -556,13 +557,14 @@ final class PredictionDiskCache implements AutoCloseable {
             PredictionColumnVolume volume = null;
             if (version >= 3 && input.readBoolean()) {
                 int runs = bounded(input.readInt(), PredictionColumnVolume.MAX_RUNS);
-                int[] intervals = new int[runs * 4];
-                for (int r = 0; r < intervals.length; r += 4) {
+                int words = runs * 4;
+                if (intervals.length < words) intervals = new int[words];
+                for (int r = 0; r < words; r += 4) {
                     intervals[r] = input.readInt(); intervals[r + 1] = input.readInt();
                     intervals[r + 2] = palette[index(input.readInt(), palette.length)];
                     intervals[r + 3] = input.readUnsignedByte();
                 }
-                volume = PredictionColumnVolume.takeDecoded(intervals);
+                volume = words == 0 ? PredictionColumnVolume.empty() : new PredictionColumnVolume(intervals, words);
             }
             samples[i] = new ClientColumnSample(y, fluidY, biome, top, structure, tree, density, height, fluid, flags,
                     ground, under, deep, bottom, lowerTop, lowerBottom, floor, volume);
