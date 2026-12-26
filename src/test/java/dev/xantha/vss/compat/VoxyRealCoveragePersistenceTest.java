@@ -78,6 +78,43 @@ class VoxyRealCoveragePersistenceTest {
         assertTrue(VoxyRealCoveragePersistence.contains(reopened.engine, 0, 0, 0, 0));
     }
 
+    @Test void firstSavedProofRemovesOnlyThisWorldsLossyFolder() throws Exception {
+        Path world = directory.resolve("world"), lossy = world.resolve("vss-real-coverage-v1");
+        Path similar = world.resolve("vss-real-coverage-v10/a.bin"), other = directory.resolve("other/vss-real-coverage-v1/a.bin");
+        for (Path file : List.of(lossy.resolve("nested/id/0_0_0_0.bin"), lossy.resolve("id/0_0_0_0.bin"), similar, other)) {
+            Files.createDirectories(file.getParent()); Files.write(file, new byte[]{1});
+        }
+        Session source = new Session(new Object(), new Object());
+        VoxyRealCoveragePersistence.register(source.storage, world.resolve("vss-real-coverage-v2"), "world");
+        assertTrue(VoxyRealCoveragePersistence.bind(source.engine, source.storage));
+        VoxyRealCoveragePersistence.committed(source.engine, 0, 0, 0);
+        image(source, 0, 0, 0, 0, image(1), true, false);
+        assertTrue(Files.exists(lossy), "a failed native save must not count as the new folder");
+        image(source, 0, 0, 0, 0, image(1), true, true);
+        for (long end = System.nanoTime() + 10_000_000_000L; Files.exists(lossy) && System.nanoTime() < end;) Thread.sleep(5);
+        assertFalse(Files.exists(lossy));
+        assertTrue(Files.exists(world.resolve("vss-real-coverage-v2")));
+        assertTrue(Files.exists(similar)); assertTrue(Files.exists(other));
+    }
+
+    @Test void lossyFolderThatIsOrContainsALinkIsLeftUntouched() throws Exception {
+        Path target = Files.createDirectories(directory.resolve("target")), kept = Files.write(target.resolve("kept"), new byte[]{1});
+        Path folder = Files.createDirectories(directory.resolve("folder")), file = Files.write(folder.resolve("a.bin"), new byte[]{1});
+        for (Path link : List.of(directory.resolve("vss-real-coverage-v1"), folder.resolve("z"))) {
+            link(link, target);
+            try {
+                assertThrows(java.io.IOException.class, () -> VoxyObsoleteCoverage.remove(link.startsWith(folder) ? folder : link));
+                assertTrue(Files.exists(link)); assertTrue(Files.exists(kept)); assertTrue(Files.exists(file));
+            } finally { Files.deleteIfExists(link); }
+        }
+    }
+    /** A junction needs no privilege on Windows, and Java reports it as a directory. */
+    private static void link(Path link, Path target) throws Exception {
+        if (!System.getProperty("os.name").startsWith("Windows")) { Files.createSymbolicLink(link, target); return; }
+        assertEquals(0, new ProcessBuilder("cmd", "/c", "mklink", "/J", link.toString(), target.toString())
+                .redirectOutput(ProcessBuilder.Redirect.DISCARD).redirectError(ProcessBuilder.Redirect.DISCARD).start().waitFor());
+    }
+
     @Test void stagedBatchesReleaseStripeLocksBeforeCollectingAnotherSection() throws Exception {
         Session source = session("unlocked-batch");
         VoxyRealCoveragePersistence.committed(source.engine, 0, 0, 0);

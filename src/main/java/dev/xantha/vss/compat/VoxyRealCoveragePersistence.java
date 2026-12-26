@@ -33,11 +33,15 @@ public final class VoxyRealCoveragePersistence {
     private static final ThreadLocal<Token> ACTIVE = new ThreadLocal<>();
     private static final long MAGIC = 0x5653535243500001L;
     private static final int MAX_RECORD = 8192, MAX_REGIONS = 16;
+    // v1 proofs may claim cubes that an out-of-order save had removed from the native image. They are never read again;
+    // ClientLodPresenceCache.FILE_VERSION 7 requests the same columns once more.
+    private static final String DIRECTORY = "vss-real-coverage-v2", LOSSY_DIRECTORY = "vss-real-coverage-v1";
 
     private VoxyRealCoveragePersistence() { }
 
     /** Called at native client storage creation, before WorldEngine loads any sections. */
     public static void register(Object storage, Object instance, Object identifier) {
+        VoxyStorageRun.opened(storage);
         try {
             Object base;
             try { base = instance.getClass().getMethod("getStorageBasePath").invoke(instance); }
@@ -47,7 +51,7 @@ public final class VoxyRealCoveragePersistence {
             String identity = path.toAbsolutePath().normalize() + "|" + world + "|"
                     + field(identifier, "key") + "|" + field(identifier, "dimension") + "|"
                     + field(identifier, "biomeSeed");
-            register(storage, path.resolve(world).resolve("vss-real-coverage-v1"), identity);
+            register(storage, path.resolve(world).resolve(DIRECTORY), identity);
         } catch (ReflectiveOperationException | RuntimeException failure) {
             VSSLogger.warn("VSS real coverage storage identity unavailable: " + failure.getClass().getSimpleName());
         }
@@ -193,7 +197,7 @@ public final class VoxyRealCoveragePersistence {
             if (success && token.hash != null) {
                 if (token.saving) {
                     if (token.mask != null && !token.mask.isEmpty())
-                        token.state.region(token.key).append(new Proof(token.key, token.length, token.hash, token.mask));
+                        token.state.append(new Proof(token.key, token.length, token.hash, token.mask));
                 } else {
                     Proof proof = token.proof;
                     if (token.binding.generation == generation && proof != null && proof.length == token.length && MessageDigest.isEqual(proof.hash, token.hash)) {
@@ -259,6 +263,7 @@ public final class VoxyRealCoveragePersistence {
     }
 
     public static void completeBatch(Object batch, boolean success) {
+        if (!success) VoxyStorageRun.saveFailed();
         Batch tracked;
         synchronized (STORAGES) { tracked = BATCHES.get(batch); }
         if (tracked == null) return;
@@ -267,7 +272,7 @@ public final class VoxyRealCoveragePersistence {
         if (!success) return;
         for (StagedImage image : images) {
             image.lock.lock();
-            try { image.state.region(image.proof.key).append(image.proof); }
+            try { image.state.append(image.proof); }
             catch (IOException | RuntimeException failure) { image.state.warn(failure); }
             finally { image.lock.unlock(); }
         }
@@ -367,7 +372,7 @@ public final class VoxyRealCoveragePersistence {
         final Path directory; final byte[] identity;
         final ReentrantLock[] locks = new ReentrantLock[64];
         final LinkedHashMap<String, Region> regions = new LinkedHashMap<>(16, .75f, true);
-        volatile boolean warned;
+        volatile boolean warned, lossyProofsHandled;
         State(Path directory, byte[] identity) {
             this.directory = directory; this.identity = identity;
             Arrays.setAll(locks, ignored -> new ReentrantLock());
@@ -388,6 +393,13 @@ public final class VoxyRealCoveragePersistence {
                 if (regions.size() > MAX_REGIONS) regions.remove(regions.keySet().iterator().next());
             }
             return loaded;
+        }
+        void append(Proof proof) throws IOException {
+            region(proof.key).append(proof);
+            if (lossyProofsHandled) return;
+            lossyProofsHandled = true;
+            Path root = directory.getParent();
+            if (root != null && root.endsWith(DIRECTORY)) VoxyObsoleteCoverage.removeInBackground(root.resolveSibling(LOSSY_DIRECTORY));
         }
         void warn(Exception failure) {
             if (!warned) { warned = true; VSSLogger.warn("VSS real coverage persistence unavailable: " + failure.getClass().getSimpleName()); }

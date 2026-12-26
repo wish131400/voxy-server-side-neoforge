@@ -215,6 +215,11 @@ public final class VoxyIngestTracker {
     /** Whether any column still lacks evicted sections. Takes no lock, so a client tick may ask every time. */
     public static boolean hasEvictedColumns() { return !EVICTED.isEmpty(); }
 
+    /** Called under Voxy's world lock. Read in transfer order, without taking LOCK. */
+    static boolean hasUnstoredColumns() {
+        return !COLUMNS.isEmpty() || !EVICTED.isEmpty() || !LOST_ELSEWHERE.isEmpty();
+    }
+
     /**
      * The packed positions of the evicted columns, or none while Voxy still has ingest jobs, its own included: a column
      * sent into a full queue would only be evicted again. Client side, any thread.
@@ -280,7 +285,11 @@ public final class VoxyIngestTracker {
      * side, any thread; the taker is called without a lock.
      */
     public static void takeColumnsLostElsewhere(BiConsumer<ResourceKey<Level>, Long> taker) {
-        for (LostColumn lost : LOST_ELSEWHERE) if (LOST_ELSEWHERE.remove(lost)) taker.accept(lost.dimension, lost.column);
+        // Keep the loss visible to a concurrent storage close until the receipt has been removed.
+        for (LostColumn lost : LOST_ELSEWHERE) {
+            taker.accept(lost.dimension, lost.column);
+            LOST_ELSEWHERE.remove(lost);
+        }
     }
 
     /** Native local and VSS submissions share the same world-session lifetime. */
@@ -393,7 +402,11 @@ public final class VoxyIngestTracker {
         synchronized (LOCK) {
             generation++;
             retired = new ArrayList<>(ACTIVE_TICKETS.keySet());
-            for (Ticket ticket : retired) { ticket.done = true; ticket.task = null; }
+            for (Ticket ticket : retired) {
+                lost(ticket);
+                ticket.done = true;
+                ticket.task = null;
+            }
             ACTIVE_TICKETS.clear();
             TASKS.clear(); SECTIONS.clear(); COLUMNS.clear(); ENGINE_COLUMNS.clear(); UNSCOPED_COLUMNS.clear();
         }
@@ -412,6 +425,8 @@ public final class VoxyIngestTracker {
         }
         reset();
         synchronized (LOCK) { scope = new Scope(); EVICTED.clear(); LOST_ELSEWHERE.clear(); }
+        // disconnect has removed the missing receipts and flushed the rest, even if Voxy closed first.
+        VoxyStorageRun.endIfSettled();
     }
 
     private static long column(int x, int z) {

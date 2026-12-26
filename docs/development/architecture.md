@@ -84,6 +84,7 @@ flowchart TD
 | 磁盘执行器与容量 | `DiskTaskRuntime`；文件工作在执行器，调用方安排游戏回调线程 | 成功/异常/拒绝/取消都归还容量；停止关闭共享运行时 |
 | 已完成列交付 | `ColumnDeliveryService` 读取共享请求、配置和生命周期 | 非完整且无过滤来源的列报 not-generated，失效范围/背压保持原响应；负预载编号不向客户端响应 |
 | 客户端网络会话 | `VSSClientNetworking`；接口同步读取，重同步由实现切回客户端线程 | 重连/离开世界复用原清理路径，适配器不复制状态 |
+| 已接收列的记录 | `ClientLodPresenceCache` 记录未确认的列，`VoxyStorageRun` 跟踪存储的打开和落盘 | `LodRequestManager.disconnect` 移除未完成的列后保存。存储关闭通知只追加确认编号，不等待记录缓存的锁。下次启动重新请求未确认的列 |
 | 预测 CPU 数据与任务 | `ClientPredictionState` 管维度会话，`PredictionTileManager` 管任务/缓存 | 完成结果须带版本；过期结果丢弃并释放租约/暂存 |
 | 性能审查快照 | `PredictionPerformanceMonitor` 在客户端持有最多 600 条标量快照；`PredictionPerformanceService` 后台读取与服务 | 只观察计数，不修改工作预算；世界/模式变化重建速率基线，后台查询线程不访问 Minecraft 或 GL |
 | Voxy 丢掉区段的列 | `VoxyIngestTracker` 记录，Voxy 的摄取回调在任意线程写入；`LodRequestManager` 在客户端 tick 中读取并重新请求 | 重新交付成功或离开范围后删除；其他维度的列改为从已接收记录中移除；离开世界时清空 |

@@ -60,6 +60,7 @@ class VoxyStorageBytecodeTest {
                     assertEquals(1, node.methods.stream().filter(m -> m.name.equals("vss$coveragePersistenceReady")).count());
                     ClassWriter writer = new ClassWriter(0); node.accept(writer);
                     assertTrue(writer.toByteArray().length > 0);
+                    if (target.equals(ENGINE)) assertCloseObservedAfterFlush(node, path);
                     if (target.equals(CLIENT)) {
                         var identity = read(zip, "me/cortex/voxy/commonImpl/WorldIdentifier");
                         for (String field : List.of("key", "dimension", "biomeSeed"))
@@ -78,6 +79,15 @@ class VoxyStorageBytecodeTest {
         }
         assertTrue(checked >= 2);
         System.out.println("Verified native storage and identity bytecode targets: " + checked);
+    }
+
+    private static void assertCloseObservedAfterFlush(ClassNode engine, String path) {
+        assertEquals(1, engine.methods.stream().filter(m -> m.name.equals("vss$storageCloseReady")).count(), path);
+        MethodNode free = engine.methods.stream().filter(m -> m.name.equals("free") && m.desc.equals("()V")).findFirst().orElseThrow();
+        List<String> order = new ArrayList<>();
+        for (var instruction : free.instructions) if (instruction instanceof MethodInsnNode call
+                && (call.owner.endsWith("SectionStorage") || call.name.equals("flushed"))) order.add(call.name);
+        assertEquals(List.of("flush", "flushed", "close"), order, path);
     }
 
     @Test void unknownStorageLayoutsReceiveNoPartialMutation() throws Exception {

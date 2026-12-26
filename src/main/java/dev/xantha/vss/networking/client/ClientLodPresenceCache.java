@@ -4,16 +4,24 @@ import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.common.PositionUtil;
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.compat.ModCompat;
+import dev.xantha.vss.compat.VoxyStorageRun;
 import dev.xantha.vss.networking.payloads.RegionPresenceC2SPayload;
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
+import java.util.BitSet;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Iterator;
 import java.util.Map;
 import java.util.Set;
@@ -26,10 +34,8 @@ import net.minecraft.world.level.Level;
 
 final class ClientLodPresenceCache {
     private static final int FILE_MAGIC = 0x56535043;
-    // Versions before 3 did not store the section manifest needed to detect partial columns. A column recorded before 6 may be
-    // incomplete in Voxy's storage, or show the wrong blocks because the server had saved it with other numeric ids. Older
-    // files are ignored and their columns requested again.
-    private static final int FILE_VERSION = 6;
+    // Before 6, numeric block ids could change. Before 7, a crash could leave a receipt for an unflushed column.
+    private static final int FILE_VERSION = 7;
     private static final int MAX_SCOPES = 64;
     private static final int MAX_DIMENSIONS_PER_SCOPE = 16;
     private static final int MAX_REGIONS_PER_DIMENSION = 262_144;
@@ -39,6 +45,12 @@ final class ClientLodPresenceCache {
     private static final long POST_INGEST_VERIFY_DELAY_NANOS = 5_000_000_000L;
     private static final long MISSING_CONFIRMATION_DELAY_NANOS = 2_000_000_000L;
     private static final String CACHE_FILE = "vss-lod-presence.dat";
+    // Ids of closed VoxyStorageRuns, eight bytes each. Separate, because a closing storage can neither wait for this
+    // class's lock nor rewrite every column.
+    private static final String CLOSED_RUNS_FILE = "vss-lod-presence.closed";
+    private static final Object CLOSED_RUNS_LOCK = new Object();
+    /** Guarded by CLOSED_RUNS_LOCK. The file on disk may still list columns that have been forgotten since. */
+    private static boolean saveFailed;
 
     private static final Map<String, ScopeCache> scopes = new HashMap<>();
     private static boolean loaded;
@@ -48,6 +60,12 @@ final class ClientLodPresenceCache {
     private static ExecutorService saveExecutor;
     private static Future<?> saveFuture;
     private static boolean saveQueued;
+    /** Runs whose columns the loaded file still listed as unconfirmed; the next saved file no longer does. */
+    private static Set<Long> obsoleteClosedRuns = Set.of();
+
+    static {
+        VoxyStorageRun.onClose(run -> appendClosedRun(cachePath().resolveSibling(CLOSED_RUNS_FILE), run));
+    }
 
     private ClientLodPresenceCache() {
     }
@@ -97,7 +115,9 @@ final class ClientLodPresenceCache {
         int slot = localSlot(cx, cz);
         long previous = region.timestamp(slot);
         byte[] sectionManifest = encodeSectionManifest(replacementSectionYs);
-        if (previous == timestamp && Arrays.equals(region.sectionManifest(slot), sectionManifest)) {
+        VoxyStorageRun run = VoxyStorageRun.current();
+        if (previous == timestamp && Arrays.equals(region.sectionManifest(slot), sectionManifest)
+                && (run.closed() || region.runs[slot] == run)) {
             region.markRecentlyAccepted(slot, System.nanoTime() + POST_INGEST_VERIFY_DELAY_NANOS);
             return;
         }
@@ -106,7 +126,8 @@ final class ClientLodPresenceCache {
                 timestamp,
                 sectionManifest,
                 true,
-                System.nanoTime() + POST_INGEST_VERIFY_DELAY_NANOS);
+                System.nanoTime() + POST_INGEST_VERIFY_DELAY_NANOS,
+                run);
         dimensionCache.columnCount += previous <= 0L ? 1 : 0;
         trimDimension(dimensionCache);
         markDirty();
@@ -292,8 +313,10 @@ final class ClientLodPresenceCache {
                 lastSaveNanos = System.nanoTime();
             }
         }
-        if (snapshot != null) {
-            writeSnapshot(snapshot);
+        if (snapshot != null && !writeSnapshot(snapshot)) {
+            synchronized (ClientLodPresenceCache.class) {
+                dirty = true;
+            }
         }
     }
 
@@ -345,12 +368,16 @@ final class ClientLodPresenceCache {
             return;
         }
         try (InputStream fileIn = Files.newInputStream(path);
-             DataInputStream in = new DataInputStream(fileIn)) {
+             DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn))) {
             int magic = in.readInt();
             int fileVersion = in.readInt();
             if (magic != FILE_MAGIC || fileVersion != FILE_VERSION) {
                 return;
             }
+            long openRun = in.readLong();
+            Set<Long> closedRuns = readClosedRuns(path.resolveSibling(CLOSED_RUNS_FILE));
+            boolean confirmed = openRun == 0L || closedRuns.contains(openRun);
+            int unconfirmed = 0;
             int scopeCount = Math.min(Math.max(0, in.readInt()), MAX_SCOPES);
             for (int s = 0; s < scopeCount; s++) {
                 String scopeKey = in.readUTF();
@@ -376,9 +403,13 @@ final class ClientLodPresenceCache {
                             if (!isValidSectionManifest(sectionManifest)) {
                                 throw new IllegalArgumentException("Invalid cached section manifest ordering");
                             }
+                            if (in.readBoolean() && !confirmed) {
+                                unconfirmed++;
+                                continue;
+                            }
                             if (slot < RegionPresenceC2SPayload.REGION_SLOT_COUNT && timestamp > 0L) {
                                 long previous = region.timestamp(slot);
-                                region.put(slot, timestamp, sectionManifest, false, 0L);
+                                region.put(slot, timestamp, sectionManifest, false, 0L, null);
                                 if (previous <= 0L) {
                                     dimension.columnCount++;
                                 }
@@ -393,9 +424,76 @@ final class ClientLodPresenceCache {
                 }
                 scopes.put(scopeKey, scope);
             }
+            obsoleteClosedRuns = closedRuns;
+            dirty |= unconfirmed > 0 || !closedRuns.isEmpty();
+            if (unconfirmed > 0) {
+                VSSLogger.info("Voxy did not close its storage in the last session; requesting the " + unconfirmed
+                        + " LOD columns received in it again");
+            }
         } catch (Exception e) {
             scopes.clear();
             VSSLogger.debug("Failed to load VSS LOD presence cache: " + e.getMessage());
+        }
+    }
+
+    private static Set<Long> readClosedRuns(Path path) throws IOException {
+        synchronized (CLOSED_RUNS_LOCK) {
+            if (!Files.isRegularFile(path)) {
+                return Set.of();
+            }
+            ByteBuffer bytes = ByteBuffer.wrap(Files.readAllBytes(path));
+            Set<Long> runs = new HashSet<>();
+            while (bytes.remaining() >= Long.BYTES) {
+                runs.add(bytes.getLong());
+            }
+            return runs;
+        }
+    }
+
+    private static void appendClosedRun(Path path, long run) {
+        synchronized (CLOSED_RUNS_LOCK) {
+            if (saveFailed) {
+                VSSLogger.warn("The LOD presence cache could not be saved; this session's columns may be requested again");
+                return;
+            }
+            try {
+                Files.write(path, ByteBuffer.allocate(Long.BYTES).putLong(run).array(),
+                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+            } catch (IOException failure) {
+                throw new java.io.UncheckedIOException(failure);
+            }
+        }
+    }
+
+    /** Until a save succeeds, no run may confirm the file on disk, whether it closes later or has already closed. */
+    private static void saveFinished(Path presence, boolean saved) {
+        synchronized (CLOSED_RUNS_LOCK) {
+            saveFailed = !saved;
+            if (saved) {
+                return;
+            }
+            try {
+                Files.deleteIfExists(presence.resolveSibling(CLOSED_RUNS_FILE));
+            } catch (IOException failure) {
+                VSSLogger.warn("Could not withdraw the closed Voxy sessions after a failed LOD presence save", failure);
+            }
+        }
+    }
+
+    /** Only after a presence file without these runs is in place. */
+    private static void dropClosedRuns(Path path, Set<Long> obsolete) throws IOException {
+        synchronized (CLOSED_RUNS_LOCK) {
+            Set<Long> remaining = new HashSet<>(readClosedRuns(path));
+            remaining.removeAll(obsolete);
+            if (remaining.isEmpty()) {
+                Files.deleteIfExists(path);
+                return;
+            }
+            ByteBuffer bytes = ByteBuffer.allocate(remaining.size() * Long.BYTES);
+            remaining.forEach(bytes::putLong);
+            Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
+            Files.write(tmp, bytes.array());
+            Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
         }
     }
 
@@ -467,6 +565,8 @@ final class ClientLodPresenceCache {
     }
 
     private static CacheSnapshot snapshotLocked(Path path) {
+        // Read before the columns: a run closing meanwhile leaves its id in the closed-runs file. At most one run is open.
+        long openRun = VoxyStorageRun.current().id();
         Map<String, ScopeSnapshot> scopeSnapshots = new HashMap<>();
         for (Map.Entry<String, ScopeCache> scopeEntry : scopes.entrySet()) {
             Map<String, DimensionSnapshot> dimensionSnapshots = new HashMap<>();
@@ -480,14 +580,15 @@ final class ClientLodPresenceCache {
                         regionSnapshots.put(regionEntry.getKey(), new RegionSnapshot(
                                 region.count,
                                 Arrays.copyOf(region.timestamps, region.timestamps.length),
-                                copySectionManifests(region.sectionManifests)));
+                                copySectionManifests(region.sectionManifests),
+                                region.unconfirmed()));
                     }
                 }
                 dimensionSnapshots.put(dimensionEntry.getKey(), new DimensionSnapshot(regionSnapshots));
             }
             scopeSnapshots.put(scopeEntry.getKey(), new ScopeSnapshot(dimensionSnapshots));
         }
-        return new CacheSnapshot(path, scopeSnapshots);
+        return new CacheSnapshot(path, openRun, scopeSnapshots);
     }
 
     private static boolean writeSnapshot(CacheSnapshot snapshot) {
@@ -496,9 +597,10 @@ final class ClientLodPresenceCache {
         try {
             Files.createDirectories(path.getParent());
             try (OutputStream fileOut = Files.newOutputStream(tmp);
-                 DataOutputStream out = new DataOutputStream(fileOut)) {
+                 DataOutputStream out = new DataOutputStream(new BufferedOutputStream(fileOut))) {
                 out.writeInt(FILE_MAGIC);
                 out.writeInt(FILE_VERSION);
+                out.writeLong(snapshot.openRun());
                 out.writeInt(snapshot.scopes().size());
                 for (Map.Entry<String, ScopeSnapshot> scopeEntry : snapshot.scopes().entrySet()) {
                     out.writeUTF(scopeEntry.getKey());
@@ -522,6 +624,7 @@ final class ClientLodPresenceCache {
                                     byte[] sectionManifest = sectionManifests[slot];
                                     out.writeShort(sectionManifest.length);
                                     out.write(sectionManifest);
+                                    out.writeBoolean(region.unconfirmed().get(slot));
                                 }
                             }
                         }
@@ -529,6 +632,8 @@ final class ClientLodPresenceCache {
                 }
             }
             moveIntoPlace(tmp, path);
+            saveFinished(path, true);
+            dropObsoleteClosedRuns(path);
             return true;
         } catch (Exception e) {
             VSSLogger.debug("Failed to save VSS LOD presence cache: " + e.getMessage());
@@ -536,7 +641,25 @@ final class ClientLodPresenceCache {
                 Files.deleteIfExists(tmp);
             } catch (Exception ignored) {
             }
+            saveFinished(path, false);
             return false;
+        }
+    }
+
+    private static void dropObsoleteClosedRuns(Path presence) {
+        Set<Long> obsolete;
+        synchronized (ClientLodPresenceCache.class) {
+            obsolete = obsoleteClosedRuns;
+            obsoleteClosedRuns = Set.of();
+        }
+        if (obsolete.isEmpty()) {
+            return;
+        }
+        try {
+            dropClosedRuns(presence.resolveSibling(CLOSED_RUNS_FILE), obsolete);
+        } catch (IOException harmless) {
+            // An id that no column refers to any more only costs eight bytes.
+            VSSLogger.debug("Could not shorten the closed Voxy session list: " + harmless.getMessage());
         }
     }
 
@@ -632,10 +755,22 @@ final class ClientLodPresenceCache {
         private final boolean[] verified = new boolean[RegionPresenceC2SPayload.REGION_SLOT_COUNT];
         private final long[] verificationDeadlines = new long[RegionPresenceC2SPayload.REGION_SLOT_COUNT];
         private final long[] missingConfirmationDeadlines = new long[RegionPresenceC2SPayload.REGION_SLOT_COUNT];
+        /** The run in which a column arrived since the game started; null for columns from the file. */
+        private final VoxyStorageRun[] runs = new VoxyStorageRun[RegionPresenceC2SPayload.REGION_SLOT_COUNT];
         private int count;
 
         private RegionPresence() {
             Arrays.setAll(sectionManifests, ignored -> new byte[0]);
+        }
+
+        private BitSet unconfirmed() {
+            BitSet slots = new BitSet(runs.length);
+            for (int slot = 0; slot < runs.length; slot++) {
+                if (runs[slot] != null && !runs[slot].closed()) {
+                    slots.set(slot);
+                }
+            }
+            return slots;
         }
 
         private long timestamp(int slot) {
@@ -684,13 +819,15 @@ final class ClientLodPresenceCache {
                 long timestamp,
                 byte[] sectionManifest,
                 boolean verified,
-                long verificationDeadlineNanos) {
+                long verificationDeadlineNanos,
+                VoxyStorageRun run) {
             if (timestamps[slot] <= 0L) {
                 count++;
             }
             timestamps[slot] = timestamp;
             sectionManifests[slot] = Arrays.copyOf(sectionManifest, sectionManifest.length);
             this.verified[slot] = verified;
+            runs[slot] = run;
             verificationDeadlines[slot] = verificationDeadlineNanos;
         }
 
@@ -700,6 +837,8 @@ final class ClientLodPresenceCache {
             }
             timestamps[slot] = 0L;
             sectionManifests[slot] = new byte[0];
+            if (runs[slot] != null) runs[slot].invalidateSnapshot();
+            runs[slot] = null;
             verified[slot] = false;
             verificationDeadlines[slot] = 0L;
             missingConfirmationDeadlines[slot] = 0L;
@@ -708,7 +847,8 @@ final class ClientLodPresenceCache {
         }
     }
 
-    private record CacheSnapshot(Path path, Map<String, ScopeSnapshot> scopes) {
+    /** openRun is zero when no run was open; otherwise the unconfirmed columns arrived in it. */
+    private record CacheSnapshot(Path path, long openRun, Map<String, ScopeSnapshot> scopes) {
     }
 
     private record ScopeSnapshot(Map<String, DimensionSnapshot> dimensions) {
@@ -717,7 +857,7 @@ final class ClientLodPresenceCache {
     private record DimensionSnapshot(Map<Long, RegionSnapshot> regions) {
     }
 
-    private record RegionSnapshot(int count, long[] timestamps, byte[][] sectionManifests) {
+    private record RegionSnapshot(int count, long[] timestamps, byte[][] sectionManifests, BitSet unconfirmed) {
     }
 
     record RegionReconciliation(
