@@ -12,6 +12,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.feature.ConfiguredFeature;
 import net.minecraft.world.level.levelgen.feature.Feature;
 import net.minecraft.world.level.levelgen.feature.configurations.*;
+import net.minecraft.world.level.levelgen.feature.trunkplacers.TrunkPlacer;
 import net.minecraft.world.level.levelgen.placement.*;
 
 /** Distant appearance. Immutable captured rules are shared; every build owns its scope and scratch. */
@@ -77,6 +78,15 @@ final class PredictionFarDecoration {
     record Cell(int x,int y,int z,BlockState state) {}
     record Span(int x,int z,int bottom,int top,BlockState state) {}
     record GroundCondition(java.util.function.Predicate<BlockState> predicate,boolean expected) {
+        private static final StackWalker CALLERS = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
+        /**
+         * True while a tree chooses the block under its trunk. Templates leave that block out, so what the tree asks there
+         * says nothing about where it can stand. Mods ask from inside the same method. For template capture only.
+         */
+        static boolean replacingSoil() {
+            return CALLERS.walk(frames -> frames.anyMatch(frame -> frame.getDeclaringClass() == TrunkPlacer.class
+                    && frame.getMethodName().equals("setDirtAt")));
+        }
         boolean matches(BlockState state) { return predicate.test(state)==expected; }
     }
     record Template(List<Span> spans,int height,boolean woody,Set<GroundCondition> soils,boolean terrestrial) {
@@ -409,7 +419,7 @@ final class PredictionFarDecoration {
                 @Override public net.minecraft.resources.ResourceLocation predictionDimension() { return context.profile().dimension(); }
                 @Override public boolean isStateAtPosition(BlockPos p,java.util.function.Predicate<BlockState> predicate) {
                     boolean result=super.isStateAtPosition(p,predicate);
-                    if(p.getY()==GROUND_Y-1 && !placed().containsKey(p))soils.add(new GroundCondition(predicate,result));
+                    if(p.getY()==GROUND_Y-1 && !placed().containsKey(p) && !GroundCondition.replacingSoil())soils.add(new GroundCondition(predicate,result));
                     return result;
                 }
                 int writes;
