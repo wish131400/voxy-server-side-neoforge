@@ -20,7 +20,7 @@ final class PredictionVoxelCache {
     static final int VERSION = 12;
     // Only final templates use this schema. Bump it if placement semantics change.
     static final int CROWNS_ONLY_VERSION = 13;
-    static final int TEMPLATE_VERSION = 18;
+    static final int TEMPLATE_VERSION = 19;
     static boolean templateVersion(int version) {
         return version >= CROWNS_ONLY_VERSION && version <= TEMPLATE_VERSION;
     }
@@ -412,9 +412,8 @@ final class PredictionVoxelCache {
         if (templates && !validTemplates(tile)) throw new IOException("invalid template partition or resolution");
         var data = new Data(tile,heights,ground,samples,bounds,null,refinement,templates);
         if (in.read() != -1) throw new IOException("voxel record has trailing data");
-        // Only city tiles need the latest template exclusion. Earlier substrate
-        // and ground-cover fixes still require rebuilding all older decorations.
-        if (templates && version < TEMPLATE_VERSION && (cities > 0 || version < TEMPLATE_VERSION - 1))
+        // Version 19 plants trees in other places than all earlier ones, with or without a city.
+        if (templates && version < TEMPLATE_VERSION)
             return data.forMode(false);
         int canonicalSampleVersion = disk.mappings() != null ? 6
                 : Arrays.stream(samples).anyMatch(sample -> sample.volume() != null) ? 3 : 2;
