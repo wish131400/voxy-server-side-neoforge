@@ -72,6 +72,7 @@ class ColumnCoverageFilteredTest {
         var store = new PersistentColumnLodStore(config);
         var server = mock(MinecraftServer.class);
         when(server.getWorldPath(LevelResource.ROOT)).thenReturn(world);
+        when(server.registryAccess()).thenReturn(ColumnFilterFixtures.registries());
         assertTrue(store.writeConfirmed(server, Level.OVERWORLD, data));
         var restored = new PersistentColumnLodStore(config).read(server, Level.OVERWORLD, 0, 7, 0).columnData();
         cache.put(Level.OVERWORLD, restored);

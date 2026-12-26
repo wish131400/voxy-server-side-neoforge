@@ -35,9 +35,9 @@ import net.minecraft.world.level.storage.LevelResource;
 
 public final class PersistentColumnLodStore {
     private static final int FILE_MAGIC = 0x5653534C;
-    private static final int FILE_VERSION_CURRENT = 8;
+    private static final int FILE_VERSION_CURRENT = 10;
     private static final int INDEX_MAGIC = 0x56535349;
-    private static final int INDEX_VERSION_CURRENT = 4;
+    private static final int INDEX_VERSION_CURRENT = 6;
     private static final int REGION_SIZE = 32;
     private static final int REGION_SLOT_COUNT = REGION_SIZE * REGION_SIZE;
     private static final int REGION_BITMAP_LONGS = REGION_SLOT_COUNT / Long.SIZE;
@@ -76,6 +76,9 @@ public final class PersistentColumnLodStore {
     private long knownCacheBytes = -1L;
     private int knownCacheEntries = -1;
     private volatile boolean indexedZstdAvailable = LodByteCompression.isZstdAvailable();
+    private final Object registryIdentityLock = new Object();
+    private volatile RegistryIdentity registryIdentity;
+    private final java.util.concurrent.atomic.AtomicBoolean bodyIdentityFailed = new java.util.concurrent.atomic.AtomicBoolean();
 
     public PersistentColumnLodStore(VSSServerConfig config) {
         this.config = config;
@@ -99,6 +102,59 @@ public final class PersistentColumnLodStore {
         knownCacheBytes = -1L;
         knownCacheEntries = -1;
         indexedZstdAvailable = LodByteCompression.isZstdAvailable();
+        registryIdentity = null;
+    }
+
+    /** See {@link ColumnRegistryIdentity}. Computed once per server; a file with another value has its own ids checked. */
+    private long registryIdentity(MinecraftServer server) {
+        RegistryIdentity known = registryIdentity;
+        if (known != null && known.server().refersTo(server)) return known.value();
+        synchronized (registryIdentityLock) {
+            known = registryIdentity;
+            if (known != null && known.server().refersTo(server)) return known.value();
+            long started = System.nanoTime();
+            long value;
+            try {
+                value = ColumnRegistryIdentity.of(server.registryAccess());
+                VSSLogger.info("VSS column cache: identified the block state and biome ids in "
+                        + (System.nanoTime() - started) / 1_000_000L + " ms");
+            } catch (RuntimeException failure) {
+                // Matches no stored file, and no later server matches what this one stores.
+                value = java.util.concurrent.ThreadLocalRandom.current().nextLong();
+                VSSLogger.warn("VSS column cache: cannot identify the block state and biome ids; "
+                        + "columns saved by other sessions are read again from their chunks", failure);
+            }
+            registryIdentity = new RegistryIdentity(new java.lang.ref.WeakReference<>(server), value);
+            return value;
+        }
+    }
+
+    /** Without a value in the file, only a server with the same ids reads it. */
+    private long bodyIdentity(MinecraftServer server, EncodedColumnData column) {
+        if (column.bodyIdentity() != EncodedColumnData.NO_BODY_IDENTITY) return column.bodyIdentity();
+        try {
+            return ColumnRegistryIdentity.ofBody(decodeStoredBody(column.encodedBytes(), column.compression(), column.rawSize()),
+                    server.registryAccess());
+        } catch (IOException | RuntimeException failure) {
+            if (bodyIdentityFailed.compareAndSet(false, true)) {
+                VSSLogger.warn("VSS column cache: cannot name the blocks of a column; such columns are read again from their "
+                        + "chunks whenever the ids change", failure);
+            }
+            return EncodedColumnData.NO_BODY_IDENTITY;
+        }
+    }
+
+    /** Whether the ids in the body still mean what they meant when the file was written. */
+    private boolean sameMeaning(MinecraftServer server, StoredHeader header, byte[] encodedBytes) {
+        if (header.registryIdentity() == registryIdentity(server)) return true;
+        if (header.bodyIdentity() == EncodedColumnData.NO_BODY_IDENTITY) return false;
+        try {
+            byte[] body = decodeStoredBody(encodedBytes, header.slot().method(), header.slot().rawSize());
+            return ColumnRegistryIdentity.ofBody(body, server.registryAccess()) == header.bodyIdentity();
+        } catch (IOException | RuntimeException unknownIds) {
+            // Expected after a mod was removed: the body holds ids that no longer exist.
+            return false;
+        }
     }
 
     public Entry read(MinecraftServer server, ResourceKey<Level> dimension, int cx, int cz, long minimumTimestamp) {
@@ -140,13 +196,14 @@ public final class PersistentColumnLodStore {
         }
         try (InputStream fileIn = Files.newInputStream(path);
              DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn, 1024))) {
-            IndexSlot header = readColumnHeader(in, cx, cz);
-            if (header == null) {
+            StoredHeader stored = readColumnHeader(in, cx, cz);
+            if (stored == null) {
                 misses++;
                 deleteQuietly(path);
                 markIndexed(server, dimension, cx, cz, null);
                 return null;
             }
+            IndexSlot header = stored.slot();
             if (!isReadableSlot(header, minimumTimestamp)) {
                 misses++;
                 if (header.timestamp() < minimumTimestamp) {
@@ -175,6 +232,12 @@ public final class PersistentColumnLodStore {
                 return null;
             }
 
+            if (!sameMeaning(server, stored, encodedBytes)) {
+                misses++;
+                deleteColumn(server, dimension, cx, cz);
+                return null;
+            }
+
             hits++;
             markIndexed(server, dimension, cx, cz, header);
             return new Entry(new EncodedColumnData(
@@ -188,7 +251,7 @@ public final class PersistentColumnLodStore {
                     ColumnFilters.snapshot().isEmpty(),
                     header.sectionYs(),
                     header.sectionLengths(),
-                    header.encodedCrc32c(), new ColumnCoverage(ColumnFilters.snapshot().cacheKey())));
+                    header.encodedCrc32c(), new ColumnCoverage(ColumnFilters.snapshot().cacheKey()), stored.bodyIdentity()));
         } catch (Exception e) {
             misses++;
             deleteQuietly(path);
@@ -256,8 +319,9 @@ public final class PersistentColumnLodStore {
         synchronized (columnLock(dimension, columnData.chunkX(), columnData.chunkZ())) {
             if (!current.getAsBoolean()) return false;
             Path path = columnPath(server, dimension, columnData.chunkX(), columnData.chunkZ());
-            IndexSlot existingSlot = readColumnHeader(path, columnData.chunkX(), columnData.chunkZ());
-            if (existingSlot != null && existingSlot.timestamp() > columnData.columnStamp()) {
+            StoredHeader existing = readColumnHeader(path, columnData.chunkX(), columnData.chunkZ());
+            if (existing != null && existing.registryIdentity() == registryIdentity(server)
+                    && existing.slot().timestamp() > columnData.columnStamp()) {
                 return true;
             }
             Path tmp = path.resolveSibling(path.getFileName() + ".tmp");
@@ -272,6 +336,8 @@ public final class PersistentColumnLodStore {
                     out.writeInt(columnData.chunkZ());
                     out.writeLong(columnData.columnStamp());
                     out.writeBoolean(columnData.completeColumn());
+                    out.writeLong(registryIdentity(server));
+                    out.writeLong(bodyIdentity(server, columnData));
                     out.writeInt(columnData.compression());
                     out.writeInt(columnData.rawSize());
                     out.writeInt(columnData.schemaVersion());
@@ -334,9 +400,9 @@ public final class PersistentColumnLodStore {
             }
 
             Path path = columnPath(server, dimension, cx, cz);
-            IndexSlot fileSlot = readColumnHeader(path, cx, cz);
-            if (fileSlot != null && fileSlot.timestamp() >= minimumInvalidTimestamp) {
-                markIndexed(server, dimension, cx, cz, fileSlot);
+            StoredHeader stored = readColumnHeader(path, cx, cz);
+            if (stored != null && stored.slot().timestamp() >= minimumInvalidTimestamp) {
+                markIndexed(server, dimension, cx, cz, stored.slot());
                 return;
             }
             deleteColumn(server, dimension, cx, cz);
@@ -521,6 +587,8 @@ public final class PersistentColumnLodStore {
         long now = System.currentTimeMillis();
         if (!enabled() || now < nextCleanupMillis || !cleanupRunning.compareAndSet(false, true)) return;
         try {
+            // The first run follows the server's first tick, before a player's request has to wait for this.
+            registryIdentity(server);
             nextCleanupMillis = now + 60_000L;
             if (observedRetentionDays != config.persistentColumnCacheRetentionDays) {
                 observedRetentionDays = config.persistentColumnCacheRetentionDays;
@@ -775,7 +843,7 @@ public final class PersistentColumnLodStore {
             int magic = in.readInt();
             int indexVersion = in.readInt();
             if (magic != INDEX_MAGIC
-                    || (indexVersion != 3 && indexVersion != INDEX_VERSION_CURRENT)
+                    || indexVersion != INDEX_VERSION_CURRENT
                     || in.readInt() != FILE_VERSION_CURRENT
                     || in.readInt() != EncodedColumnData.SCHEMA_VERSION
                     || in.readInt() != key.regionX()
@@ -798,7 +866,7 @@ public final class PersistentColumnLodStore {
                 int method = in.readInt();
                 int rawSize = in.readInt();
                 int schemaVersion = in.readInt();
-                int sectionCount = indexVersion == 3 ? in.readUnsignedByte() : in.readUnsignedShort();
+                int sectionCount = in.readUnsignedShort();
                 SectionManifest manifest = readSectionManifest(in, sectionCount);
                 int encodedCrc32c = in.readInt();
                 int length = in.readInt();
@@ -871,9 +939,9 @@ public final class PersistentColumnLodStore {
                 if (position == null) {
                     continue;
                 }
-                IndexSlot slot = readColumnHeader(path, position.chunkX(), position.chunkZ());
-                if (isPersistentSlot(slot)) {
-                    index.put(position.chunkX(), position.chunkZ(), slot);
+                StoredHeader stored = readColumnHeader(path, position.chunkX(), position.chunkZ());
+                if (stored != null) {
+                    index.put(position.chunkX(), position.chunkZ(), stored.slot());
                 }
             }
         } catch (IOException e) {
@@ -922,7 +990,7 @@ public final class PersistentColumnLodStore {
         }
     }
 
-    private IndexSlot readColumnHeader(Path path, int cx, int cz) {
+    private StoredHeader readColumnHeader(Path path, int cx, int cz) {
         if (!Files.isRegularFile(path)) return null;
         try (InputStream fileIn = Files.newInputStream(path);
              DataInputStream in = new DataInputStream(new BufferedInputStream(fileIn, 1024))) {
@@ -932,7 +1000,7 @@ public final class PersistentColumnLodStore {
         }
     }
 
-    private IndexSlot readColumnHeader(DataInputStream in, int cx, int cz) throws IOException {
+    private StoredHeader readColumnHeader(DataInputStream in, int cx, int cz) throws IOException {
         if (in.readInt() != FILE_MAGIC || in.readInt() != FILE_VERSION_CURRENT) {
             return null;
         }
@@ -941,6 +1009,8 @@ public final class PersistentColumnLodStore {
         int storedCz = in.readInt();
         long timestamp = in.readLong();
         boolean completeColumn = in.readBoolean();
+        long registryIdentity = in.readLong();
+        long bodyIdentity = in.readLong();
         int method = in.readInt();
         int rawSize = in.readInt();
         int schemaVersion = in.readInt();
@@ -960,7 +1030,7 @@ public final class PersistentColumnLodStore {
                 manifest.sectionYs(),
                 manifest.sectionLengths(),
                 encodedCrc32c);
-        return isPersistentSlot(slot) ? slot : null;
+        return isPersistentSlot(slot) ? new StoredHeader(slot, registryIdentity, bodyIdentity) : null;
     }
 
     private static PositionKey parsePositionKey(String fileName) {
@@ -1060,6 +1130,9 @@ public final class PersistentColumnLodStore {
                 FileTime.fromMillis(Math.max(System.currentTimeMillis(), previous + 1L)));
     }
 
+    private record RegistryIdentity(java.lang.ref.WeakReference<MinecraftServer> server, long value) {
+    }
+
     private record FileEntry(Path path, long sizeBytes, long lastAccessMillis) {
     }
 
@@ -1095,6 +1168,10 @@ public final class PersistentColumnLodStore {
     }
 
     private record SectionManifest(int[] sectionYs, int[] sectionLengths) {
+    }
+
+    /** The index holds only the slot: whether the ids still mean the same is found out when the column is read. */
+    private record StoredHeader(IndexSlot slot, long registryIdentity, long bodyIdentity) {
     }
 
     private record IndexSlot(

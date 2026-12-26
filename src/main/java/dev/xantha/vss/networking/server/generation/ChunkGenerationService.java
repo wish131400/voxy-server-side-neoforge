@@ -4,6 +4,7 @@ package dev.xantha.vss.networking.server.generation;
 import java.util.concurrent.CompletableFuture;
 import dev.xantha.vss.networking.server.compat.DcSharpTickets;
 import dev.xantha.vss.networking.server.state.PlayerRequestState;
+import dev.xantha.vss.networking.server.storage.ColumnRegistryIdentity;
 import dev.xantha.vss.networking.server.storage.SectionSerializer;
 import dev.xantha.vss.common.PositionUtil;
 import dev.xantha.vss.common.VSSConstants;
@@ -1055,7 +1056,8 @@ public final class ChunkGenerationService {
                 if (packing.taskEpoch() != packingEpoch || Thread.currentThread().isInterrupted()) {
                     return;
                 }
-                columnData = EncodedColumnData.encode(rawColumnData, packing.columnTimestamp());
+                columnData = ColumnRegistryIdentity.encode(rawColumnData, packing.columnTimestamp(),
+                        packing.snapshot().filterContext().biomes());
                 completed = true;
             } catch (Exception e) {
                 failed = true;

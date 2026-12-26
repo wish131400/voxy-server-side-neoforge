@@ -37,6 +37,7 @@ class ColumnFilterCacheTest {
     private MinecraftServer server() {
         MinecraftServer server = mock(MinecraftServer.class);
         when(server.getWorldPath(LevelResource.ROOT)).thenReturn(world);
+        when(server.registryAccess()).thenReturn(ColumnFilterFixtures.registries());
         return server;
     }
 

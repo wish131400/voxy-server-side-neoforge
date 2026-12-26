@@ -7,6 +7,7 @@ import io.netty.buffer.Unpooled;
 import java.util.Arrays;
 import net.minecraft.core.MappedRegistry;
 import net.minecraft.core.Registry;
+import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.data.registries.VanillaRegistries;
 import net.minecraft.network.FriendlyByteBuf;
@@ -37,6 +38,11 @@ public final class ColumnFilterFixtures {
             biomes = registry.freeze();
         }
         return biomes;
+    }
+
+    /** What a server's {@code registryAccess()} has to know for the column cache. */
+    public static RegistryAccess.Frozen registries() {
+        return new RegistryAccess.ImmutableRegistryAccess(java.util.List.of(biomes())).freeze();
     }
 
     public static ColumnFilterPipeline.Context context() {
