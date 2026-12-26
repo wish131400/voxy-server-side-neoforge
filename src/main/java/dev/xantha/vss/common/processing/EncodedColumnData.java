@@ -5,6 +5,10 @@ import java.io.IOException;
 import java.util.Arrays;
 import java.util.zip.CRC32C;
 
+/**
+ * @param bodyIdentity identifies the names behind the block state and biome ids in the body, so that a stored column can be
+ *        recognised after the ids have moved; {@link #NO_BODY_IDENTITY} when unknown. Server side, never sent.
+ */
 public record EncodedColumnData(
         int chunkX,
         int chunkZ,
@@ -17,7 +21,9 @@ public record EncodedColumnData(
         int[] sectionYs,
         int[] sectionLengths,
         int encodedCrc32c,
-        ColumnCoverage coverage) {
+        ColumnCoverage coverage,
+        long bodyIdentity) {
+    public static final long NO_BODY_IDENTITY = 0L;
     /** Bumped because older snapshots discarded the per-cell biome palette. */
     public static final int SCHEMA_VERSION = 5;
 
@@ -27,6 +33,13 @@ public record EncodedColumnData(
         sectionYs = immutableSectionYs(sectionYs);
         sectionLengths = immutableSectionLengths(sectionYs, sectionLengths);
         validateSectionManifestOrder(sectionYs);
+    }
+
+    public EncodedColumnData(int chunkX, int chunkZ, int compression, int rawSize, byte[] encodedBytes,
+            long columnStamp, int schemaVersion, boolean completeColumn,
+            int[] sectionYs, int[] sectionLengths, int encodedCrc32c, ColumnCoverage coverage) {
+        this(chunkX, chunkZ, compression, rawSize, encodedBytes, columnStamp, schemaVersion,
+                completeColumn, sectionYs, sectionLengths, encodedCrc32c, coverage, NO_BODY_IDENTITY);
     }
 
     public EncodedColumnData(int chunkX, int chunkZ, int compression, int rawSize, byte[] encodedBytes,
@@ -102,7 +115,13 @@ public record EncodedColumnData(
                 sectionYs,
                 sectionLengths,
                 encodedCrc32c,
-                coverage);
+                coverage,
+                bodyIdentity);
+    }
+
+    public EncodedColumnData withBodyIdentity(long bodyIdentity) {
+        return new EncodedColumnData(chunkX, chunkZ, compression, rawSize, encodedBytes, columnStamp, schemaVersion,
+                completeColumn, sectionYs, sectionLengths, encodedCrc32c, coverage, bodyIdentity);
     }
 
     public int encodedSize() {

@@ -19,6 +19,7 @@ class HighWorldColumnStorageTest {
         var column = HighWorldColumnFixtures.column(65);
         var server = mock(MinecraftServer.class);
         when(server.getWorldPath(LevelResource.ROOT)).thenReturn(world);
+        when(server.registryAccess()).thenReturn(dev.xantha.vss.testutil.ColumnFilterFixtures.registries());
         var config = new VSSServerConfig();
         config.enablePersistentColumnCache = true;
         var store = new PersistentColumnLodStore(config);
@@ -56,6 +57,7 @@ class HighWorldColumnStorageTest {
             var column = HighWorldColumnFixtures.column(count);
             var server = mock(MinecraftServer.class);
             when(server.getWorldPath(LevelResource.ROOT)).thenReturn(world.resolve("height-" + count));
+            when(server.registryAccess()).thenReturn(dev.xantha.vss.testutil.ColumnFilterFixtures.registries());
             var config = new VSSServerConfig(); config.enablePersistentColumnCache = true;
             var store = new PersistentColumnLodStore(config);
             assertTrue(store.writeConfirmed(server, Level.OVERWORLD, column));
