@@ -33,6 +33,19 @@ public final class TerrainPredictionFixtures {
         }
         return access;
     }
+    /** A new copy of the registries a server loads from the vanilla data pack: it can be encoded, and a test may change it. */
+    public static RegistryAccess loadServerAccess() {
+        var fallback = RegistryAccess.fromRegistryOfRegistries(net.minecraft.core.registries.BuiltInRegistries.REGISTRY);
+        try (var resources = new net.minecraft.server.packs.resources.MultiPackResourceManager(
+                net.minecraft.server.packs.PackType.SERVER_DATA,
+                List.of(net.minecraft.server.packs.repository.ServerPacksSource.createVanillaPackSource()))) {
+            var values = new java.util.LinkedHashMap<net.minecraft.resources.ResourceKey<? extends Registry<?>>, Registry<?>>();
+            fallback.registries().forEach(entry -> values.put(entry.key(), entry.value()));
+            net.minecraft.resources.RegistryDataLoader.load(resources, fallback, net.minecraft.resources.RegistryDataLoader.WORLDGEN_REGISTRIES)
+                    .registries().forEach(entry -> values.put(entry.key(), entry.value()));
+            return new RegistryAccess.ImmutableRegistryAccess(values);
+        }
+    }
     @SuppressWarnings({"unchecked", "rawtypes"})
     private static <T> Registry<T> copy(HolderLookup.RegistryLookup<T> source) {
         var result = new MappedRegistry<T>((net.minecraft.resources.ResourceKey) source.key(), Lifecycle.stable());

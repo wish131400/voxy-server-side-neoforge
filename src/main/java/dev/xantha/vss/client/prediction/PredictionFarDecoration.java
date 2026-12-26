@@ -200,7 +200,9 @@ final class PredictionFarDecoration {
     }
 
     private void initializeBiomes() {
-        var registry=context.decorationAccess().registryOrThrow(Registries.PLACED_FEATURE);
+        // Missing when this client cannot read one of the server's features. Then its biomes list no plants either.
+        var registry=context.decorationAccess().registry(Registries.PLACED_FEATURE).orElse(null);
+        if (registry == null) return;
         var names=context.cacheBiomes();
         // Let independent features request their templates in parallel. Completed rules
         // and captured templates stay in the catalog while resources are pending.
@@ -230,7 +232,8 @@ final class PredictionFarDecoration {
                         biomePending = true;
                         continue;
                     }
-                    catch (java.util.concurrent.CancellationException cancelled) { throw cancelled; }
+                    // A biome source can be unready for a moment. That says nothing about the feature: try again later.
+                    catch (java.util.concurrent.CancellationException | PredictionBiomeCache.LookupFailure passed) { throw passed; }
                     catch (RuntimeException unsupported) { choices = List.of(); }
                     parsed.put(feature,choices);
                     var name=registry.getKey(feature);
@@ -442,8 +445,8 @@ final class PredictionFarDecoration {
                 boolean woody=cells.stream().anyMatch(c -> c.state.getBlock() instanceof net.minecraft.world.level.block.LeavesBlock
                         || c.state.is(BlockTags.LOGS) || c.state.is(BlockTags.LEAVES));
                 results.add(new Template(List.copyOf(spans),cells.stream().mapToInt(Cell::y).max().orElse(0)+1,woody,Set.copyOf(soils)));
-            } catch(java.util.concurrent.CancellationException | PredictionWorkDeferred cancelled) {
-                throw cancelled;
+            } catch(java.util.concurrent.CancellationException | PredictionWorkDeferred | PredictionBiomeCache.LookupFailure passed) {
+                throw passed;
             } catch(RuntimeException unsupported) { templateFailures++; }
         }
         return List.copyOf(results);

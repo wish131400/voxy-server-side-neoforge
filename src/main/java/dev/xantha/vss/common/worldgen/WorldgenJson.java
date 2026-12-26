@@ -37,10 +37,20 @@ public final class WorldgenJson {
         }
     }
 
-    /** Runtime reconstruction retains paths/epochs; persistent cache identity compares their content. */
+    /**
+     * Runtime reconstruction retains paths/epochs; persistent cache identity compares their content.
+     * The server's feature order can change every time it starts and never touches terrain, so it does not count here:
+     * the cached records that contain plants carry its identity themselves.
+     */
     public static String cacheSha256(JsonElement value) {
         if (value == null || !value.isJsonObject()) return sha256(value == null ? JsonNull.INSTANCE : value);
         var root=BiolithCacheIdentity.project(value.getAsJsonObject());
+        if (root.has(WorldgenFeatureSteps.FIELD)) {
+            var terrain=new JsonObject();
+            for (var entry:root.entrySet())
+                if (!entry.getKey().equals(WorldgenFeatureSteps.FIELD)) terrain.add(entry.getKey(),entry.getValue());
+            root=terrain;
+        }
         var runtime=root.get("vss_freeterraforged_runtime");
         if (runtime == null || !runtime.isJsonObject()) return sha256(root);
         var epoch=runtime.getAsJsonObject();

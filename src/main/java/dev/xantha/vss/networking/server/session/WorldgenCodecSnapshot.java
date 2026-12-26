@@ -7,10 +7,12 @@ import com.mojang.serialization.Codec;
 import com.mojang.serialization.JsonOps;
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.common.processing.LodByteCompression;
+import dev.xantha.vss.common.worldgen.AppliedBiomeCodec;
 import dev.xantha.vss.common.worldgen.DensityFunctionSnapshot;
 import dev.xantha.vss.common.worldgen.DensityFunctionReferences;
 import dev.xantha.vss.common.worldgen.FreeTerraForgedVariant;
 import dev.xantha.vss.common.worldgen.FreeTerraForgedRuntime;
+import dev.xantha.vss.common.worldgen.WorldgenFeatureSteps;
 import dev.xantha.vss.common.worldgen.WorldgenRegistryDependencies;
 import dev.xantha.vss.common.worldgen.WorldgenSectionCache;
 import dev.xantha.vss.common.worldgen.GeneratorTerrainCapabilities;
@@ -78,7 +80,8 @@ final class WorldgenCodecSnapshot {
         // Keep the same worldgen inputs as the WorldgenDump.  The
         // client can then run feature/structure probes without asking the
         // server for another metadata round trip.
-        root.add("biomes", optional(access, dependencies, Registries.BIOME, Biome.DIRECT_CODEC));
+        root.add("biomes", WorldgenSectionCache.section(
+                access, dependencies, Registries.BIOME, AppliedBiomeCodec.CODEC, WorldgenCodecSnapshot::encodeBiomes));
         root.add("configured_carvers", optional(
                 access, dependencies, Registries.CONFIGURED_CARVER, ConfiguredWorldCarver.DIRECT_CODEC));
         root.add("placed_features", optional(
@@ -269,8 +272,9 @@ final class WorldgenCodecSnapshot {
                         !root.has("vss_original_stages"));
         plan = applyExtension(root, plan, extension);
         root.add(TerrainPredictionPlan.FIELD, plan.encode());
+        if (!root.has("vss_unsupported_reason")) WorldgenFeatureSteps.write(root, generator, access);
         if (generator.getClass() != NoiseBasedChunkGenerator.class) snapshotActualGenerator(root, generator, access, dependencies);
-        Encoded encoded = compress(root);
+        Encoded encoded = withinBudget(root, compress(root));
         if (unwrappedRegions && root.get("vss_terrablender") instanceof JsonObject regions
                 && regions.has(TerraBlenderRegionSource.SOURCE_MARKER) && exceedsHeadroom(encoded)) {
             // The unwrapped region section is the optional part: without it the snapshot is what it was before.
@@ -344,8 +348,9 @@ final class WorldgenCodecSnapshot {
         plan = applyExtension(root, plan, extension);
         root.add(TerrainPredictionPlan.FIELD, plan.encode());
         if (plan.kind() == TerrainPredictionPlan.Kind.UNAVAILABLE) root.addProperty("vss_unsupported_reason", plan.reason());
+        if (plan.kind() == TerrainPredictionPlan.Kind.NOISE_GRAPH) WorldgenFeatureSteps.write(root, generator, access);
         snapshotActualGenerator(root, generator, access, dependencies);
-        var encoded = compress(root);
+        var encoded = withinBudget(root, compress(root));
         if (root.has("vss_generator") && exceedsHeadroom(encoded)) {
             root.remove("vss_generator");
             root.addProperty("vss_generator_error", "Optional generator codec exceeds snapshot budget");
@@ -385,6 +390,14 @@ final class WorldgenCodecSnapshot {
             root.addProperty("vss_generator_error", failure.getClass().getSimpleName());
             VSSLogger.debug("VSS optional generator codec unavailable for " + generator.getClass().getName() + ": " + failure);
         }
+    }
+    /** The feature order is the first section to go: without it a client sorts the features itself and loses nothing else. */
+    private static Encoded withinBudget(JsonObject root, Encoded encoded) {
+        if (!root.has(WorldgenFeatureSteps.FIELD) || !exceedsHeadroom(encoded)) return encoded;
+        root.remove(WorldgenFeatureSteps.FIELD);
+        VSSLogger.warn("VSS left the feature order out of a generator snapshot over its budget (" + encoded.bytes().length
+                + " B compressed, " + encoded.rawSize() + " B raw); clients sort the features themselves");
+        return compress(root);
     }
     private static boolean exceedsHeadroom(Encoded encoded) {
         return encoded.bytes().length > GENERATOR_BYTES_HEADROOM || encoded.rawSize() > GENERATOR_RAW_BYTES_HEADROOM;
@@ -560,6 +573,12 @@ final class WorldgenCodecSnapshot {
         return biomes;
     }
 
+    private static <T> JsonObject encodeBiomes(RegistryAccess access, RegistryOps<JsonElement> ops,
+                                               ResourceKey<? extends Registry<T>> key, Codec<T> codec) {
+        access.registry(Registries.BIOME).ifPresent(AppliedBiomeCodec::reportOmitted);
+        return encodeOptional(access, ops, key, codec);
+    }
+
     static <T> JsonObject encodeOptional(RegistryAccess access, RegistryOps<JsonElement> ops,
                                         ResourceKey<? extends Registry<T>> key, Codec<T> codec) {
         JsonObject result = new JsonObject();
@@ -637,7 +656,7 @@ final class WorldgenCodecSnapshot {
                     java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
             root.add("vss_dimension_type", net.minecraft.world.level.dimension.DimensionType.DIRECT_CODEC
                     .encodeStart(JsonOps.INSTANCE, type).getOrThrow());
-            Encoded encoded = compress(root);
+            Encoded encoded = withinBudget(root, compress(root));
             return exceedsHeadroom(encoded) ? unavailableSnapshot("Dimension type metadata exceeds snapshot budget") : encoded;
         } catch (java.io.IOException failure) {
             throw new IllegalStateException("Cannot append prediction dimension type", failure);
@@ -665,7 +684,7 @@ final class WorldgenCodecSnapshot {
                 root.add(TerrainPredictionPlan.FIELD, TerrainPredictionPlan.unavailable(reason).encode());
                 VSSLogger.warn(reason);
             }
-            Encoded encoded = compress(root);
+            Encoded encoded = withinBudget(root, compress(root));
             return exceedsHeadroom(encoded) ? unavailableSnapshot("TerraBlender End routing exceeds snapshot budget") : encoded;
         } catch (java.io.IOException failure) {
             throw new IllegalStateException("Cannot append server biome routing", failure);

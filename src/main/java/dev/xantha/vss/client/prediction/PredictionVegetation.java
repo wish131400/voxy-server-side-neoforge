@@ -1,6 +1,7 @@
 package dev.xantha.vss.client.prediction;
 
 import dev.xantha.vss.common.VSSLogger;
+import dev.xantha.vss.common.worldgen.WorldgenFeatureSteps;
 import dev.xantha.vss.config.VSSClientConfig;
 import java.util.ArrayList;
 import java.util.Comparator;
@@ -17,7 +18,6 @@ import net.minecraft.core.RegistryAccess;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.tags.BlockTags;
-import net.minecraft.world.level.biome.FeatureSorter;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.GenerationStep;
@@ -158,10 +158,7 @@ final class PredictionVegetation {
         if (context.generatorContext() != null && context.randomStateContext() != null && access != null) {
             try {
                 var generator = context.generatorContext();
-                var steps = FeatureSorter.buildFeaturesPerStep(
-                        List.copyOf(generator.getBiomeSource().possibleBiomes()),
-                        biome -> generator.getBiomeGenerationSettings(biome).features(), true);
-                found = steps.stream().map(step -> List.copyOf(step.features())).toList();
+                found = WorldgenFeatureSteps.of(generator).stream().map(step -> List.copyOf(step.features())).toList();
             } catch (RuntimeException failure) {
                 if (VSSClientConfig.CONFIG.debugLogging) {
                     VSSLogger.debug("VSS vegetation placement context unavailable: " + failure);
