@@ -30,7 +30,7 @@ allprojects {
             include '**/VoxyIngestMixinApplicationTest.class'
             include '**/VoxyNeighborVariantMixinTest.class'
             include '**/PredictionFeatureMemoryTest.class', '**/PredictionVoxyPreparationTest.class', '**/VoxyNativeFaceContractTest.class'
-            include '**/StrictIngestCompletionTest.class', '**/VoxyCompatIngestHookTest.class', '**/VoxyIngestControlTest.class'
+            include '**/StrictIngestCompletionTest.class', '**/VoxyCompatIngestHookTest.class', '**/VoxyIngestControlTest.class', '**/VoxyTranslucentOrderTest.class'
             forkEvery = 1
             maxHeapSize = '2G'
             systemProperty 'vss.voxyJar', providers.gradleProperty('vssVoxyJar').get()
@@ -71,7 +71,7 @@ allprojects {
                     classpath = sourceSets.test.runtimeClasspath
                     useJUnitPlatform()
                     dependsOn tasks.named('voxyFluidTransitionsTest')
-                    include '**/VoxyFluidSurfaceTest.class'
+                    include '**/VoxyFluidSurfaceTest.class', '**/VoxyTranslucentOrderTest.class'
                     include '**/VoxyPredictionMixinApplicationTest.class', '**/VoxyPredictionCapabilitiesTest.class', '**/VoxyIngestMixinApplicationTest.class'
                     include '**/VoxyNativeFaceContractTest.class', '**/VoxyRenderPipelineMixinApplicationTest.class', '**/PredictionIrisHookTest.class'
                     forkEvery = 1
