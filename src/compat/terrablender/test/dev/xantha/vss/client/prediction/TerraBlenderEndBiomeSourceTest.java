@@ -4,13 +4,26 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
+import dev.xantha.vss.common.worldgen.TerraBlenderEndRouting;
+import dev.xantha.vss.common.worldgen.WorldgenFeatureSteps;
+import dev.xantha.vss.common.worldgen.WorldgenJson;
+import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
+import dev.xantha.vss.networking.server.session.WorldgenRegistrySnapshotTestBridge;
 import dev.xantha.vss.testutil.TerrainPredictionFixtures;
+import dev.xantha.vss.testutil.VssLogLines;
 import java.lang.reflect.Method;
+import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import net.minecraft.core.Holder;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.world.level.Level;
 import net.minecraft.world.level.biome.Biome;
 import net.minecraft.world.level.biome.BiomeSource;
 import net.minecraft.world.level.biome.Climate;
+import net.minecraft.world.level.biome.TheEndBiomeSource;
+import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
+import net.minecraft.world.level.levelgen.NoiseGeneratorSettings;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
@@ -64,6 +77,34 @@ class TerraBlenderEndBiomeSourceTest {
         assertNull(point.get(), "center must not evaluate erosion");
         assertEquals("minecraft:end_highlands", sample(source, 301, -17, -47, sampler).unwrapKey().orElseThrow().location().toString());
         assertArrayEquals(new int[]{1204, -68, -188}, point.get(), "TerraBlender uses exact block coordinates instead of chunk centers");
+    }
+    /** The server numbers the features of the biomes in its End. A biome listed only here would have features without a number. */
+    @Test void theServersFeatureNumbersFitTheRoutedEnd() throws Exception {
+        var access = TerrainPredictionFixtures.loadServerAccess();
+        // Without the mod's own changes to the source only a biome modifier makes this server send its numbers.
+        var highlands = access.registryOrThrow(Registries.BIOME).getHolderOrThrow(net.minecraft.world.level.biome.Biomes.END_HIGHLANDS);
+        var bamboo = access.registryOrThrow(Registries.PLACED_FEATURE).getHolderOrThrow(net.minecraft.data.worldgen.placement.VegetationPlacements.BAMBOO);
+        highlands.value().modifiableBiomeInfo().applyBiomeModifiers(highlands, List.of(new net.neoforged.neoforge.common.world.BiomeModifiers.AddFeaturesBiomeModifier(
+                net.minecraft.core.HolderSet.direct(highlands), net.minecraft.core.HolderSet.direct(bamboo),
+                net.minecraft.world.level.levelgen.GenerationStep.Decoration.VEGETAL_DECORATION)), access);
+        var server = new NoiseBasedChunkGenerator(TheEndBiomeSource.create(access.lookupOrThrow(Registries.BIOME)),
+                access.registryOrThrow(Registries.NOISE_SETTINGS).getHolderOrThrow(NoiseGeneratorSettings.END));
+        var root = WorldgenRegistrySnapshotTestBridge.encodeGenerator(server, access);
+        root.add(TerraBlenderEndRouting.FIELD, snapshot());
+        byte[] generator = root.toString().getBytes(StandardCharsets.UTF_8);
+        byte[] registries = WorldgenRegistrySnapshotTestBridge.encode(access).toString().getBytes(StandardCharsets.UTF_8);
+        var payload = new WorldgenProfileS2CPayload(WorldgenProfileS2CPayload.FORMAT_VERSION, 42, 1, 0, registries.length, registries,
+                List.of(new WorldgenProfileS2CPayload.DimensionProfile(Level.END.location(), 42, 0, 256, "noise", "minecraft:end", 0L,
+                        0, generator.length, generator)));
+        try (var log = new VssLogLines()) {
+            var sampler = ClientWorldgenProfileDecoder.decode(payload, TerrainPredictionFixtures.access()).get(Level.END);
+            assertNotNull(sampler);
+            try {
+                assertInstanceOf(TerraBlenderEndBiomeSource.class, sampler.decorationContext().generatorContext().getBiomeSource());
+                assertEquals(List.of(), log.containing("feature order"));
+                assertEquals(WorldgenJson.sha256(root.get(WorldgenFeatureSteps.FIELD)), sampler.decorationContext().featureNumbering());
+            } finally { PredictionResources.releaseSampler(sampler); }
+        }
     }
     @Test void missingBiomeHolderRejectsTheRequiredAdapter() {
         var registries = ClientWorldgenRegistries.decode(TerrainPredictionFixtures.emptyRegistries(), TerrainPredictionFixtures.access());

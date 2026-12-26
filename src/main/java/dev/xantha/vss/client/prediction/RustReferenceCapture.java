@@ -124,8 +124,7 @@ public final class RustReferenceCapture {
             var biomes = List.copyOf(generatorContext.getBiomeSource().possibleBiomes());
             for (var biome : biomes) for (var step : generatorContext.getBiomeGenerationSettings(biome).features())
                 for (var feature : step) featureNames.put(feature.value(), feature.unwrapKey().map(k -> k.location().toString()).orElse("inline"));
-            var steps = net.minecraft.world.level.biome.FeatureSorter.buildFeaturesPerStep(biomes,
-                    b -> generatorContext.getBiomeGenerationSettings(b).features(), true);
+            var steps = dev.xantha.vss.common.worldgen.WorldgenFeatureSteps.of(generatorContext);
             int decorationStep = GenerationStep.Decoration.VEGETAL_DECORATION.ordinal();
             if (steps.size() > decorationStep) for (var feature : steps.get(decorationStep).features()) order.add(featureNames.getOrDefault(feature, "inline"));
             write(directory.resolve("vegetation-feature-order.json"), JSON.toJson(order).getBytes(StandardCharsets.UTF_8));

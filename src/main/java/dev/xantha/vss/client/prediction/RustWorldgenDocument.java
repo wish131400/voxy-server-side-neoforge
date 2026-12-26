@@ -1,15 +1,18 @@
 package dev.xantha.vss.client.prediction;
 
 import com.google.gson.*;
+import dev.xantha.vss.common.worldgen.WorldgenFeatureSteps;
 import java.io.IOException;
 import java.util.*;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.level.biome.FeatureSorter;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.DoublePlantBlock;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
+import net.minecraft.world.level.chunk.ChunkGenerator;
 
 /** Data transfer only: no per-column density, material, biome or feature computation. */
 final class RustWorldgenDocument {
@@ -174,6 +177,7 @@ final class RustWorldgenDocument {
         JsonObject result = new JsonObject();
         RustBiomeSourceProjection.generator(generator).entrySet().stream().filter(entry -> !entry.getKey().equals("vss_generator")
                 && !entry.getKey().equals("vss_generator_error") && !entry.getKey().equals("vss_lod_parameters")
+                && !entry.getKey().equals(WorldgenFeatureSteps.FIELD)
                 && !entry.getKey().equals(dev.xantha.vss.common.worldgen.TerrainPredictionPlan.FIELD))
                 .forEach(entry -> result.add(entry.getKey(), entry.getValue()));
         RustSurfaceRegistries.copy(registries, result);
@@ -185,6 +189,7 @@ final class RustWorldgenDocument {
         context.generatorContext().getBiomeSource().possibleBiomes().forEach(b -> possible.add(
                 b.unwrapKey().orElseThrow(() -> new IllegalArgumentException("Inline biome needs a native identity")).location().toString()));
         result.add("possible_biomes", possible);
+        numberFeatures(result, context.generatorContext());
         JsonObject bounds = new JsonObject();
         bounds.addProperty("min_y", context.profile().minY());
         bounds.addProperty("height", context.profile().height());
@@ -198,6 +203,68 @@ final class RustWorldgenDocument {
         JsonArray states = new JsonArray();
         for (BlockState state : shared.canonicalStates()) states.add(encodeState(state));
         result.add("input_states", states);
+        return result;
+    }
+
+    /** Sorts after every real biome, so the native indices of those stay as they were. No biome source can select it. */
+    static final String NUMBERING_BIOME = "~vss:feature_steps";
+
+    /**
+     * The native core sorts features itself and refuses lists that form a cycle. One more possible biome that lists every
+     * feature by number, with the real lists in that same order, leaves it a single result: the numbers Java places with.
+     */
+    private static void numberFeatures(JsonObject document, ChunkGenerator generator) {
+        List<FeatureSorter.StepFeatureData> steps;
+        try {
+            steps = WorldgenFeatureSteps.of(generator);
+        } catch (IllegalStateException cycle) {
+            // Java plants nothing without numbers. The native core refuses the same lists and says why.
+            return;
+        }
+        JsonObject source = document.getAsJsonObject("biomes"), biomes = new JsonObject(), sample = null;
+        source.entrySet().forEach(entry -> biomes.add(entry.getKey(), entry.getValue()));
+        var names = steps.stream().map(step -> new String[step.features().size()]).toList();
+        for (var biome : generator.getBiomeSource().possibleBiomes()) {
+            String id = biome.getRegisteredName();
+            // Without the biome's definition the native core refuses the document on its own.
+            if (!(source.get(id) instanceof JsonObject definition)) return;
+            sample = definition;
+            var numbered = new JsonArray();
+            var lists = generator.getBiomeGenerationSettings(biome).features();
+            for (int step = 0; step < lists.size(); step++) {
+                var list = new JsonArray();
+                if (step < steps.size()) {
+                    var known = names.get(step);
+                    var numbers = new BitSet();
+                    for (var feature : lists.get(step)) {
+                        // Java places features without an id; they only take a number here.
+                        int number = feature.unwrapKey().isEmpty() ? -1 : steps.get(step).indexMapping().applyAsInt(feature.value());
+                        if (number < 0) continue;
+                        if (known[number] == null) known[number] = feature.getRegisteredName();
+                        numbers.set(number);
+                    }
+                    numbers.stream().forEach(number -> list.add(known[number]));
+                }
+                numbered.add(list);
+            }
+            biomes.add(id, withFeatures(definition, numbered));
+        }
+        if (sample == null) return;
+        var complete = new JsonArray();
+        for (var known : names) {
+            var list = new JsonArray();
+            for (String name : known) list.add(name != null ? name : "unnamed#" + list.size());
+            complete.add(list);
+        }
+        biomes.add(NUMBERING_BIOME, withFeatures(sample, complete));
+        document.add("biomes", biomes);
+        document.getAsJsonArray("possible_biomes").add(NUMBERING_BIOME);
+    }
+
+    private static JsonObject withFeatures(JsonObject biome, JsonArray features) {
+        var result = new JsonObject();
+        biome.entrySet().forEach(entry -> result.add(entry.getKey(), entry.getValue()));
+        result.add("features", features);
         return result;
     }
 

@@ -515,6 +515,50 @@ class PredictionVoxelCacheTest {
         }
     }
 
+    @Test void scatteredTemplatesDoNotDependOnTheNumbering() throws Exception {
+        var original=tile(key,32,true);
+        var v=original.data().voxyTile;
+        original.data().voxyTile=new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
+                v.step(),v.columns(),v.features(),v.terrainBytes(),true,1,null,true);
+        original.data().completedTemplates=true;
+        String catalog="a".repeat(64);
+        try(var disk=new PredictionDiskCache(directory,77,null,PredictionVoxelCache.plantIdentity(catalog,"1".repeat(64)));var lease=disk.lease(diskKey())) {
+            assertTrue(disk.writeVoxelsLater(lease,original,3,identity).get(5,TimeUnit.SECONDS));
+        }
+        PredictionCacheTestFiles.awaitBackgroundClose();
+        try(var disk=new PredictionDiskCache(directory,77,null,PredictionVoxelCache.plantIdentity(catalog,"2".repeat(64)));var lease=disk.lease(diskKey())) {
+            var saved=disk.readVoxels(lease,key,3,identity,true);
+            assertTrue(saved.completedTemplates());
+            assertEquals(v.features(),saved.voxels().features());
+        }
+    }
+
+    /** The templates and the numbering share one field of the record. Only a new numbering leaves the terrain usable. */
+    @Test void onlyAnotherNumberingKeepsTheTerrain() throws Exception {
+        String a="a".repeat(64),b="b".repeat(64),one="1".repeat(64),two="2".repeat(64);
+        assertNull(PredictionVoxelCache.plantIdentity(null,null));
+        assertEquals(a,PredictionVoxelCache.plantIdentity(a,null));
+        String[][] terrainOnly={{a,one,a,two},{a,one,a,null},{a,null,a,one},{null,one,null,two},{null,one,null,null},{null,null,null,one}};
+        String[][] nothing={{a,one,b,one},{a,null,b,one},{a,one,null,one},{null,null,a,one}};
+        for(var rows:List.of(terrainOnly,nothing)) for(var row:rows) {
+            String label=java.util.Arrays.toString(row);
+            try(var disk=new PredictionDiskCache(directory,77,null,PredictionVoxelCache.plantIdentity(row[0],row[1]));var lease=disk.lease(diskKey())) {
+                disk.writeVoxelsLater(lease,tile(key,32,true),3,identity).get(5,TimeUnit.SECONDS);
+                assertTrue(disk.readVoxels(lease,key,3,identity).voxels().surfaceComplete(),label);
+            }
+            PredictionCacheTestFiles.awaitBackgroundClose();
+            try(var disk=new PredictionDiskCache(directory,77,null,PredictionVoxelCache.plantIdentity(row[2],row[3]));var lease=disk.lease(diskKey())) {
+                var saved=disk.readVoxels(lease,key,3,identity);
+                if(rows==nothing) assertNull(saved,label);
+                else {
+                    assertFalse(saved.voxels().surfaceComplete(),label);
+                    assertEquals(tile(key,32,true).data().voxyTile.features().subList(0,1),saved.voxels().features(),label);
+                }
+            }
+            PredictionCacheTestFiles.awaitBackgroundClose();
+        }
+    }
+
     static PredictionTile tile(PredictionTileKey key,int axis,boolean complete) {
         int span=64<<key.lod(),step=span/axis;
         var sample=PredictionVoxelFixtures.sample(64);
