@@ -33,6 +33,7 @@ final class PredictionDecorationLevel extends FeatureStampLevel {
         return context.randomStateContext();
     }
     @Override public ClientTerrainSampler predictionContext() { return context; }
+    @Override public boolean atWorldPositions() { return true; }
     byte[] featureTemplateBytes(net.minecraft.resources.ResourceLocation resource) {
         return FreeTerraForgedDecorationContext.templateBytes(context.structureTemplates(), resource);
     }

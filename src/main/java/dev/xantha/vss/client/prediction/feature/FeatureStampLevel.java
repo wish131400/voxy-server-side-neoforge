@@ -199,6 +199,8 @@ public class FeatureStampLevel implements WorldGenLevel, dev.xantha.vss.client.p
     public long seed() { return seed; }
     /** Identity only; optional placement filters must never obtain a live server from a prediction level. */
     public net.minecraft.resources.ResourceLocation predictionDimension() { return null; }
+    /** Whether positions here are the predicted world's. False for a stamp, whose origin stands for any place. */
+    public boolean atWorldPositions() { return false; }
     @Override public long getSeed() { return seed; }
     @Override public boolean isClientSide() { return false; }
     @Override public boolean hasChunk(int x, int z) { return true; }

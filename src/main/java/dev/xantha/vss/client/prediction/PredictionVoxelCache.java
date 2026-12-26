@@ -57,7 +57,7 @@ final class PredictionVoxelCache {
     // Only built-in routes binding BOTH full content digests can replace a transport fingerprint.
     static final java.util.regex.Pattern CONTENT_ROUTE = java.util.regex.Pattern.compile(
             "session-block-mappings-r1:(?:aquifer-material-r1:density-preview-height-r1:)?"
-            + "(?:ftf-runtime-surface-r1:)?(?:terrain-surface-context-r2:)?"
+            + "(?:ftf-runtime-surface-r1:)?(?:" + PredictionBackendSelection.RTF_FEATURES + ")?(?:terrain-surface-context-r2:)?"
             + "(?:worldgen-compat-r2|staged-worldgen-r4):([0-9a-f]{64}):[0-9a-f]{64}");
 
     static byte[] identity(ClientTerrainSampler sampler) {

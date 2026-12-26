@@ -18,4 +18,16 @@ public abstract class FreeTerraForgedPredictionFiltersMixin {
     private void vss$nativePredictionFilters(@Coerce Object tile, boolean optional, CallbackInfo ci) {
         if (FreeTerraForgedNativeFilters.apply(this, tile, optional)) ci.cancel();
     }
+
+    @Inject(method = "apply(Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile;ZLjava/lang/Runnable;)V",
+            at = @At("HEAD"), cancellable = true, require = 0, remap = false)
+    private void vss$nativePredictionFiltersWithFinish(@Coerce Object tile, boolean optional, Runnable finishTerrain, CallbackInfo ci) {
+        if (FreeTerraForgedNativeFilters.apply(this, tile, optional, finishTerrain)) ci.cancel();
+    }
+
+    @Inject(method = "reapplyRequiredFilters(Lraccoonman/reterraforged/world/worldgen/densityfunction/tile/Tile;)V",
+            at = @At("HEAD"), cancellable = true, require = 0, remap = false)
+    private void vss$nativeRequiredFilters(@Coerce Object tile, CallbackInfo ci) {
+        if (FreeTerraForgedNativeFilters.apply(this, tile, false)) ci.cancel();
+    }
 }

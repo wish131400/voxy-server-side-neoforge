@@ -116,7 +116,7 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
     @Override public int surfaceY(int x, int z) { prepare(x, z); return super.surfaceY(x, z); }
     @Override public int groundY(int x, int z) { prepare(x, z); return super.groundY(x, z); }
     @Override Holder<Biome> noiseBiome(int x, int y, int z) {
-        prepare(x << 2, z << 2);
+        if (cells != null && !FreeTerraForgedDensity.coarse()) cells.load(x << 2, z << 2);
         return super.noiseBiome(x, y, z);
     }
 

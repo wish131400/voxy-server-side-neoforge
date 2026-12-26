@@ -13,11 +13,13 @@ import org.junit.jupiter.api.*;
 
 class PredictionCacheDecodeTest {
     @BeforeAll static void bootstrap() { TerrainPredictionFixtures.bootstrap(); }
-    private static ClientWorldgenProfileDecoder.Session session() throws Exception {
+    private static ClientWorldgenProfileDecoder.Session session() throws Exception { return session(new JsonObject()); }
+    private static ClientWorldgenProfileDecoder.Session session(JsonObject more) throws Exception {
         var document=LithostitchedNativeTest.document();var registries=TerrainPredictionFixtures.emptyRegistries();var generator=new JsonObject();
         registries.add("biomes",document.get("biomes"));
         for(String key:List.of("noises","density_functions"))registries.add(key,document.get(key));
         for(String key:List.of("settings","biome_source"))generator.add(key,document.get(key));
+        more.entrySet().forEach(entry->generator.add(entry.getKey(),entry.getValue()));
         byte[] data=generator.toString().getBytes(StandardCharsets.UTF_8),registry=registries.toString().getBytes(StandardCharsets.UTF_8);
         var profile=new DimensionProfile(Level.OVERWORLD.location(),42,-64,384,"noise","minecraft:overworld",123,0,data.length,data);
         var payload=new WorldgenProfileS2CPayload(WorldgenProfileS2CPayload.FORMAT_VERSION,42,1,0,registry.length,registry,List.of(profile));
@@ -42,6 +44,18 @@ class PredictionCacheDecodeTest {
                 assertNull(cached.generatorContext());assertNull(cached.randomStateContext());
             });
             assertEquals(List.of("cache","generation"),stages);
+        } finally {owned.forEach(PredictionResources::releaseSampler);}
+    }
+    @Test void reTerraForgedWorldWithRealisticRiversShowsNeitherOldRecordsNorTerrainWithoutThem() throws Exception {
+        var generator=new JsonObject();generator.addProperty("vss_freeterraforged_variant","reterraforged");
+        var owned=new ArrayList<ClientTerrainSampler>();
+        try(var session=session(generator)) {
+            // The registry codec of the preset is ReTerraForged's own; only its JSON decides here.
+            var registries=ClientWorldgenProfileDecoder.Session.class.getDeclaredField("registryRoot");registries.setAccessible(true);
+            ((JsonObject)registries.get(session)).add("custom_registries",com.google.gson.JsonParser.parseString(
+                    "{\"reterraforged:worldgen/preset\":{\"reterraforged:preset\":{\"rivers\":{\"hydrologyMode\":\"REALISTIC\"}}}}"));
+            session.decode(Level.OVERWORLD,()->true,(key,full)->owned.add(full),(key,cached)->owned.add(cached));
+            assertEquals(List.of(),owned);
         } finally {owned.forEach(PredictionResources::releaseSampler);}
     }
     @Test void cancellationAfterCachePublicationDoesNotPublishOrAllocateAFullBackend() throws Exception {
