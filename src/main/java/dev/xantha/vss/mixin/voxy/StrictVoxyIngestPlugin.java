@@ -103,6 +103,8 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
             bind.add(call("submittedSnapshot", "(" + OBJECT + ")V"));
         }
         enqueue.instructions.insertBefore(publish, bind);
+        // At its node limit this queue returns TRUE without publishing anything.
+        if (pending) enqueue.instructions.insert(call("offered", "()V"));
         if (!pending) for (MethodNode local : node.methods) if (local.name.equals("enqueueIngest")) {
             for (MethodInsnNode publication : calls(local, DEQUE, "add", "(" + OBJECT + ")Z")) {
                 var registration = new InsnList();
@@ -125,6 +127,7 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
             after(enqueue, publish, "discarded");
             for (var remove : calls(enqueue, MAP, "remove", REMOVE)) after(enqueue, remove, "discarded");
             after(worker, calls(worker, MAP, "remove", REMOVE).get(0), "workerTask");
+            reportJobsDroppedOnShutdown(node, task);
         } else after(worker, pops.get(0), "workerTask");
         enqueue.maxStack += 2;
         worker.maxStack += 2;
@@ -137,6 +140,19 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
         marker.maxStack = 1;
         node.methods.add(marker);
         return true;
+    }
+
+    /** Voxy stops its workers and then walks the pending map to release the worlds, so every job it reads there is undone. */
+    private static void reportJobsDroppedOnShutdown(ClassNode node, String task) {
+        MethodNode shutdown = method(node, "shutdown", "()V");
+        List<MethodInsnNode> reads = shutdown == null ? List.of() : calls(shutdown, "java/util/Map$Entry", "getValue", "()" + OBJECT);
+        if (reads.size() != 1 || !(nextCode(reads.get(0)) instanceof TypeInsnNode type)
+                || type.getOpcode() != Opcodes.CHECKCAST || !type.desc.equals(task)) {
+            VSSLogger.warn("Unsupported Voxy ingest shutdown layout; columns it drops are not requested again in this session");
+            return;
+        }
+        after(shutdown, reads.get(0), "discarded");
+        shutdown.maxStack++;
     }
 
     private static void wrapWorker(ClassNode node, MethodNode body) {

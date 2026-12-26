@@ -26,6 +26,7 @@ public class IngestQueueFixture {
         public int executions;
         public boolean fail;
         public void execute() { executions++; if (fail) throw new IllegalStateException("scheduler"); }
+        public int shutdown() { return 0; }
     }
     public static class PerfStats {
         public static final LongAdder ingestOverflowDropped = new LongAdder();
@@ -50,6 +51,18 @@ public class IngestQueueFixture {
         ingestQueue.add(new IngestNode(key, task.section()));
         try { service.execute(); return true; }
         catch (Exception shutdown) { return false; }
+    }
+
+    public void shutdown() {
+        service.shutdown();
+        ingestQueue.clear();
+        queuedNodes.set(0);
+        var it = pending.entrySet().iterator();
+        while (it.hasNext()) {
+            var entry = it.next();
+            it.remove();
+            entry.getValue().world().releaseRef();
+        }
     }
 
     public void processJob() {
