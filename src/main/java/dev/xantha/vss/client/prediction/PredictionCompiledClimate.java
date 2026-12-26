@@ -15,10 +15,20 @@ final class PredictionCompiledClimate {
         // The compiled graph itself is opaque. Its original graph is evidence of
         // dependencies only: never substitute that graph for the actual evaluator.
         Class<?> type = source.getClass();
-        if (type.getName().equals(PACKAGE + "CompiledDensityFunction")) type = type.getSuperclass();
-        if (type == null || !type.getName().equals(PACKAGE + "SubCompiledDensityFunction")
-                || "off".equals(System.getProperty("vss.horizontalClimate"))) return evaluator;
+        if ("off".equals(System.getProperty("vss.horizontalClimate"))
+                || !(type.getName().equals(PACKAGE + "CompiledDensityFunction")
+                || type.getName().equals(PACKAGE + "SubCompiledDensityFunction"))) return evaluator;
         try {
+            // Some DFC releases put both compiled types under the same abstract
+            // parent. Only inspect known fallback owners, never internal caches.
+            if (type.getName().equals(PACKAGE + "CompiledDensityFunction")) type = type.getSuperclass();
+            if (type == null) return evaluator;
+            if (type.getName().equals(PACKAGE + "SubCompiledDensityFunction")
+                    && type.getSuperclass() != null
+                    && type.getSuperclass().getName().equals(PACKAGE + "AbstractCompiledDensityFunction"))
+                type = type.getSuperclass();
+            if (type == null || !(type.getName().equals(PACKAGE + "SubCompiledDensityFunction")
+                    || type.getName().equals(PACKAGE + "AbstractCompiledDensityFunction"))) return evaluator;
             var getter = type.getDeclaredMethod("getFallback");
             if (getter.getReturnType() != DensityFunction.class || !getter.trySetAccessible()) return evaluator;
             if (!(getter.invoke(source) instanceof DensityFunction graph)
