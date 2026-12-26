@@ -221,11 +221,11 @@ class PredictionVoxelCacheTest {
 
     @Test void oldTemplateCachesReopenDecorationsButPreserveAllTerrain() throws Exception {
         try (var disk = new PredictionDiskCache(directory,77)) {
-            for (int axis : new int[]{8, 16, 32, 64}) {
+            for (int axis : new int[]{8, 16, 32, 64}) for (int cities : new int[]{0, 1}) {
                 var original = tile(key, axis, true);
                 var v = original.data().voxyTile;
                 original.data().voxyTile = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
-                        v.step(),v.columns(),v.features(),v.terrainBytes(),true,1,null,true);
+                        v.step(),v.columns(),v.features(),v.terrainBytes(),true,cities,null,true);
                 original.data().completedTemplates = true;
                 var bytes = new java.io.ByteArrayOutputStream();
                 PredictionVoxelCache.write(new java.io.DataOutputStream(bytes),PredictionVoxelCache.Data.snapshot(original),
@@ -236,7 +236,7 @@ class PredictionVoxelCacheTest {
                     boolean reopen = version < PredictionVoxelCache.TEMPLATE_VERSION;
                     assertEquals(!reopen, restored.completedTemplates());
                     assertEquals(!reopen, restored.voxels().surfaceComplete());
-                    assertEquals(reopen ? 1 : 2, restored.voxels().features().size());
+                    assertEquals(reopen ? cities : 2, restored.voxels().features().size());
                     assertArrayEquals(original.heights(), restored.heights());
                     if (reopen) assertNull(restored.cacheIdentity());
                 }
