@@ -490,8 +490,63 @@ final class PredictionDiskCache implements AutoCloseable {
         });
     }
 
-    boolean writeCapturedNode(Lease lease, PredictionCapturedTerrain.Node node) {
-        return write(lease, 6, output -> node.write(output, mappings, blockMappings));
+    /** Captured nodes encoded for one commit. Closing it ends their leases, and with them a commit that has not begun. */
+    final class CapturedRecords implements AutoCloseable {
+        private final List<Lease> leases = new ArrayList<>();
+        private final List<PredictionRegionStorage.Payload> mips = new ArrayList<>(), leaves = new ArrayList<>();
+        boolean valid() { return leases.stream().allMatch(Lease::valid); }
+        @Override public void close() { leases.forEach(Lease::close); }
+    }
+
+    /** Encodes on the calling worker. The caller closes the result after {@link #commitCaptured}. */
+    CapturedRecords encodeCaptured(Map<Key, PredictionCapturedTerrain.Node> nodes) {
+        var records = new CapturedRecords();
+        try {
+            for (var entry : nodes.entrySet()) {
+                Lease lease = lease(entry.getKey());
+                records.leases.add(lease);
+                var bytes = new ByteArrayOutputStream();
+                encode(lease, 6, output -> entry.getValue().write(output, mappings, blockMappings), bytes);
+                (lease.key.detail == 0 ? records.leaves : records.mips)
+                        .add(new PredictionRegionStorage.Payload(lease.key, bytes.toByteArray()));
+            }
+            return records;
+        } catch (IOException | RuntimeException failure) {
+            records.close();
+            error(failure);
+            throw new IllegalStateException("capture persistence failed", failure);
+        }
+    }
+
+    /**
+     * Blocks the calling worker until the commit thread has stored the records. The leaves go last: a column is complete
+     * once its leaf is stored, and a commit that ends before that leaves at most mips, which the column's next put keeps.
+     *
+     * @return whether all records are stored
+     */
+    boolean commitCaptured(CapturedRecords records) {
+        if (!records.valid() || Thread.currentThread().isInterrupted()) return false;
+        var result = new CompletableFuture<Boolean>();
+        COMMITS.execute(() -> {
+            boolean committed = false;
+            try {
+                committed = shared.regions.writeAll(records.mips, records.leaves, () -> acceptsCaptured(records));
+                if (committed) for (Lease lease : records.leases) committed(lease.key);
+            } catch (IOException | RuntimeException failure) { error(failure); }
+            finally { result.complete(committed); }
+        });
+        try { return result.get(); }
+        catch (InterruptedException interrupted) { Thread.currentThread().interrupt(); }
+        catch (ExecutionException failure) { error(failure); }
+        return false;
+    }
+
+    private boolean acceptsCaptured(CapturedRecords records) {
+        synchronized (shared) {
+            // A closing manager cannot tell the stored tiles about new ground any more. Without its leaf the column
+            // counts as new in the next session, which does.
+            return !finishing && records.valid() && records.leases.stream().noneMatch(lease -> invalidated(lease.key));
+        }
     }
 
     record TerrainData(ClientColumnSample[] samples, long colorFingerprint,
