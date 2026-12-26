@@ -173,7 +173,8 @@ public final class ClientPredictionState {
                 decoder = null; // The queued installation now owns the session.
             } catch (java.util.concurrent.CancellationException ignored) {
                 // Superseding a profile is not a configuration change.
-            } catch (Exception failure) {
+            } catch (Exception | Error failure) {
+                // Nobody reads this future. An error that a mod's codec raises, such as a missing class, ends here or nowhere.
                 if (generation == DECODE_GENERATION.get()) VSSLogger.error("VSS worldgen profile decode failed", failure);
             } finally {
                 if (decoder != null) decoder.close();
