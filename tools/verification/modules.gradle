@@ -97,14 +97,15 @@ tasks.register('columnFilterTest', Test) {
 }
 
 
-// Mixin keeps a process-wide transformer, so the two fixtures need separate JVMs.
+// Mixin keeps a process-wide transformer, so these fixtures need separate JVMs.
 tasks.register('predictionStructureCompatTest', Test) {
     group = 'verification'
-    description = 'Tests the woven CappedProcessor and optional RoadWeaver structure hooks.'
+    description = 'Tests the woven CappedProcessor and optional RoadWeaver structure and Lithostitched noise hooks.'
     testClassesDirs = sourceSets.test.output.classesDirs
     classpath = sourceSets.test.runtimeClasspath
     useJUnitPlatform()
     include '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class'
+    include '**/LithostitchedPredictionNoiseTest.class', '**/PredictionNoiseSlopeTest.class'
     forkEvery = 1
 }
 
@@ -127,6 +128,7 @@ tasks.register('voxyFluidTransitionsTest', Test) {
 
 tasks.named('test', Test).configure {
     exclude '**/architecture/*Test.class', '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class', '**/VoxyRootOrderMixinTest.class'
+    exclude '**/LithostitchedPredictionNoiseTest.class', '**/PredictionNoiseSlopeTest.class'
     // The profile writer needs an isolated directory, supplied by planningConsumerTest.
     exclude '**/PredictionDemandProfileTest.class'
     if (providers.gradleProperty('vssBenchmarks').getOrElse('false').toBoolean()) {

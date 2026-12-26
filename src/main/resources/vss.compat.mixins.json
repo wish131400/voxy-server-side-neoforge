@@ -29,6 +29,8 @@
     "client.PredictionStructureTerrainMixin",
     "client.CappedProcessorPredictionSeedMixin",
     "client.RoadWeaverPredictionRoadQueryMixin",
+    "client.LithostitchedNoiseSlopePredictionMixin",
+    "client.LithostitchedPlacementConditionPredictionMixin",
     "voxy.PredictionVoxyMeshSourceMixin",
     "voxy.PredictionVoxyNeighborSourceMixin",
     "voxy.PredictionVoxyWorldEventMixin",

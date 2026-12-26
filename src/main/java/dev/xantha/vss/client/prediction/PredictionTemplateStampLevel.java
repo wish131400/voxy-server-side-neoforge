@@ -63,6 +63,10 @@ class PredictionTemplateStampLevel extends FeatureStampLevel {
 
     @Override public ResourceLocation predictionDimension() { return context.profile().dimension(); }
 
+    @Override public net.minecraft.world.level.levelgen.RandomState predictionRandomState() {
+        return context.randomStateContext();
+    }
+
     PredictionStructureTemplates templateManager() {
         if (templates == null) {
             try { templates = PredictionStructureTemplates.open(context.structureTemplates()); }
