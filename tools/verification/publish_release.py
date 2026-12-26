@@ -1,5 +1,6 @@
 """Promote a verified paired release to both projects' lib directories."""
 import argparse
+from contextlib import nullcontext
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -28,7 +29,7 @@ def replace_file(source, target):
         temporary.unlink(missing_ok=True)
 
 
-def publish(release, projects, sources):
+def publish(release, projects, sources, *, with_zip=False):
     manifest = json.loads((release / "manifest.json").read_text(encoding="utf-8"))
     snapshot = json.loads((release / "source-snapshot.json").read_text(encoding="utf-8"))
     build_id = manifest["buildId"]
@@ -38,8 +39,8 @@ def publish(release, projects, sources):
     artifacts = {}
     copies = []
     # Complete all validation before updating either project.
-    with zipfile.ZipFile(bundle) as archive:
-        if archive.testzip() is not None:
+    with (zipfile.ZipFile(bundle) if with_zip else nullcontext()) as archive:
+        if archive is not None and archive.testzip() is not None:
             raise ValueError("Corrupt release ZIP")
         for platform, project in projects.items():
             filename = "vss-" + version + "-" + platform + ("-1.21.1.jar" if platform == "neoforge" else "-1.20.1.jar")
@@ -47,7 +48,7 @@ def publish(release, projects, sources):
             jar = release / relative
             if sha(jar) != files[relative]["sha256"]:
                 raise ValueError("Release manifest checksum mismatch: " + relative)
-            if hashlib.sha256(archive.read(relative)).hexdigest() != sha(jar):
+            if archive is not None and hashlib.sha256(archive.read(relative)).hexdigest() != sha(jar):
                 raise ValueError("ZIP contains a different JAR: " + relative)
             for name, expected in snapshot[platform].items():
                 # Release documentation/tools may advance after compilation.
@@ -60,7 +61,9 @@ def publish(release, projects, sources):
             if extra:
                 raise ValueError("Untested files in main source tree: " + str(extra))
             artifacts[platform] = verify(jar, platform, build_id, sources[platform])
-            copies.extend([(jar, project / "lib" / filename), (bundle, project / "lib" / bundle.name)])
+            copies.append((jar, project / "lib" / filename))
+            if with_zip:
+                copies.append((bundle, project / "lib" / bundle.name))
 
     timestamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     backup = projects["neoforge"] / "tmp/release-promotions" / build_id / timestamp
@@ -87,7 +90,9 @@ def publish(release, projects, sources):
     (backup / "promotion.json").write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     for platform, project in projects.items():
         sidecar = {"buildId": build_id, "publishedAtUtc": timestamp,
-                   "jar": artifacts[platform], "bundle": {"name": bundle.name, "sha256": sha(bundle)}}
+                   "jar": artifacts[platform]}
+        if with_zip:
+            sidecar["bundle"] = {"name": bundle.name, "sha256": sha(bundle)}
         (project / ("lib/vss-" + version + "-release.json")).write_text(json.dumps(sidecar, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps({"buildId": build_id, "backup": str(backup), "published": after}, ensure_ascii=False, indent=2))
 
@@ -99,7 +104,8 @@ if __name__ == "__main__":
     parser.add_argument("--forge-project", type=Path, required=True)
     parser.add_argument("--neoforge-source", type=Path, required=True)
     parser.add_argument("--forge-source", type=Path, required=True)
+    parser.add_argument("--with-zip", action="store_true", help="Include the optional release ZIP")
     args = parser.parse_args()
     publish(args.release_dir.resolve(),
             {"neoforge": args.neoforge_project.resolve(), "forge": args.forge_project.resolve()},
-            {"neoforge": args.neoforge_source.resolve(), "forge": args.forge_source.resolve()})
+            {"neoforge": args.neoforge_source.resolve(), "forge": args.forge_source.resolve()}, with_zip=args.with_zip)
