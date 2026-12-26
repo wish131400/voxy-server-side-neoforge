@@ -66,13 +66,14 @@ public final class VoxyStorageRun {
 
     /** Injected into WorldEngine.free, which refuses to run with loaded sections, after its storage flush succeeded. */
     public static void flushed(Object storage) {
+        if (!VoxyRealCoveragePersistence.finishWriting(storage)) saveFailed();
         synchronized (OPEN) {
             if (!OPEN.remove(storage)) return;
         }
         endIfSettled();
     }
 
-    /** Voxy may give up a batch it could not save, and its later flush succeeds without it: never confirm this run. */
+    /** Voxy may give up a batch it could not save, and VSS a proof; the flush at the end succeeds without it: never confirm this run. */
     static void saveFailed() {
         synchronized (OPEN) { if (current != NONE) current.lostSave = true; }
     }
@@ -94,7 +95,8 @@ public final class VoxyStorageRun {
         }
     }
 
-    private static boolean closeObserved(Object storage) {
+    /** Whether {@link #flushed} will be called for this storage. */
+    static boolean closeObserved(Object storage) {
         try {
             Class<?> engine = Class.forName("me.cortex.voxy.common.world.WorldEngine", false, storage.getClass().getClassLoader());
             return Boolean.TRUE.equals(engine.getMethod("vss$storageCloseReady").invoke(null));

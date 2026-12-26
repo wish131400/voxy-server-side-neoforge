@@ -8,7 +8,10 @@ import java.nio.channels.FileChannel;
 import java.nio.file.*;
 import java.security.MessageDigest;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.zip.CRC32;
 
@@ -18,6 +21,7 @@ public final class VoxyRealCoveragePersistence {
     private static final Map<Object, Binding> ENGINES = new WeakHashMap<>();
     private static final Map<Object, Batch> BATCHES = new WeakHashMap<>();
     private static volatile long generation;
+    private static volatile boolean damageReported;
     private static final ClassValue<Map<String, Field>> FIELDS = new ClassValue<>() {
         @Override protected Map<String, Field> computeValue(Class<?> type) {
             Map<String, Field> fields = new HashMap<>();
@@ -33,6 +37,17 @@ public final class VoxyRealCoveragePersistence {
     private static final ThreadLocal<Token> ACTIVE = new ThreadLocal<>();
     private static final long MAGIC = 0x5653535243500001L;
     private static final int MAX_RECORD = 8192, MAX_REGIONS = 16;
+    /** More regions than this are not kept in memory for another attempt after their write failed. */
+    private static final int MAX_FAILED_REGIONS = 256;
+    /** Lets one write collect the records of many saves. A crash loses the proofs of at most this time and one write. */
+    private static final long GATHER_MILLIS = 100;
+    /** The only thread that changes journal files, so no lock is held during file access. */
+    private static final ScheduledThreadPoolExecutor WRITER = new ScheduledThreadPoolExecutor(1, task -> {
+        Thread thread = new Thread(task, "VSS real coverage writer");
+        thread.setDaemon(true);
+        return thread;
+    });
+    static { WRITER.setKeepAliveTime(10, TimeUnit.SECONDS); WRITER.allowCoreThreadTimeOut(true); }
     // v1 proofs may claim cubes that an out-of-order save had removed from the native image. They are never read again;
     // ClientLodPresenceCache.FILE_VERSION 7 requests the same columns once more.
     private static final String DIRECTORY = "vss-real-coverage-v2", LOSSY_DIRECTORY = "vss-real-coverage-v1";
@@ -60,9 +75,19 @@ public final class VoxyRealCoveragePersistence {
     public static void register(Object storage, Path directory, String identity) {
         Objects.requireNonNull(storage); Objects.requireNonNull(directory); Objects.requireNonNull(identity);
         byte[] id = digest(ByteBuffer.wrap(identity.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        boolean closeObserved = VoxyStorageRun.closeObserved(storage);
         synchronized (STORAGES) {
-            STORAGES.computeIfAbsent(storage, ignored -> new State(directory.resolve(HexFormat.of().formatHex(id)), id));
+            STORAGES.computeIfAbsent(storage, ignored -> new State(directory.resolve(HexFormat.of().formatHex(id)), id, closeObserved));
         }
+    }
+
+    /** Called while Voxy closes this storage. Nothing uses its journals afterwards; false if they lack any proof. */
+    static boolean finishWriting(Object storage) {
+        State state;
+        synchronized (STORAGES) { state = STORAGES.get(storage); }
+        if (state == null || state.finishWriting()) return true;
+        state.giveUpUnwritten();
+        return false;
     }
 
     /** Identity keys are weak; state never retains its engine or storage. No disk access. */
@@ -140,6 +165,8 @@ public final class VoxyRealCoveragePersistence {
                 if (binding == null) { binding = new Binding(state, generation); ENGINES.put(engine, binding); }
             }
             if (binding.state != state) return null;
+            Region region = saving ? null : state.region(key);
+            if (region != null) region.load();
             token = new Token(binding, storage, section, key, saving, ACTIVE.get());
             token.lock.lock();
             if (saving) {
@@ -148,7 +175,7 @@ public final class VoxyRealCoveragePersistence {
                     token.mask = (BitSet) node.runtime.clone(); token.mask.or(node.restored);
                 }
             } else {
-                token.proof = state.region(key).get(key);
+                token.proof = region.get(key);
             }
             ACTIVE.set(token);
             return token;
@@ -189,6 +216,7 @@ public final class VoxyRealCoveragePersistence {
     /** Native failure is never turned into authority. Hook errors never replace native exceptions. */
     public static void finish(Object object, boolean success) {
         if (!(object instanceof Token token)) return;
+        boolean published = false;
         try {
             if (!token.saving && token.binding.generation == generation) {
                 Node node = token.binding.nodes.get(token.key);
@@ -196,8 +224,10 @@ public final class VoxyRealCoveragePersistence {
             }
             if (success && token.hash != null) {
                 if (token.saving) {
-                    if (token.mask != null && !token.mask.isEmpty())
-                        token.state.append(new Proof(token.key, token.length, token.hash, token.mask));
+                    if (token.mask != null && !token.mask.isEmpty()) {
+                        token.state.publish(new Proof(token.key, token.length, token.hash, token.mask));
+                        published = true;
+                    }
                 } else {
                     Proof proof = token.proof;
                     if (token.binding.generation == generation && proof != null && proof.length == token.length && MessageDigest.isEqual(proof.hash, token.hash)) {
@@ -222,7 +252,7 @@ public final class VoxyRealCoveragePersistence {
                     }
                 }
             }
-        } catch (IOException | RuntimeException failure) {
+        } catch (RuntimeException failure) {
             token.state.warn(failure);
         } finally {
             if (ACTIVE.get() == token) {
@@ -230,6 +260,7 @@ public final class VoxyRealCoveragePersistence {
             }
             token.lock.unlock();
         }
+        if (published) token.state.requestWrite();
     }
 
     public static boolean loadedSuccessfully(int status) { return status == 0; }
@@ -237,7 +268,8 @@ public final class VoxyRealCoveragePersistence {
     /** Keeps native batching intact; only compact image proofs wait for its commit. */
     public static Object trackBatch(Object batch, Object storage) {
         synchronized (STORAGES) {
-            if (STORAGES.containsKey(storage)) BATCHES.put(batch, new Batch(storage));
+            State state = STORAGES.get(storage);
+            if (state != null) BATCHES.put(batch, new Batch(storage, state));
         }
         return batch;
     }
@@ -257,8 +289,7 @@ public final class VoxyRealCoveragePersistence {
         Batch tracked;
         synchronized (STORAGES) { tracked = BATCHES.get(batch); }
         if (tracked != null) synchronized (tracked) {
-            tracked.images.put(token.key, new StagedImage(token.state, token.lock,
-                    new Proof(token.key, token.length, token.hash, token.mask)));
+            tracked.images.put(token.key, new Proof(token.key, token.length, token.hash, token.mask));
         }
     }
 
@@ -267,23 +298,19 @@ public final class VoxyRealCoveragePersistence {
         Batch tracked;
         synchronized (STORAGES) { tracked = BATCHES.get(batch); }
         if (tracked == null) return;
-        List<StagedImage> images;
+        List<Proof> images;
         synchronized (tracked) { images = List.copyOf(tracked.images.values()); tracked.images.clear(); }
-        if (!success) return;
-        for (StagedImage image : images) {
-            image.lock.lock();
-            try { image.state.append(image.proof); }
-            catch (IOException | RuntimeException failure) { image.state.warn(failure); }
-            finally { image.lock.unlock(); }
-        }
+        if (!success || images.isEmpty()) return;
+        try { images.forEach(tracked.state::publish); }
+        catch (RuntimeException failure) { tracked.state.warn(failure); }
+        tracked.state.requestWrite();
     }
 
     private static final class Batch {
-        final Object storage;
-        final Map<Long, StagedImage> images = new HashMap<>();
-        Batch(Object storage) { this.storage = storage; }
+        final Object storage; final State state;
+        final Map<Long, Proof> images = new HashMap<>();
+        Batch(Object storage, State state) { this.storage = storage; this.state = state; }
     }
-    private record StagedImage(State state, ReentrantLock lock, Proof proof) { }
 
     private static Object field(Object object, String name) throws ReflectiveOperationException {
         Field field = FIELDS.get(object.getClass()).get(name);
@@ -320,7 +347,8 @@ public final class VoxyRealCoveragePersistence {
         Token(Binding binding, Object storage, Object section, long key, boolean saving, Token previous) {
             this.storage = storage; this.section = section;
             this.binding = binding; this.state = binding.state; this.key = key; this.saving = saving; this.previous = previous;
-            this.lock = state.locks[regionName(key).hashCode() & 63];
+            // Orders the saves and loads of one section; neighbouring sections get different locks.
+            this.lock = state.locks[Long.hashCode(key) * 0x9E3779B9 >>> 26];
         }
     }
 
@@ -362,6 +390,12 @@ public final class VoxyRealCoveragePersistence {
         }
     }
 
+    private static void reportDamage(Path file) {
+        if (damageReported) return;
+        damageReported = true;
+        VSSLogger.warn("VSS real coverage file " + file.getFileName() + " has a damaged header and starts over; others are not reported");
+    }
+
     private static String regionName(long key) {
         int lod = VoxySectionPosition.level(key), x = VoxySectionPosition.x(key);
         int y = VoxySectionPosition.y(key), z = VoxySectionPosition.z(key);
@@ -372,55 +406,109 @@ public final class VoxyRealCoveragePersistence {
         final Path directory; final byte[] identity;
         final ReentrantLock[] locks = new ReentrantLock[64];
         final LinkedHashMap<String, Region> regions = new LinkedHashMap<>(16, .75f, true);
+        /** Otherwise nothing tells when the last proofs have to be in the files, and every save waits for its own. */
+        final boolean closeObserved;
         volatile boolean warned, lossyProofsHandled;
-        State(Path directory, byte[] identity) {
-            this.directory = directory; this.identity = identity;
+        private boolean writeScheduled;
+        private boolean proofsLost; // only the writer uses it
+        State(Path directory, byte[] identity, boolean closeObserved) {
+            this.directory = directory; this.identity = identity; this.closeObserved = closeObserved;
             Arrays.setAll(locks, ignored -> new ReentrantLock());
         }
-        Region region(long key) throws IOException {
+        /** No file access. A region with unwritten proofs is never dropped: a second object would not know where its file ends. */
+        synchronized Region region(long key) {
             String name = regionName(key);
-            // begin, finish and batch flush hold the same stripe through proof use.
-            // The LRU never owns a stripe, so unrelated reads can run concurrently.
-            if (!locks[name.hashCode() & 63].isHeldByCurrentThread())
-                throw new IllegalStateException("Coverage access without region lock");
-            synchronized (regions) {
-                Region cached = regions.get(name);
-                if (cached != null) return cached;
+            Region region = regions.get(name);
+            if (region == null) {
+                region = new Region(directory.resolve(name), identity);
+                for (var eldest = regions.values().iterator(); regions.size() >= MAX_REGIONS && eldest.hasNext();)
+                    if (!eldest.next().hasUnwritten()) eldest.remove();
+                regions.put(name, region);
             }
-            Region loaded = new Region(directory.resolve(name), identity);
-            synchronized (regions) {
-                regions.put(name, loaded);
-                if (regions.size() > MAX_REGIONS) regions.remove(regions.keySet().iterator().next());
-            }
-            return loaded;
+            return region;
         }
-        void append(Proof proof) throws IOException {
-            region(proof.key).append(proof);
+        /** Only after the native save succeeded. The file follows later, so a proof on disk never precedes its image. */
+        synchronized void publish(Proof proof) { region(proof.key).add(proof); }
+        /** Follows publish(), without a lock held. */
+        void requestWrite() {
+            if (!closeObserved) { finishWriting(); return; }
+            synchronized (this) {
+                if (writeScheduled) return;
+                writeScheduled = true;
+            }
+            WRITER.schedule(this::writeJournals, GATHER_MILLIS, TimeUnit.MILLISECONDS);
+        }
+        /** Returns once the files are closed; false if any proof published before is not in them. */
+        boolean finishWriting() {
+            try { return CompletableFuture.supplyAsync(this::writeJournals, WRITER).join(); }
+            catch (RuntimeException failure) { warn(failure); return false; }
+        }
+        synchronized void giveUpUnwritten() { regions.values().forEach(Region::giveUpUnwritten); }
+        /** What could not be written is tried again by the next call. */
+        private boolean writeJournals() {
+            List<Region> changed;
+            synchronized (this) {
+                writeScheduled = false;
+                changed = regions.values().stream().filter(Region::hasUnwritten).toList();
+            }
+            List<Region> failed = changed.stream().filter(region -> !write(region)).toList();
+            if (failed.size() > MAX_FAILED_REGIONS) proofsLost = true;
+            if (proofsLost) failed.forEach(Region::giveUpUnwritten);
+            return !proofsLost && failed.isEmpty();
+        }
+        private boolean write(Region region) {
+            List<Proof> added = List.of();
+            boolean written = false;
+            try {
+                region.load();
+                added = region.unwritten();
+                region.append(added);
+                written = true;
+                removeLossyProofs();
+                // Without unwritten proofs the region may be dropped and read again meanwhile. A failure leaves the longer file in use.
+                if (!added.isEmpty()) region.compact();
+            } catch (Throwable failure) { // the executor would hide it
+                warn(failure);
+            } finally {
+                if (written) region.settle(added);
+            }
+            return written;
+        }
+        private void removeLossyProofs() {
             if (lossyProofsHandled) return;
             lossyProofsHandled = true;
             Path root = directory.getParent();
             if (root != null && root.endsWith(DIRECTORY)) VoxyObsoleteCoverage.removeInBackground(root.resolveSibling(LOSSY_DIRECTORY));
         }
-        void warn(Exception failure) {
+        void warn(Throwable failure) {
             if (!warned) { warned = true; VSSLogger.warn("VSS real coverage persistence unavailable: " + failure.getClass().getSimpleName()); }
         }
     }
 
-    private record Proof(long key, int length, byte[] hash, BitSet mask) { }
+    private record Proof(long key, int length, byte[] hash, BitSet mask) {
+        boolean same(Proof other) {
+            return other != null && other.length == length && Arrays.equals(other.hash, hash) && other.mask.equals(mask);
+        }
+    }
 
-    /** Small region journals: at most 64 native nodes; loaded only during native save/load. */
+    /** Small region journals: at most 64 native nodes; read before a native load or the first write. */
     private static final class Region {
         final Path path; final byte[] identity;
-        final Map<Long, Proof> proofs = new HashMap<>();
-        long validLength; int records;
-        Region(Path path, byte[] identity) throws IOException {
-            this.path = path; this.identity = identity;
-            if (!Files.exists(path)) return;
+        /** The newest proof of each section, and those of them that the file does not hold yet. */
+        final Map<Long, Proof> proofs = new HashMap<>(), unwritten = new HashMap<>();
+        private boolean loaded;
+        private long validLength; private int records; // after loading only the writer uses them
+        Region(Path path, byte[] identity) { this.path = path; this.identity = identity; }
+
+        /** Reads the file unless that was done before. Threads may read it at the same time; the first result stays. */
+        void load() throws IOException {
+            synchronized (this) { if (loaded) return; }
+            Map<Long, Proof> stored = new HashMap<>();
+            long length = 0; int count = 0;
             try (DataInputStream input = new DataInputStream(new BufferedInputStream(Files.newInputStream(path)))) {
-                if (input.readLong() != MAGIC || !Arrays.equals(input.readNBytes(32), identity))
-                    throw new IOException("Coverage identity/header mismatch");
-                validLength = 40;
-                while (true) {
+                boolean usable = input.readLong() == MAGIC && Arrays.equals(input.readNBytes(32), identity);
+                if (usable) length = 40; else reportDamage(path);
+                while (usable) {
                     int size;
                     try { size = input.readInt(); } catch (EOFException end) { break; }
                     if (size <= 0 || size > MAX_RECORD) break;
@@ -431,43 +519,72 @@ public final class VoxyRealCoveragePersistence {
                     if (crc(payload) != checksum) break;
                     Proof proof;
                     try { proof = decode(payload); } catch (IOException invalid) { break; }
-                    proofs.put(proof.key, proof); records++; validLength += size + 8L;
+                    stored.put(proof.key, proof); count++; length += size + 8L;
                 }
-            } catch (EOFException incompleteHeader) { validLength = 0; }
+            } catch (NoSuchFileException | EOFException unusable) { } // nothing saved yet, or an incomplete header
+            // Without a usable header the next write starts the file again.
+            synchronized (this) {
+                if (loaded) return;
+                for (Proof proof : stored.values()) {
+                    Proof newer = proofs.putIfAbsent(proof.key, proof);
+                    if (proof.same(newer)) unwritten.remove(proof.key);
+                }
+                validLength = length; records = count; loaded = true;
+            }
         }
         synchronized Proof get(long key) { return proofs.get(key); }
-        synchronized void append(Proof proof) throws IOException {
-            Proof previous = proofs.get(proof.key);
-            if (previous != null && previous.length == proof.length && Arrays.equals(previous.hash, proof.hash)
-                    && previous.mask.equals(proof.mask)) return;
-            byte[] payload = encode(proof);
-            Files.createDirectories(path.getParent());
-            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE)) {
-                channel.truncate(validLength); channel.position(validLength);
-                if (validLength == 0) {
-                    write(channel, ByteBuffer.allocate(40).putLong(MAGIC).put(identity).flip()); validLength = 40;
-                }
-                ByteBuffer record = ByteBuffer.allocate(payload.length + 8).putInt(payload.length).put(payload).putInt(crc(payload));
-                write(channel, record.flip()); validLength += payload.length + 8L;
-            }
-            proofs.put(proof.key, proof); records++;
-            if (records > 128 && records > proofs.size() * 3) compact();
+        synchronized boolean hasUnwritten() { return !unwritten.isEmpty(); }
+        synchronized List<Proof> unwritten() { return List.copyOf(unwritten.values()); }
+        synchronized void add(Proof proof) {
+            if (proof.same(proofs.get(proof.key))) return;
+            proofs.put(proof.key, proof); unwritten.put(proof.key, proof);
         }
-        private void compact() throws IOException {
-            Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
-            long length = 40;
-            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
-                write(channel, ByteBuffer.allocate(40).putLong(MAGIC).put(identity).flip());
-                for (Proof proof : proofs.values()) {
+        synchronized void settle(List<Proof> written) {
+            for (Proof proof : written) if (unwritten.get(proof.key) == proof) unwritten.remove(proof.key);
+        }
+        /** As if the images of these proofs had none. */
+        synchronized void giveUpUnwritten() { proofs.keySet().removeAll(unwritten.keySet()); unwritten.clear(); }
+        /** One write for all records. The next one starts at validLength again if this one fails halfway. */
+        void append(List<Proof> added) throws IOException {
+            if (added.isEmpty()) return;
+            byte[] content = encode(validLength == 0, added);
+            try (FileChannel channel = open()) {
+                channel.truncate(validLength); channel.position(validLength);
+                write(channel, ByteBuffer.wrap(content));
+            }
+            validLength += content.length; records += added.size();
+        }
+        private FileChannel open() throws IOException {
+            try { return FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE); }
+            catch (NoSuchFileException noFolder) {
+                Files.createDirectories(path.getParent());
+                return FileChannel.open(path, StandardOpenOption.CREATE, StandardOpenOption.WRITE);
+            }
+        }
+        private byte[] encode(boolean header, List<Proof> proofs) throws IOException {
+            ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+            try (DataOutputStream output = new DataOutputStream(bytes)) {
+                if (header) { output.writeLong(MAGIC); output.write(identity); }
+                for (Proof proof : proofs) {
                     byte[] payload = encode(proof);
-                    write(channel, ByteBuffer.allocate(payload.length + 8).putInt(payload.length).put(payload).putInt(crc(payload)).flip());
-                    length += payload.length + 8L;
+                    output.writeInt(payload.length); output.write(payload); output.writeInt(crc(payload));
                 }
+            }
+            return bytes.toByteArray();
+        }
+        void compact() throws IOException {
+            List<Proof> newest;
+            synchronized (this) { newest = List.copyOf(proofs.values()); }
+            if (records <= 128 || records <= newest.size() * 3) return;
+            Path temporary = path.resolveSibling(path.getFileName() + ".tmp");
+            byte[] content = encode(true, newest);
+            try (FileChannel channel = FileChannel.open(temporary, StandardOpenOption.CREATE, StandardOpenOption.TRUNCATE_EXISTING, StandardOpenOption.WRITE)) {
+                write(channel, ByteBuffer.wrap(content));
                 channel.force(false);
             }
             try { Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE); }
             catch (AtomicMoveNotSupportedException unsupported) { Files.move(temporary, path, StandardCopyOption.REPLACE_EXISTING); }
-            validLength = length; records = proofs.size();
+            validLength = content.length; records = newest.size();
         }
         private static void write(FileChannel channel, ByteBuffer data) throws IOException { while (data.hasRemaining()) channel.write(data); }
         private static byte[] encode(Proof proof) throws IOException {
