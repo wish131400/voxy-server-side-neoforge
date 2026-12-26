@@ -59,20 +59,23 @@ final class PredictionVoxelCache {
             "session-block-mappings-r1:(?:aquifer-material-r1:density-preview-height-r1:)?"
             + "(?:ftf-runtime-surface-r1:)?(?:terrain-surface-context-r2:)?"
             + "(?:worldgen-compat-r2|staged-worldgen-r4):([0-9a-f]{64}):[0-9a-f]{64}");
+    // PredictionLodContext.cacheIdentity ends every LOD source's namespace with the digests of its generator and registries.
+    private static final java.util.regex.Pattern LOD_ROUTE = java.util.regex.Pattern.compile(
+            "session-block-mappings-r1:.+:capture-palette-r2:.*:-?[0-9]+:[0-9]+:([0-9a-f]{64}):[0-9a-f]{64}");
 
     static byte[] identity(ClientTerrainSampler sampler) {
         try {
             var p = sampler.profile();
             String namespace = sampler.predictionCacheNamespace();
-            var route = CONTENT_ROUTE.matcher(namespace == null ? "" : namespace);
+            var route = (sampler instanceof PredictionLodSampler ? LOD_ROUTE : CONTENT_ROUTE)
+                    .matcher(namespace == null ? "" : namespace);
             String generator = null;
             boolean contentBound = false;
             byte[] data = p.generatorData();
             if (data.length != 0) {
                 var templates = sampler.decorationContext().structureTemplates();
                 boolean eligible = (templates == null || templates.size() == 0 || templates.has("_vss_catalog"))
-                        && sampler.terrainBackendOverride() == null && !(sampler instanceof PredictionLodSampler)
-                        && route.matches();
+                        && sampler.terrainBackendOverride() == null && route.matches();
                 // Reuse only a digest from this profile's own decoder, never one parsed from a namespace.
                 if (eligible && sampler.decodedGeneratorHash != null && sampler.decodedGeneratorHash.equals(route.group(1))) {
                     generator = sampler.decodedGeneratorHash;
