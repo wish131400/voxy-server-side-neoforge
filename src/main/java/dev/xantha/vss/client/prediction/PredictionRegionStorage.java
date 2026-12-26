@@ -239,6 +239,92 @@ final class PredictionRegionStorage implements AutoCloseable {
         deleteLegacyIfPresent(legacy(key));
     }
 
+    /** One complete zlib record. */
+    record Payload(PredictionDiskCache.Key key, byte[] bytes) { }
+
+    /**
+     * Stores records that belong together. Each region is forced once for its payloads and once for its slots, however
+     * many records it gets. Every payload is durable before the first slot is written, and the slots of {@code first}
+     * before those of {@code last}: a write that ends early, by a failure, a crash or {@code current} turning false,
+     * leaves no record of {@code last} without all of {@code first}.
+     *
+     * @return false when {@code current} ended the write
+     */
+    boolean writeAll(List<Payload> first, List<Payload> last, BooleanSupplier current) throws IOException {
+        lifecycle.readLock().lock();
+        // Pinned until the end: compaction must not replace a region between its payloads and its slots.
+        var pinned = new ArrayList<Region>();
+        try {
+            for (var part : List.of(append(first, pinned), append(last, pinned))) {
+                if (!current.getAsBoolean()) return false;
+                for (var region : part.entrySet()) publishAll(region.getKey(), region.getValue());
+            }
+            for (var part : List.of(first, last)) for (var record : part) deleteLegacyIfPresent(legacy(record.key()));
+            return true;
+        } finally {
+            try { releaseAll(pinned); }
+            finally { lifecycle.readLock().unlock(); }
+        }
+    }
+
+    /** Appends the records to their regions; the returned entries are not published yet. */
+    private Map<Region, Map<Integer, Entry>> append(List<Payload> records, List<Region> pinned) throws IOException {
+        var groups = new LinkedHashMap<Path, List<Payload>>();
+        for (var record : records) groups.computeIfAbsent(path(record.key()), ignored -> new ArrayList<>()).add(record);
+        var appended = new LinkedHashMap<Region, Map<Integer, Entry>>();
+        for (var group : groups.entrySet()) synchronized (mutationLock(group.getKey())) {
+            Region region = region(group.getKey(), true);
+            pinned.add(region);
+            var entries = new LinkedHashMap<Integer, Entry>();
+            try {
+                long end = region.length;
+                for (var record : group.getValue()) {
+                    byte[] bytes = record.bytes();
+                    if (bytes.length == 0 || bytes.length > MAX_RECORD_BYTES) throw new IOException("region record size");
+                    entries.put(slot(record.key()), new Entry(end, bytes.length, recordHeader(bytes), false));
+                    writeFully(region.file, ByteBuffer.wrap(bytes), end);
+                    end += bytes.length;
+                }
+                region.file.force(true);
+                synchronized (this) { region.length = end; }
+            } catch (IOException failure) {
+                discard(region);
+                throw failure;
+            }
+            appended.put(region, entries);
+        }
+        return appended;
+    }
+
+    private void publishAll(Region region, Map<Integer, Entry> entries) throws IOException {
+        synchronized (mutationLock(region.path)) {
+            synchronized (this) { if (region.retired) throw new IOException("prediction region replaced during a write"); }
+            try {
+                for (var entry : entries.entrySet()) publish(region, entry.getKey(), entry.getValue(), false);
+                region.file.force(false);
+            } catch (IOException failure) {
+                discard(region);
+                throw failure;
+            }
+            synchronized (this) { considerMaintenance(region); }
+        }
+    }
+
+    private void releaseAll(List<Region> regions) throws IOException {
+        IOException failure = null;
+        for (Region region : regions) try { release(region); }
+        catch (IOException error) { failure = error; }
+        if (failure != null) throw failure;
+    }
+
+    private static byte[] recordHeader(byte[] record) throws IOException {
+        try (var in = new InflaterInputStream(new ByteArrayInputStream(record))) {
+            byte[] header = in.readNBytes(36);
+            if (header.length != 36) throw new EOFException("record header");
+            return header;
+        }
+    }
+
     /** A persisted tombstone shadows legacy files across sessions and interrupted deletion. */
     void delete(PredictionDiskCache.Key key) throws IOException {
         IOException failure = deleteAll(List.of(key)).get(key);

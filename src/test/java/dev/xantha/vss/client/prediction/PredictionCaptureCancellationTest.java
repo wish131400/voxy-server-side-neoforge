@@ -48,10 +48,8 @@ class PredictionCaptureCancellationTest {
 
     @Test void aWriteFailureOnAnOpenCacheIsStillAFailure() throws Exception {
         try (var disk = new PredictionDiskCache(directory, 77)) {
-            // The temporary record is written beside the leaf's legacy path; a file in place of that directory fails the write.
-            Path parent = disk.file(new PredictionDiskCache.Key(3, 0, 0, 0)).getParent();
-            Files.createDirectories(parent.getParent());
-            Files.writeString(parent, "not a directory");
+            // A directory in place of the leaf's region file fails the write.
+            Files.createDirectories(PredictionCacheTestFiles.storage(disk).path(new PredictionDiskCache.Key(3, 0, 0, 0)));
             var store = new PredictionCapturedTerrain(disk);
             var failure = assertThrows(IllegalStateException.class, () -> store.put(0, 0, PredictionEditedTerrainTest.craterSamples()));
             assertEquals("capture persistence failed", failure.getMessage());

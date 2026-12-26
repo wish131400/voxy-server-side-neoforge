@@ -5,6 +5,7 @@ import java.io.DataOutputStream;
 import java.io.IOException;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /** Worker-only authoritative fallback. Immutable columns and area mips share a bounded decode cache. */
@@ -19,7 +20,7 @@ final class PredictionCapturedTerrain {
     private final Map<PredictionDiskCache.Key, java.util.concurrent.CompletableFuture<Node>> decoding = new java.util.HashMap<>();
     private volatile boolean available;
     private long bytes;
-    private long updates, reads, evictions, coalescedReads, generation;
+    private long updates, reads, evictions, coalescedReads, generation, refusedBatches;
 
     PredictionCapturedTerrain(PredictionDiskCache disk) { this(disk, MAX_BYTES); }
     PredictionCapturedTerrain(PredictionDiskCache disk, long limit) {
@@ -139,32 +140,81 @@ final class PredictionCapturedTerrain {
         }
     }
 
-    /** One serialized capture lane calls this. No manager/render lock is held during IO. */
+    /** One complete chunk of captured columns, row by row from its north-west corner. */
+    record Column(int chunkX, int chunkZ, ClientColumnSample[] samples) {
+        Column {
+            if (samples.length != 256 || Arrays.stream(samples).anyMatch(s -> s == null || !s.captured()))
+                throw new IllegalArgumentException("complete authoritative capture required");
+        }
+    }
+    /** What putAhead has stored and put has not reported yet, by leaf. */
+    private record Ahead(ClientColumnSample[] samples, boolean changed) { }
+    private final Map<PredictionDiskCache.Key, Ahead> ahead = new java.util.HashMap<>();
+
+    /**
+     * One serialized capture lane calls this. No manager/render lock is held during IO.
+     * Returns after the column is stored whole; true when that changed its ground or an area mip.
+     */
     boolean put(int chunkX, int chunkZ, ClientColumnSample[] samples) {
-        if (samples.length != 256 || Arrays.stream(samples).anyMatch(s -> s == null || !s.captured()))
-            throw new IllegalArgumentException("complete authoritative capture required");
+        Ahead stored;
+        synchronized (this) { stored = ahead.remove(key(chunkX, chunkZ, 0)); }
+        if (stored != null && stored.samples == samples) return stored.changed;
+        return store(List.of(new Column(chunkX, chunkZ, samples)))[0];
+    }
+
+    /** Stores several columns with one commit. Each of them still gets its own {@link #put}, which reports it. */
+    void putAhead(List<Column> columns) {
+        boolean[] changed;
+        try { changed = store(columns); }
+        catch (RuntimeException refused) {
+            // Nothing is visible yet. The put of each column now stores it alone, meets the cause again and reports it.
+            synchronized (this) { refusedBatches++; }
+            return;
+        }
+        synchronized (this) {
+            for (int i = 0; i < changed.length; i++) {
+                var column = columns.get(i);
+                ahead.put(key(column.chunkX, column.chunkZ, 0), new Ahead(column.samples, changed[i]));
+            }
+        }
+    }
+
+    private boolean[] store(List<Column> columns) {
         available = true;
+        var nodes = new LinkedHashMap<PredictionDiskCache.Key, Node>();
+        var changed = new boolean[columns.size()];
+        for (int i = 0; i < changed.length; i++) changed[i] = stage(nodes, columns.get(i));
+        save(nodes);
+        synchronized (this) { for (boolean one : changed) if (one) updates++; }
+        return changed;
+    }
+
+    /** Adds the nodes that a column changes. A mip it shares with an earlier column of the batch is replaced, not repeated. */
+    private boolean stage(Map<PredictionDiskCache.Key, Node> nodes, Column column) {
+        if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
+        int chunkX = column.chunkX, chunkZ = column.chunkZ;
         var key = key(chunkX, chunkZ, 0);
-        Node previous = get(key);
-        boolean changed = previous == null || !Arrays.equals(previous.columns, samples);
-        Node node = changed ? new Node(samples.clone(), null) : previous;
-        if (changed) save(key, node);
+        Node node = staged(nodes, key);
+        boolean changed = node == null || !Arrays.equals(node.columns, column.samples);
+        if (changed) nodes.put(key, node = new Node(column.samples.clone(), null));
         for (int level = 1; level <= LEVELS; level++) {
-            if (Thread.currentThread().isInterrupted()) throw new java.util.concurrent.CancellationException();
             int child = ((chunkX >> (level - 1)) & 1) | (((chunkZ >> (level - 1)) & 1) << 1);
             key = key(chunkX >> level, chunkZ >> level, level);
-            Node parent = get(key);
+            Node parent = staged(nodes, key);
             if (parent != null && java.util.Objects.equals(parent.children[child], node.summary)) {
                 node = parent;
                 continue;
             }
             Summary[] children = parent == null ? new Summary[4] : parent.children.clone();
             children[child] = node.summary;
-            node = new Node(null, children);
-            save(key, node); changed = true;
+            nodes.put(key, node = new Node(null, children)); changed = true;
         }
-        synchronized (this) { if (changed) updates++; }
         return changed;
+    }
+
+    private Node staged(Map<PredictionDiskCache.Key, Node> nodes, PredictionDiskCache.Key key) {
+        Node node = nodes.get(key);
+        return node == null ? get(key) : node;
     }
 
     // One grid worker walks contiguous runs of the same immutable capture. Cache misses too.
@@ -192,6 +242,12 @@ final class PredictionCapturedTerrain {
             Node node = read(x, z);
             return node == null ? null : node.columns[(z & 15) * 16 + (x & 15)];
         }
+    }
+
+    /** The stored samples of a chunk, in the order of {@link Column}, or null. Shared: never modify them. */
+    ClientColumnSample[] column(int chunkX, int chunkZ) {
+        Node node = get(key(chunkX, chunkZ, 0));
+        return node == null ? null : node.columns;
     }
 
     ClientColumnSample exact(int x, int z) {
@@ -267,23 +323,27 @@ final class PredictionCapturedTerrain {
         } catch(Throwable failure) {flight.completeExceptionally(failure);throw failure;}
         finally {synchronized(this) {decoding.remove(key,flight);}}
     }
-    private void save(PredictionDiskCache.Key key, Node node) {
+    /** Stores all nodes or throws; readers see none of them before all are durable. */
+    private void save(Map<PredictionDiskCache.Key, Node> nodes) {
         // Persist before eviction: dropping a decoded leaf must not drop the only real copy.
-        if (disk != null) try (var lease = disk.lease(key)) {
-            if (!disk.writeCapturedNode(lease, node)) {
+        if (disk != null && !nodes.isEmpty()) try (var records = disk.encodeCaptured(nodes)) {
+            if (!disk.commitCaptured(records)) {
                 // Closing the tile manager interrupts this worker and releases the cache's leases mid-write.
-                if (Thread.currentThread().isInterrupted() || !lease.valid())
+                if (Thread.currentThread().isInterrupted() || !records.valid())
                     throw new java.util.concurrent.CancellationException("capture persistence cancelled");
                 throw new IllegalStateException("capture persistence failed");
             }
         }
         synchronized (this) {
-            regions.put(regionKey(key), true);
-            trimRegions();
-            retain(key, node);
-            if (key.detail() == 0) leafRevision++;
-            var flight=decoding.get(key);
-            if(flight!=null)flight.complete(node);
+            for (var entry : nodes.entrySet()) {
+                var key = entry.getKey();
+                regions.put(regionKey(key), true);
+                trimRegions();
+                retain(key, entry.getValue());
+                if (key.detail() == 0) leafRevision++;
+                var flight=decoding.get(key);
+                if(flight!=null)flight.complete(entry.getValue());
+            }
         }
     }
     private static PredictionDiskCache.Key regionKey(PredictionDiskCache.Key key) {
@@ -316,9 +376,10 @@ final class PredictionCapturedTerrain {
     synchronized long bytes() { return bytes; }
     synchronized String diagnostics() {
         return "captures={bytes=" + bytes + ",entries=" + cache.size() + ",updates=" + updates
-                + ",reads=" + reads + ",evictions=" + evictions + ",coalescedReads="+coalescedReads+",decoding="+decoding.size()+"}";
+                + ",reads=" + reads + ",evictions=" + evictions + ",coalescedReads="+coalescedReads+",decoding="+decoding.size()
+                + ",refusedBatches=" + refusedBatches + "}";
     }
-    synchronized void clear() { generation++; cache.clear(); leafRevision++; regions.clear();decoding.clear(); bytes = 0; }
+    synchronized void clear() { generation++; cache.clear(); leafRevision++; regions.clear();decoding.clear(); ahead.clear(); bytes = 0; }
 
     private static void writeSamples(DataOutputStream out, ClientColumnSample[] samples,
                                      PredictionCacheMappings mappings, PredictionBlockMappings blockMappings) throws IOException {

@@ -142,14 +142,13 @@ class PredictionSessionRegistryTest {
         var leaf = new PredictionCapturedTerrain.Node(columns, null);
         try (var disk = new PredictionDiskCache(directory, 42, mappings())) {
             apply(remapped);
-            try (var lease = disk.lease(key)) {
-                assertTrue(disk.writeCapturedNode(lease, leaf));
-                // Even reads through an old cache keep the old session's numeric meaning.
-                assertBlock(disk.readCapturedNode(lease).columns[0], grass);
+            try (var records = disk.encodeCaptured(Map.of(key, leaf, parentKey, new PredictionCapturedTerrain.Node(null,
+                    new PredictionCapturedTerrain.Summary[]{leaf.summary, null, null, null})))) {
+                assertTrue(disk.commitCaptured(records));
             }
+            // Even reads through an old cache keep the old session's numeric meaning.
+            try (var lease = disk.lease(key)) { assertBlock(disk.readCapturedNode(lease).columns[0], grass); }
             try (var lease = disk.lease(parentKey)) {
-                assertTrue(disk.writeCapturedNode(lease, new PredictionCapturedTerrain.Node(null,
-                        new PredictionCapturedTerrain.Summary[]{leaf.summary, null, null, null})));
                 assertEquals(grass, disk.readCapturedNode(lease).summary.material().topBlockIndex());
             }
             disk.flush();
