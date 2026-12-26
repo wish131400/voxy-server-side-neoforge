@@ -100,11 +100,13 @@ class C2meDensityMemoCompatTest {
             assertEquals(1520L, memo.snapshot().get("hits"));
             for (int x : new int[]{0, -16, Integer.MIN_VALUE, 0})
                 horizontal.compute(new DensityFunction.SinglePointContext(x, 80, 0));
-            assertEquals(22, evaluations.get());
+            // The displaced columns at -16 and 0 come back from the victim table; only two of the four are new.
+            assertEquals(20, evaluations.get());
+            assertEquals(1522L, memo.snapshot().get("hits"));
             var other = java.util.concurrent.Executors.newSingleThreadExecutor();
             try { assertEquals(7.0, other.submit(() -> horizontal.compute(new DensityFunction.SinglePointContext(0, 80, 0))).get()); }
             finally { other.shutdownNow(); }
-            assertEquals(23, evaluations.get());
+            assertEquals(21, evaluations.get());
             if (!modern) {
                 var ctor = compiledType.getConstructor(entryType, DensityFunction.class);
                 for (DensityFunction graph : new DensityFunction[]{DensityFunctions.yClampedGradient(-64,320,-1,1),
