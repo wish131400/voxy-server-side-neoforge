@@ -6,6 +6,8 @@ import com.mojang.serialization.Lifecycle;
 import dev.xantha.vss.common.worldgen.FreeTerraForgedRuntime;
 import java.lang.reflect.Proxy;
 import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CompletableFuture;
 import net.minecraft.core.*;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.resources.*;
@@ -130,6 +132,7 @@ final class FreeTerraForgedRuntimeTest {
                     double expected = ((Number) read.invoke(field.getField("HEIGHT").get(null), expectedCell, heightmap)).doubleValue();
                     assertEquals(expected, density.compute(new DensityFunction.SinglePointContext(xz[0], 80, xz[1])), 0.0);
                 }
+                verifyNativeCells(context, cells, field, read, heightmap);
                 var water = new FreeTerraForgedWater(context);
                 Object dry = loader.loadClass(PREFIX + "cell.Cell").getConstructor().newInstance();
                 assertEquals(Integer.MIN_VALUE, water.surfaceY(dry));
@@ -161,6 +164,62 @@ final class FreeTerraForgedRuntimeTest {
                 assertTrue(((Map<?, ?>) map.get(cache)).isEmpty(), "disconnect must release prediction chunks");
             }
         }
+    }
+
+    private static void verifyNativeCells(Object context, FreeTerraForgedCells cells, Class<?> field,
+                                          java.lang.reflect.Method read, Object heightmap) throws Exception {
+        String[] layout = {"height", "continent", "continent_edge", "erosion", "terrain_erosion", "weirdness",
+                "biome_region", "temperature", "moisture", "gradient", "height_erosion", "sediment"};
+        Map<String, Object> byName = new HashMap<>();
+        for (Object value : field.getEnumConstants())
+            byName.put(((net.minecraft.util.StringRepresentable) value).getSerializedName(), value);
+        var source = FreeTerraForgedNativeCells.create(context, cells);
+        if (!byName.keySet().containsAll(List.of(layout))) {
+            assertNull(source);
+            return;
+        }
+        assertNotNull(source);
+        var nested = FreeTerraForgedNativeCells.create(context, cells);
+        assertNull(FreeTerraForgedNativeCells.current());
+        source.bind(() -> {
+            assertSame(source, FreeTerraForgedNativeCells.current());
+            assertNull(CompletableFuture.supplyAsync(FreeTerraForgedNativeCells::current).join());
+            assertThrows(IllegalStateException.class, () -> nested.bind(() -> {
+                assertSame(nested, FreeTerraForgedNativeCells.current());
+                throw new IllegalStateException();
+            }));
+            assertSame(source, FreeTerraForgedNativeCells.current());
+            return null;
+        });
+        assertNull(FreeTerraForgedNativeCells.current());
+        assertThrows(IllegalArgumentException.class, () -> source.read(-1, -16));
+        Object levels = context.getClass().getField("levels").get(context);
+        var scale = levels.getClass().getMethod("scale", float.class);
+        Object preset = context.getClass().getField("preset").get(context);
+        Object world = preset.getClass().getMethod("world").invoke(preset);
+        Object properties = world.getClass().getField("properties").get(world);
+        Object points = world.getClass().getField("controlPoints").get(world);
+        assertEquals(properties.getClass().getField("lavaLevel").getInt(properties), source.lavaLevel());
+        assertEquals(properties.getClass().getField("oceanDepth").getInt(properties), source.oceanDepth());
+        assertEquals(points.getClass().getField("shallowOcean").getFloat(points), source.shallowOcean());
+        assertEquals(points.getClass().getField("coast").getFloat(points), source.coast());
+        long loads = cells.requestPerformance().get("loads");
+        try (var ignored = cells.request()) {
+            float[] data = source.read(-16, -16);
+            assertEquals(256 * layout.length, data.length);
+            int i = 0;
+            for (int z = -16; z < 0; z++) for (int x = -16; x < 0; x++) {
+                Object cell = cells.cellAt(x, z);
+                assertEquals((int) scale.invoke(levels, data[i]), (int) (data[i] * source.terrainScaleFactor()));
+                for (String name : layout)
+                    assertEquals((float) read.invoke(byName.get(name), cell, heightmap), data[i++]);
+            }
+        }
+        assertEquals(loads + 1, cells.requestPerformance().get("loads").longValue());
+        source.close();
+        nested.close();
+        assertThrows(CancellationException.class, () -> source.read(-16, -16));
+        assertThrows(CancellationException.class, () -> source.bind(() -> null));
     }
 
     static JsonObject metadata() {

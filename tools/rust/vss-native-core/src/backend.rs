@@ -329,7 +329,11 @@ impl World {
         Self::new_with_palette(seed, zoom_seed, document, None)
     }
     pub fn new_with_palette(seed: i64, zoom_seed: i64, document: Value, shared: Option<Palette>) -> Result<Self> {
-        let mut terrain = Terrain::from_document(seed, &document)?;
+        Self::with_cells(seed, zoom_seed, document, shared, None)
+    }
+    pub(crate) fn with_cells(seed: i64, zoom_seed: i64, document: Value, shared: Option<Palette>,
+        cells: Option<Arc<crate::freeterraforged_cells::Cells>>) -> Result<Self> {
+        let mut terrain = Terrain::with_cells(seed, &document, cells)?;
         let (decoration_min_y, decoration_height) = if let Some(bounds) = document.get("vss_dimension_bounds") {
             let min = crate::density::integer(bounds, "min_y")?;
             let height = crate::density::integer(bounds, "height")?;

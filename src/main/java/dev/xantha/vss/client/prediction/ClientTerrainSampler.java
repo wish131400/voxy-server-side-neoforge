@@ -405,6 +405,7 @@ public class ClientTerrainSampler implements AutoCloseable {
 
     /** Ceiling worlds need occupancy throughout the column, not an exterior heightfield. */
     boolean stagedSurface() { return false; }
+    PredictionCellSource nativeCells() { return null; }
     void reuseSurfaceGrid(int baseX, int baseZ, int step, int grid, ClientColumnSample[] samples,
                           java.util.function.BooleanSupplier current) { }
 
@@ -504,6 +505,12 @@ public class ClientTerrainSampler implements AutoCloseable {
         for (int index = 0; index < count; index++)
             result[index] = exteriorFootprint(x[index], z[index], step, bottom[index], top[index], valid);
         return result;
+    }
+
+    ClientColumnSample resolveStagedColumn(ClientColumnSample sample, int x, int z, TerrainFunction terrain) {
+        if (surfaceMaterials == null) return null;
+        surfaceMaterials.bindStagedZoom(seed);
+        return surfaceMaterials.resolveStagedColumn(sample, x, z, terrain);
     }
 
     ClientColumnSample resolveInterior(ClientColumnSample sample, int x, int z) {
@@ -715,7 +722,10 @@ public class ClientTerrainSampler implements AutoCloseable {
     final ClientColumnSample sampleSparsePreview(int x, int z) {
         if (customSurface != null || finalDensity == null || generator == null || biomeSource == null || climate == null)
             return samplePreview(x, z);
-        return previewColumn(x, z, this::uncachedPreviewHeight, true);
+        // Preview material rules can ask for this same height several times. Keep it local:
+        // sparse probes must never populate the filtered height caches.
+        int floor = uncachedPreviewHeight(x, z);
+        return previewColumn(x, z, (bx, bz) -> bx == x && bz == z ? floor : uncachedPreviewHeight(bx, bz), true);
     }
 
     private int uncachedPreviewHeight(int x, int z) {

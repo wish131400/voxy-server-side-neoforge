@@ -210,6 +210,11 @@ public final class ClientPredictionState {
                     var early = earlyManager.get();
                     if (early != null && early.acceptsGeneration(sampler)) {
                         sampler.bindCacheFingerprint(early.sampler().cacheFingerprint());
+                        // The existing manager already owns the disk cache. Attach per-generator
+                        // evidence here on the decoder, before enabling work on the render thread.
+                        if (prepared.storage() != null && VSSClientConfig.CONFIG.rememberTerrain
+                                && sampler instanceof RustTerrainSampler rust)
+                            rust.bindColumnHistory(prepared.storage().directory(sampler));
                         // Placement is prepared by its first admitted worker, independently of terrain startup.
                         PredictionVegetation vegetation = null;
                         minecraft.execute(() -> {
@@ -220,7 +225,7 @@ public final class ClientPredictionState {
                                 return;
                             }
                             VSSLogger.info("VSS prediction generation ready: dimension=" + dimension.location()
-                                    + ", rust=" + (sampler instanceof RustTerrainSampler)
+                                    + ", rust=" + (sampler instanceof RustTerrainSampler || sampler instanceof PredictionSurfaceTerrainSampler s && s.usesNativeCells())
                                     + ", residentTiles=" + early.readyCount()
                                     + ", receivedToReadyMs=" + (System.nanoTime() - requestedNanos) / 1_000_000L);
                         });
@@ -258,7 +263,7 @@ public final class ClientPredictionState {
                         manager.setPaused(!VSSClientConfig.CONFIG.isPredictionLoadingEnabled());
                         profileReady = true;
                         VSSLogger.info("VSS prediction dimension ready: dimension=" + dimension.location()
-                                + ", rust=" + (sampler instanceof RustTerrainSampler)
+                                + ", rust=" + (sampler instanceof RustTerrainSampler || sampler instanceof PredictionSurfaceTerrainSampler s && s.usesNativeCells())
                                 + ", receivedToReadyMs=" + (System.nanoTime() - requestedNanos) / 1_000_000L);
                         if (VSSClientConfig.CONFIG.debugLogging) VSSLogger.debug("VSS prediction init installQueueMs="
                                 + (System.nanoTime() - queued) / 1_000_000L + ", dimension=" + dimension.location());

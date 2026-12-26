@@ -59,6 +59,14 @@ final class PredictionWorldgenCapabilities {
 
     /** Decoration codecs run in Java and are not dependencies of the Rust terrain graph. */
     static String nativeTerrainRejection(JsonObject generator, JsonObject registries) {
+        return nativeTerrainRejection(generator, registries, false);
+    }
+
+    static boolean cellTerrainSupported(JsonObject generator, JsonObject registries) {
+        return nativeTerrainRejection(generator, registries, true) == null;
+    }
+
+    private static String nativeTerrainRejection(JsonObject generator, JsonObject registries, boolean cells) {
         if (generator.has("vss_freeterraforged_variant")
                 && "ultraterraforged".equals(generator.get("vss_freeterraforged_variant").getAsString()))
             return "UltraTerraForged requires its original Java terrain and tile filters";
@@ -66,12 +74,12 @@ final class PredictionWorldgenCapabilities {
         var plan = dev.xantha.vss.common.worldgen.TerrainPredictionPlan.read(generator);
         if (!plan.nativeCompatible()) return "terrain plan requires its original Java/source evaluator: " + plan.backend();
         if (generator.has("vss_force_java") && generator.get("vss_force_java").getAsBoolean()) return "generator.vss_force_java";
-        String reason = nativeRejection(terrainInputs(generator), "generator");
+        String reason = nativeRejection(terrainInputs(generator), "generator", cells);
         if (reason != null) return reason;
         if (registries.has("vss_force_java") && registries.get("vss_force_java").getAsBoolean()) {
             return "registries.vss_force_java";
         }
-        return nativeRejection(terrainDocument(generator, registries), "terrain");
+        return nativeRejection(terrainDocument(generator, registries), "terrain", cells);
     }
 
     /** Only terrain dependencies participate in terrain codec compatibility checks. */
@@ -134,11 +142,15 @@ final class PredictionWorldgenCapabilities {
     }
 
     private static String nativeRejection(JsonElement element, String path) {
+        return nativeRejection(element, path, false);
+    }
+
+    private static String nativeRejection(JsonElement element, String path, boolean cells) {
         if (element == null || element.isJsonNull()) return null;
         if (element.isJsonArray()) {
             int index = 0;
             for (JsonElement child : element.getAsJsonArray()) {
-                String reason = nativeRejection(child, path + "[" + index++ + "]");
+                String reason = nativeRejection(child, path + "[" + index++ + "]", cells);
                 if (reason != null) return reason;
             }
         } else if (element.isJsonObject()) {
@@ -154,11 +166,12 @@ final class PredictionWorldgenCapabilities {
                 if (entry.getKey().startsWith("vss_")) continue;
                 if (entry.getKey().equals("type") && entry.getValue().isJsonPrimitive()) {
                     String type = entry.getValue().getAsString();
+                    if (cells && (type.equals("freeterraforged:cell") || type.equals("freeterraforged:climate_depth"))) continue;
                     String supported = type.startsWith("freeterraforged:")
                             ? "reterraforged:" + type.substring("freeterraforged:".length()) : type;
                     if (type.contains(":") && !type.startsWith("minecraft:") && !NATIVE_MOD_CODECS.contains(supported)) return path + ".type=" + type;
                 }
-                String reason = nativeRejection(entry.getValue(), path + "." + entry.getKey());
+                String reason = nativeRejection(entry.getValue(), path + "." + entry.getKey(), cells);
                 if (reason != null) return reason;
             }
         }

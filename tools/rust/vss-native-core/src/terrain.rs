@@ -64,6 +64,7 @@ impl Fluid {
     }
 }
 pub struct Terrain {
+    ftf: Option<std::sync::Arc<crate::freeterraforged_cells::Cells>>,
     sky: Option<crate::density::sky::Sky>,
     pub graph: Graph,
     pub min_y: i32,
@@ -197,7 +198,11 @@ impl Terrain {
     }
 
     pub fn from_document(seed: i64, doc: &Value) -> Result<Self> {
-        let graph = Graph::from_document(seed, doc)?;
+        Self::with_cells(seed, doc, None)
+    }
+    pub(crate) fn with_cells(seed: i64, doc: &Value,
+        cells: Option<std::sync::Arc<crate::freeterraforged_cells::Cells>>) -> Result<Self> {
+        let graph = Graph::with_cells(seed, doc, cells.clone())?;
         let s = &doc["settings"];
         let n = &s["noise"];
         let min_y = integer(n, "min_y")?;
@@ -228,6 +233,7 @@ impl Terrain {
         Ok(Self {
             min_y,
             height,
+            ftf: cells,
             sky: graph.compile_sky(cell_width, cell_height),
             cell_width,
             cell_height,
@@ -403,21 +409,18 @@ impl Terrain {
         }
         Ok(Some(results))
     }
-    fn global(&self, y: i32) -> Fluid {
-        if y < (-54).min(self.sea_level) {
-            Fluid {
-                level: -54,
-                kind: Substance::Lava,
-            }
-        } else {
-            Fluid {
-                level: self.sea_level,
-                kind: self.fluid,
-            }
-        }
-    }
 }
 impl Job<'_> {
+    fn global(&mut self, p: [i32; 3]) -> Fluid {
+        let t = self.terrain;
+        let lava = t.ftf.as_ref().map_or(-54, |cells| cells.lava_level(&mut self.scratch.ftf, p, t.sea_level));
+        if p[1] < lava.min(t.sea_level) {
+            Fluid { level: lava, kind: Substance::Lava }
+        } else {
+            Fluid { level: t.sea_level, kind: t.fluid }
+        }
+    }
+
     /// Batch-local sparse display reuse. Exact and order-sensitive routes keep
     /// their normal jobs. Never carry a sampled height/proof into another chunk.
     pub(crate) fn reset_display_chunk(&mut self, x: i32, z: i32) -> Result<()> {
@@ -967,15 +970,15 @@ impl Job<'_> {
             return None;
         }
         if !t.aquifers {
-            return (t.global(bottom).at(bottom) == Substance::Air
-                && t.global(p[1]).at(p[1]) == Substance::Air).then_some(bottom);
+            return (self.global([p[0], bottom, p[2]]).at(bottom) == Substance::Air
+                && self.global(p).at(p[1]) == Substance::Air).then_some(bottom);
         }
         // Cover every nearest-three candidate. Equal dry levels have zero pressure;
         // differing levels need the stronger, exact dry-air pressure certificate.
         let gx = (p[0] - 5).div_euclid(16);
         let gz = (p[2] - 5).div_euclid(16);
         let mut dry = dry_air::DryProof::new(t.reuse_dry_air);
-        if t.global(bottom).at(bottom) == Substance::Lava { return None; }
+        if self.global([p[0], bottom, p[2]]).at(bottom) == Substance::Lava { return None; }
         for dx in 0..=1 {
             for gy in (bottom + 1).div_euclid(12)-1..=(p[1]+1).div_euclid(12)+1 {
                 for dz in 0..=1 {
@@ -1009,11 +1012,13 @@ impl Job<'_> {
     fn dry_cell(&mut self, base: [i32; 3], height_only: bool) -> bool {
         let t = self.terrain;
         let top = base[1] + t.cell_height - 1;
+        // Coastal lava ceilings can vary within one cell below sea level.
+        if t.ftf.is_some() && base[1] < t.sea_level { return false; }
         if !t.aquifers {
-            return t.global(base[1]).at(base[1]) == Substance::Air
-                && t.global(top).at(top) == Substance::Air;
+            return self.global(base).at(base[1]) == Substance::Air
+                && self.global([base[0], top, base[2]]).at(top) == Substance::Air;
         }
-        if t.global(base[1]).at(base[1]) == Substance::Lava { return false; }
+        if self.global(base).at(base[1]) == Substance::Lava { return false; }
         // Union of every nearest-three candidate over the entire cell.
         // Dry at the lowest Y means dry everywhere above it; differing levels
         // additionally need the pressure certificate for every candidate pair.
@@ -1029,7 +1034,7 @@ impl Job<'_> {
                         if self.preliminary(q[0], q[2]) >= q[1] - 20 {
                             return false;
                         }
-                        t.global(q[1])
+                        self.global(q)
                     } else {
                         self.status(q)
                     };
@@ -1099,7 +1104,7 @@ impl Job<'_> {
         if density > 0. {
             return Substance::Default;
         }
-        let global = t.global(y).at(y);
+        let global = self.global(p).at(y);
         if !t.aquifers || global == Substance::Lava {
             return global;
         }
@@ -1115,7 +1120,7 @@ impl Job<'_> {
         if s01 <= 0. {
             return state;
         }
-        if state == Substance::Water && t.global(y - 1).at(y - 1) == Substance::Lava {
+        if state == Substance::Water && self.global([p[0], y - 1, p[2]]).at(y - 1) == Substance::Lava {
             return state;
         }
         let mut barrier = None;
@@ -1197,7 +1202,7 @@ impl Job<'_> {
             let top = t.min_y + t.height;
             if bottom > top || (bottom >= t.min_y && t.graph.single_range(
                 t.initial, [key.0, bottom, key.1], top, &mut self.scratch).1 <= 0.390625) {
-                return t.global(p[1]);
+                return self.global(p);
             }
         }
         self.fluid_full(p)
@@ -1220,7 +1225,7 @@ impl Job<'_> {
         ];
         let t = self.terrain;
         let [x, y, z] = p;
-        let global = t.global(y);
+        let global = self.global(p);
         let mut min = i32::MAX;
         let mut surface_water = false;
         for [dx, dz] in OFFSETS {
@@ -1234,7 +1239,7 @@ impl Job<'_> {
             }
             let above = y + 12 > water_y;
             if above || center {
-                let status = t.global(water_y);
+                let status = self.global([xx, water_y, zz]);
                 if status.at(water_y) != Substance::Air {
                     if center {
                         surface_water = true

@@ -279,6 +279,11 @@ final class PredictionTileBuild implements Runnable {
                 owner.requireCaptureCurrent(key,captureEpoch,revision);
                 if (saved != null && (!lease.valid() || saved.voxels().axis() > tileLayout.cellAxis(key.lod()))) saved = null;
                 if (saved != null && PredictionVoxelCache.improves(saved, voxelResident)) {
+                    // A cached tile can predate the first city response. Restoring it
+                    // bypasses TerrainGrid, so register its missing regions here too.
+                    var cached = saved.voxels();
+                    if (cached.step() <= 16 && owner.decorationAllowed(key))
+                        owner.cityHints.observeArea(cached.baseX() - 16, cached.baseZ() - 16, cached.span() + 32);
                     buildAdmitted = true;
                     var completed = saved.restore(owner.meshIds.incrementAndGet(),
                             scopePromoted && (voxelResident == null || voxelResident.scopeOnly()),voxelResident);
@@ -502,6 +507,8 @@ final class PredictionTileBuild implements Runnable {
                         () -> owner.buildCurrent(key, captureEpoch, revision, cellAxis, false, cacheOnly, buildView);
                 if (!displayGoal && owner.sampler().preferChunkSurfaceGrid(stepBlocks)) {
                     if (!resumedGrid) owner.recordDenseStart(key,resident);
+                    // Published columns should not consume the slice's chunk generation budget.
+                    owner.sampler().reuseSurfaceGrid(baseBlockX, baseBlockZ, stepBlocks, gridSize, samples, gridCurrent);
                     // Keep partial direct grids private. Only a completed grid may reach
                     // columns, mesh, disk or the renderer. First coverage never yields.
                     if (denseUpgrade && resumeIdentity != null && owner.denseAdmission.slice(key, resumedGrid)) {

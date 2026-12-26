@@ -77,14 +77,31 @@ final class FreeTerraForgedCells implements AutoCloseable {
 
     String diagnostics() { return regions.diagnostics(); }
 
+    private Object storageAt(int x, int z) throws Throwable {
+        if (tiled) return readStorage(x, z);
+        long key = (long) (x >> 4) << 32 | (z >> 4) & 0xffffffffL;
+        Object storage = FreeTerraForgedRegions.get(context, key);
+        if (storage == null) {
+            storage = readStorage(x, z);
+            FreeTerraForgedRegions.put(context, key, storage);
+        }
+        return storage;
+    }
+
+    // One filtered lookup for all 256 columns, sharing the task's cache with Java climate and surface rules.
+    void readChunk(int baseX, int baseZ, MethodHandle[] fields, Object heightmap, float[] out) throws Throwable {
+        if (tiled) throw new IllegalStateException("Only filtered chunks support the native cell bridge");
+        Object storage = storageAt(baseX, baseZ);
+        int index = 0;
+        for (int z = 0; z < 16; z++) for (int x = 0; x < 16; x++) {
+            Object cell = (Object) lookup.invokeExact(storage, x, z);
+            for (var field : fields) out[index++] = (float) field.invokeExact(cell, heightmap);
+        }
+    }
+
     Object cellAt(int x, int z) {
         try {
-            long key = (long) (x >> 4) << 32 | (z >> 4) & 0xffffffffL;
-            Object storage = tiled ? null : FreeTerraForgedRegions.get(context, key);
-            if (storage == null) {
-                storage = readStorage(x, z);
-                if (!tiled) FreeTerraForgedRegions.put(context, key, storage);
-            }
+            Object storage = storageAt(x, z);
             return (Object) lookup.invokeExact(storage, tiled ? x : x & 15, tiled ? z : z & 15);
         } catch (RuntimeException | Error failure) { throw failure; }
         catch (Throwable failure) { throw new IllegalStateException("FreeTerraForged filtered cell query failed", failure); }

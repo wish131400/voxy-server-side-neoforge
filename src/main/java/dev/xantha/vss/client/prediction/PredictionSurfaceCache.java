@@ -9,11 +9,17 @@ final class PredictionSurfaceCache<T extends PredictionSurfaceCache.Sized> {
     private final LinkedHashMap<Long,T> recent = new LinkedHashMap<>(64, .75f, true);
     private final LinkedHashMap<Long,T> hot = new LinkedHashMap<>(64, .75f, true);
     private final LinkedHashSet<Long> evicted = new LinkedHashSet<>();
+    private final java.util.function.BiConsumer<Long, T> onEviction;
     private final long limit;
     private final int capacity;
     private long bytes, hotBytes, promotions, evictions, rebuilds;
 
     PredictionSurfaceCache(long limit, int capacity) {
+        this(limit, capacity, (key, value) -> {});
+    }
+
+    PredictionSurfaceCache(long limit, int capacity, java.util.function.BiConsumer<Long, T> onEviction) {
+        this.onEviction = onEviction;
         this.limit = limit;
         this.capacity = capacity;
     }
@@ -51,7 +57,9 @@ final class PredictionSurfaceCache<T extends PredictionSurfaceCache.Sized> {
         else recent.put(key, value);
         while (bytes > limit || size() > capacity) {
             var victim = recent.keySet().iterator().next();
-            bytes -= recent.remove(victim).bytes();
+            T removed = recent.remove(victim);
+            bytes -= removed.bytes();
+            onEviction.accept(victim, removed);
             evicted.add(victim);
             if (evicted.size() > 4096) evicted.remove(evicted.iterator().next());
             evictions++;

@@ -22,20 +22,28 @@ final class PredictionChunkTerrain {
     private final NoiseSettings noise;
     private final Aquifer.FluidPicker fluids;
     private final boolean batch;
+    final FreeTerraForgedAir air;
     private final PredictionJavaExterior orderedReplay;
     private final LongAdder replayedColumns = new LongAdder();
     private final LongAdder chunks = new LongAdder(), orderedColumns = new LongAdder();
 
     PredictionChunkTerrain(ClientTerrainSampler source) {
         this(source.generatorContext(), source.randomStateContext(),
-                LevelHeightAccessor.create(source.profile().minY(), source.profile().height()));
+                LevelHeightAccessor.create(source.profile().minY(), source.profile().height()),
+                source instanceof FreeTerraForgedTerrainSampler);
     }
     PredictionChunkTerrain(NoiseBasedChunkGenerator generator, RandomState random, LevelHeightAccessor heights) {
+        this(generator, random, heights, false);
+    }
+    private PredictionChunkTerrain(NoiseBasedChunkGenerator generator, RandomState random, LevelHeightAccessor heights,
+            boolean ftf) {
         this.generator=generator; this.random=random; this.heights=heights;
         // Lightweight test/custom contexts can construct a wrapper before a generator is bound.
         noise=generator==null ? null : generator.generatorSettings().value().noiseSettings().clampToHeightAccessor(heights);
         batch=noise!=null && 16 % noise.getCellWidth()==0 && FreeTerraForgedExteriorOrder.canBatch(random.router());
         fluids=batch ? fluids(generator) : null;
+        air = ftf && batch && generator.generatorSettings().value().isAquifersEnabled()
+                ? FreeTerraForgedAir.create(random, generator.generatorSettings().value().seaLevel()) : null;
         orderedReplay = !batch && noise!=null && noise.minY()==heights.getMinBuildHeight()
                 && noise.height()==heights.getHeight() && generator.getClass()==NoiseBasedChunkGenerator.class
                 ? orderedReplay(generator,random,heights) : null;
@@ -71,12 +79,21 @@ final class PredictionChunkTerrain {
         var work = FreeTerraForgedCompat.withSurfaceChunk(random, chunk,
                 () -> new Work(16 / width, random, pos.getMinBlockX(), pos.getMinBlockZ(), noise, settings, fluids));
         var cursor=new BlockPos.MutableBlockPos();
+        var gate = air == null ? null : air.bind(work, pos, NO_STRUCTURES, width * width * height);
         work.initializeForFirstCellX();
         try {
             for(int cx=0;cx<16/width;cx++) {
                 active(); work.advanceCellX(cx);
                 for(int cz=0;cz<16/width;cz++)for(int cy=work.cellsY()-1;cy>=0;cy--) {
                     active(); work.selectCellYZ(cy,cz);
+                    if (gate != null && gate.air((work.firstCellY() + cy) * height)) {
+                        // Keep the final position and interpolation state. CacheOnce compares
+                        // counters for equality, so a single fresh step invalidates its last value.
+                        work.updateForY((work.firstCellY() + cy) * height, 0.0);
+                        work.updateForX(pos.getMinBlockX() + (cx + 1) * width - 1, (width - 1.0) / width);
+                        work.updateForZ(pos.getMinBlockZ() + (cz + 1) * width - 1, (width - 1.0) / width);
+                        continue;
+                    }
                     for(int dy=height-1;dy>=0;dy--) {
                         int y=(work.firstCellY()+cy)*height+dy;
                         work.updateForY(y,(double)dy/height);
@@ -96,6 +113,7 @@ final class PredictionChunkTerrain {
                 work.swapSlices();
             }
         } finally { work.stopInterpolation(); }
+        if (gate != null) air.complete(gate);
     }
     private void fillOrdered(ChunkPos pos,ProtoChunk chunk) {
         var cursor=new BlockPos.MutableBlockPos();

@@ -38,7 +38,8 @@ impl ColumnPlan {
         let mut count = 0;
         for node in &g.nodes {
             let y = match node {
-                Node::Constant(_) | Node::End(_) | Node::FtfNoise(..) => false,
+                Node::Constant(_) | Node::End(_) | Node::FtfNoise(..) | Node::FtfCell(..) => false,
+                Node::FtfClimateDepth(..) => true,
                 Node::Axis(a) => *a == 1,
                 Node::Gradient(_, _, a, b) => a != b,
                 Node::Noise(_, _, scale) => *scale != 0.,

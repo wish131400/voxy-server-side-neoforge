@@ -125,6 +125,38 @@ class PredictionVoxySourceTest {
         }
     }
 
+    @Test void cityGroundRejectsInheritedCrownsButKeepsItsHedgeAndNeighbouringTrees() {
+        try (var source = new PredictionVoxySource()) {
+            var parent=tile(0,0,1,32,2,4);
+            var crown=new PredictionVoxySource.Box(8,8,8,24,16,12,Blocks.STONE.defaultBlockState());
+            source.put(new PredictionVoxySource.Tile(parent.key(),0,0,64,32,2,parent.columns(),List.of(crown),320,false,0,null,true));
+            var fine=tile(0,0,0,32,1,4);
+            var natural=fine.columns()[0];
+            var city=new PredictionVoxySource.Column(natural.runs(),natural.biome(),true);
+            for (int z=0;z<16;z++) java.util.Arrays.fill(fine.columns(),z*32,z*32+16,city);
+            var hedge=new PredictionVoxySource.Box(8,4,8,12,6,12,Blocks.STONE.defaultBlockState());
+            var road=new PredictionVoxySource.Tile(fine.key(),0,0,32,32,1,fine.columns(),List.of(hedge),320,false,1);
+            var structure=new PredictionVoxySource.Box(1,10,1,2,11,2,Blocks.STONE.defaultBlockState());
+            var preview=new PredictionVoxySource.Tile(fine.key(),0,0,32,32,1,fine.columns(),
+                    List.of(crown,structure),320,true,0,null,true,2,1);
+            var retained=road.retainFeatures(preview);
+            assertEquals(1,retained.templateFeatures());
+            assertEquals(List.of(hedge,new PredictionVoxySource.Box(16,8,8,24,16,12,crown.state()),structure),retained.features());
+            source.put(road);
+            for(int level:new int[]{0,1}) {
+                int i=8>>level;
+                var data=source.section(VoxyPredictionBridge.position(level,0,0,0),MAPPER);
+                assertEquals(0,data[i<<10|i<<5|i] & (0xfffffL<<27));
+                assertEquals(1L<<27,data[i<<10|i<<5|(20>>level)]);
+                assertEquals(1L<<27,data[(4>>level)<<10|i<<5|i]);
+            }
+            var street=source.mapChunk(0,0).pixels()[8*16+8].runs();
+            assertTrue(street.stream().anyMatch(r->r.top()==6));
+            assertTrue(street.stream().noneMatch(r->r.top()==16));
+            assertTrue(source.mapChunk(1,0).pixels()[4*16+8].runs().stream().anyMatch(r->r.top()==16));
+        }
+    }
+
     @Test void finerTreesSurviveGroundOnlyRefinementAcrossVoxelLevels() {
         try (var source = new PredictionVoxySource()) {
             var parent=tile(0,0,1,32,2,4);

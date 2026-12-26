@@ -20,7 +20,7 @@ final class PredictionVoxelCache {
     static final int VERSION = 12;
     // Only final templates use this schema. Bump it if placement semantics change.
     static final int CROWNS_ONLY_VERSION = 13;
-    static final int TEMPLATE_VERSION = 17;
+    static final int TEMPLATE_VERSION = 18;
     static boolean templateVersion(int version) {
         return version >= CROWNS_ONLY_VERSION && version <= TEMPLATE_VERSION;
     }
@@ -55,7 +55,7 @@ final class PredictionVoxelCache {
     private static byte[] tags;
 
     // Only built-in routes binding BOTH full content digests can replace a transport fingerprint.
-    private static final java.util.regex.Pattern CONTENT_ROUTE = java.util.regex.Pattern.compile(
+    static final java.util.regex.Pattern CONTENT_ROUTE = java.util.regex.Pattern.compile(
             "session-block-mappings-r1:(?:aquifer-material-r1:density-preview-height-r1:)?"
             + "(?:ftf-runtime-surface-r1:)?(?:terrain-surface-context-r2:)?"
             + "(?:worldgen-compat-r2|staged-worldgen-r4):([0-9a-f]{64}):[0-9a-f]{64}");
@@ -386,6 +386,17 @@ final class PredictionVoxelCache {
         int sampleVersion = in.readInt();
         if (sampleVersion != 2 && sampleVersion != 3 && sampleVersion != 6) throw new IOException("voxel sample version invalid");
         var samples = disk.decodeTerrain(in,sampleVersion,size).samples();
+        // Column palettes encode material, not ownership. Split only the marked
+        // entries, keeping identical natural columns and the shared runs intact.
+        if (cities > 0) {
+            var marked = new java.util.IdentityHashMap<PredictionVoxySource.Column, PredictionVoxySource.Column>();
+            for (int z=0; z<axis; z++) for (int x=0; x<axis; x++) {
+                if ((samples[z*(axis+1)+x].flags() & ClientColumnSample.FLAG_CITY_GROUND) == 0) continue;
+                int i = z*axis+x;
+                columns[i] = marked.computeIfAbsent(columns[i],
+                        col -> new PredictionVoxySource.Column(col.runs(), col.biome(), true));
+            }
+        }
         ClientColumnSample[] refinement = null;
         if (version >= 12 && in.readBoolean()) {
             int refinementVersion = in.readInt();
@@ -401,9 +412,9 @@ final class PredictionVoxelCache {
         if (templates && !validTemplates(tile)) throw new IOException("invalid template partition or resolution");
         var data = new Data(tile,heights,ground,samples,bounds,null,refinement,templates);
         if (in.read() != -1) throw new IOException("voxel record has trailing data");
-        // Older templates lack substrate checks or offset ground-cover patches.
-        // Keep the terrain, samples and city hints, then rebuild the decoration layer.
-        if (templates && version < TEMPLATE_VERSION)
+        // Only city tiles need the latest template exclusion. Earlier substrate
+        // and ground-cover fixes still require rebuilding all older decorations.
+        if (templates && version < TEMPLATE_VERSION && (cities > 0 || version < TEMPLATE_VERSION - 1))
             return data.forMode(false);
         int canonicalSampleVersion = disk.mappings() != null ? 6
                 : Arrays.stream(samples).anyMatch(sample -> sample.volume() != null) ? 3 : 2;

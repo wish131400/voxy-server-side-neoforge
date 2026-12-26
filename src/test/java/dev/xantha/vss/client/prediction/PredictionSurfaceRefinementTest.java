@@ -170,11 +170,12 @@ class PredictionSurfaceRefinementTest {
             manager.gridOrigin = null;
             manager.gridSampler.sampleGridFast(2048, 0, 16, 4, new ClientColumnSample[16], true, false, false, true, () -> true);
             assertEquals(Arrays.asList(origin, null, null, null), requests);
-            // A dense filtered grid must warm its region before the first hook.
+            // Preview still runs before the hook. The backend can now check the region's holes.
+            manager.gridOrigin = origin;
             int previous = previews.get();
             manager.gridSampler.sampleGridFast(2048, 0, 8, 4, new ClientColumnSample[16], true, false, false, true, () -> true);
             assertEquals(previous + 16, previews.get());
-            assertNull(requests.get(4));
+            assertSame(origin, requests.get(4));
         }
     }
 

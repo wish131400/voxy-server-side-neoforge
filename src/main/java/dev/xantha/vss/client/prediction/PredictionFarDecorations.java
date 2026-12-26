@@ -78,7 +78,7 @@ final class PredictionFarDecorations {
             LongPredicate captured,BooleanSupplier current,boolean complete,ClientColumnSample[] ground,boolean templatesOnly) {
         long start=System.nanoTime();
         var session=models(current).session();
-        try(var scope=session.enter(current,captured,base)) {
+        try(var scope=session.enter(current,PredictionCityGeometry.templateExclusions(cities,base,captured),base)) {
             boolean regenerate=templatesOnly || !base.approximateDecorations() || base.needsDecorationRefinement()
                     // A coarse preview used resident columns, not the final anchor sampler.
                     || complete && !base.surfaceComplete() && base.decorationStep() >= 4
@@ -107,7 +107,7 @@ final class PredictionFarDecorations {
             boxes.addRange(retained.features(),0,retained.cityFeatures());
             if(scattered!=null) {
                 boxes.addAll(scattered.boxes());
-            } else if(!regenerate) boxes.addRange(base.features(),base.cityFeatures(),base.cityFeatures()+base.templateFeatures());
+            } else if(!regenerate) base.copyTemplates(boxes,base);
             int templateFeatures=boxes.size()-retained.cityFeatures();
             // Structure boxes have block precision even on a coarse tile. Keep them
             // outside the canopy LOD gate and replace rather than append on upgrade.

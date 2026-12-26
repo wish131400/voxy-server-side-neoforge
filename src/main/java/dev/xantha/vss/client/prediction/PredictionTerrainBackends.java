@@ -12,6 +12,11 @@ import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionPro
 public final class PredictionTerrainBackends {
     private static final List<PredictionTerrainBackend> BACKENDS = new CopyOnWriteArrayList<>();
 
+    static {
+        // Client registration precedes world loading, including the integrated server.
+        ClientSurfaceResolver.installDensityWarnings();
+    }
+
     private PredictionTerrainBackends() {
     }
 

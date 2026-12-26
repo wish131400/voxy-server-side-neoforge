@@ -19,6 +19,94 @@ class PredictionCaptureHandoffTest {
     @BeforeEach void configure() { distance=VSSClientConfig.CONFIG.predictionDistanceBlocks; VSSClientConfig.CONFIG.predictionDistanceBlocks=4096; }
     @AfterEach void restore() throws Exception { VSSClientConfig.CONFIG.predictionDistanceBlocks=distance; PredictionCacheTestFiles.awaitBackgroundClose(); }
 
+
+    @Test void staleChildProofRequiresOneTerrainRepairBeforeDecorating() throws Exception {
+        try (var manager = manager(source(), null)) {
+            var key = key(0, 0, 2);
+            var children = PredictionParentLodTest.children(key);
+            manager.ready.putAll(children);
+            var parent = PredictionParentLodTest.tile(key, 10, 64);
+            var input = PredictionParentLod.capture(key, 8, manager.layout(), children, Set.of(), Map.of());
+            parent.data().parentLod = PredictionParentLod.reduce(input).proof();
+            manager.ready.put(key, parent);
+            assertFalse(manager.requireFreshParent(key));
+            var child = input.sources()[0].key();
+            manager.ready.put(child, PredictionParentLodTest.tile(child, 42, 70));
+            assertTrue(manager.requireFreshParent(key));
+            assertTrue(manager.dirtyTiles.contains(key));
+            assertFalse(manager.urgentDirty(key));
+            assertTrue(manager.terrainBuildNeeded(key));
+            assertFalse(manager.surfaceBuildReady(key));
+            long epoch = manager.captureEpochs.get(key);
+            assertTrue(manager.requireFreshParent(key));
+            assertEquals(epoch, manager.captureEpochs.get(key).longValue());
+            assertSame(parent, manager.ready.get(key));
+        }
+    }
+
+    @Test void repeatedMaskedSnapshotReleasesBarrierWithoutRebuildingSameGround() throws Exception {
+        try (var manager = manager(source(), null)) {
+            var key = key(0, 0, 0);
+            manager.awaitExactColumns(new long[]{pack(1,1)}, new long[]{1});
+            assertTrue(manager.captureExactColumn(1,1,data(1)));
+            awaitIdle(manager);
+            manager.ready.put(key, PredictionVoxelFixtures.tile(0,0,0,manager.layout()));
+            Set<PredictionTileManager.PredictionTileKey> surfaceReady = field(manager, "surfaceReady");
+            surfaceReady.add(key);
+            manager.awaitExactColumns(new long[]{pack(1,1)}, new long[]{2});
+            assertTrue(manager.requiresExactCapture(1,1));
+            assertTrue(manager.captureExactColumn(1,1,data(2)));
+            awaitIdle(manager);
+            assertFalse(manager.requiresExactCapture(1,1));
+            assertFalse(manager.dirtyTiles.contains(key));
+            assertTrue(surfaceReady.contains(key));
+            manager.revokeAuthoritative(1,1);
+            manager.awaitExactColumns(new long[]{pack(1,1)}, new long[]{3});
+            assertTrue(manager.captureExactColumn(1,1,data(3)));
+            awaitIdle(manager);
+            assertTrue(manager.dirtyTiles.contains(key));
+            assertFalse(surfaceReady.contains(key));
+        }
+    }
+
+    @Test void retiredEditReleasesPendingMaskAndDoesNotInvalidateTwice() throws Exception {
+        try (var manager = manager(source(), null)) {
+            var key = key(0, 0, 0);
+            manager.ready.put(key, PredictionVoxelFixtures.tile(0,0,0,manager.layout()));
+            long[] column = {pack(1,1)};
+            manager.awaitExactColumns(column, new long[]{7});
+            Set<Long> masks = field(manager, "pendingExclusions");
+            assertTrue(masks.contains(column[0]));
+            manager.retireExactColumns(column);
+            assertTrue(masks.isEmpty());
+            assertTrue(manager.dirtyTiles.contains(key));
+            long epoch = manager.captureEpochs.get(key);
+            manager.retireExactColumns(column);
+            assertEquals(epoch, manager.captureEpochs.get(key).longValue());
+        }
+    }
+
+    @Test void residentFootprintIncludesBothBordersAndNegativeCoordinates() {
+        var key = key(-1, -1, 4);
+        assertTrue(PredictionTileManager.captureTouchesResident(key, 16, -65, -1));
+        assertTrue(PredictionTileManager.captureTouchesResident(key, 16, 0, -1));
+        assertFalse(PredictionTileManager.captureTouchesResident(key, 16, -66, -1));
+        assertFalse(PredictionTileManager.captureTouchesResident(key, 16, -1, 1));
+        assertTrue(PredictionTileManager.captureTouchesResident(key, 64, -1, 3));
+    }
+
+    @Test void backgroundCaptureCoalescesWithoutStarvingOrdinaryWork() {
+        var key = key(0, 0, 3);
+        var refresh = new PredictionCaptureRefresh();
+        for (long t = 0; t < 1_000_000_000L; t += 100_000_000L) {
+            refresh.changed(key, t, false, true);
+            assertTrue(refresh.defer(key, t));
+        }
+        assertFalse(refresh.defer(key, 1_000_000_000L));
+        refresh.changed(key, 1_010_000_000L, false, false);
+        assertFalse(refresh.defer(key, 1_010_000_000L));
+    }
+
     @Test void noticePreservesResidentTerrainAndPlantsAndBlocksEveryBuildLaneUntilCommit() throws Exception {
         var source=source();
         try (var manager=manager(source,null)) {

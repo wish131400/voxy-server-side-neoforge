@@ -1,12 +1,19 @@
 package dev.xantha.vss.client.prediction;
 
+import dev.xantha.vss.config.PredictionDetail;
+
 /**
  * VSS-owned equivalent of the LodLayout. The values are expressed in
  * blocks so the planner, renderer and cache use one coordinate convention.
  */
 public record VssLodLayout(int maxDistanceBlocks, int levelCount,
                                 double pixelThreshold, boolean trees,
-                                boolean storedDetail) {
+                                boolean storedDetail, boolean refineWhenIdle) {
+    public VssLodLayout(int maxDistanceBlocks, int levelCount, double pixelThreshold,
+                        boolean trees, boolean storedDetail) {
+        this(maxDistanceBlocks, levelCount, pixelThreshold, trees, storedDetail, true);
+    }
+
     public static final int TILE_QUADS = 64;
     public static final int SAMPLE_MARGIN = 1;
     public static final int BASE_TILE_BLOCKS = 64;
@@ -30,6 +37,16 @@ public record VssLodLayout(int maxDistanceBlocks, int levelCount,
 
     public static VssLodLayout of(int maxDistanceBlocks, double pixelsPerQuad,
                                        boolean trees, boolean storedDetail) {
+        return of(maxDistanceBlocks, pixelsPerQuad, trees, storedDetail, true);
+    }
+
+    public static VssLodLayout of(int maxDistanceBlocks, PredictionDetail detail,
+                                  boolean trees, boolean storedDetail) {
+        return of(maxDistanceBlocks, detail.pixelsPerQuad, trees, storedDetail, detail.refineWhenIdle);
+    }
+
+    private static VssLodLayout of(int maxDistanceBlocks, double pixelsPerQuad,
+                                   boolean trees, boolean storedDetail, boolean refineWhenIdle) {
         int distance = Math.max(MIN_DISTANCE_BLOCKS,
                 Math.min(WORLD_DISTANCE_BLOCKS, maxDistanceBlocks));
         int levels = 1;
@@ -38,7 +55,7 @@ public record VssLodLayout(int maxDistanceBlocks, int levelCount,
             levels++;
         }
         return new VssLodLayout(distance, levels,
-                Math.max(0.25D, pixelsPerQuad * TILE_QUADS), trees, storedDetail);
+                Math.max(0.25D, pixelsPerQuad * TILE_QUADS), trees, storedDetail, refineWhenIdle);
     }
 
     public int spacing(int level) {

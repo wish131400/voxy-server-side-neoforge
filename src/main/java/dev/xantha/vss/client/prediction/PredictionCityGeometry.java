@@ -72,6 +72,18 @@ final class PredictionCityGeometry {
 
     static boolean vegetationOwner(LostCityPreview.Chunk chunk) { return chunk.building() || surface(chunk); }
 
+    // The same exclusion is used for anchor selection and for each destination
+    // chunk of a projected crown. A restored tile may outlive its hint region.
+    static java.util.function.LongPredicate templateExclusions(LostCityPreview.Tile cities,
+            PredictionVoxySource.Tile base, java.util.function.LongPredicate captured) {
+        if (cities == null && base.cityFeatures() == 0) return captured;
+        return packed -> {
+            if (captured.test(packed)) return true;
+            int x = (int)(packed >> 32) << 4, z = (int)packed << 4;
+            return cities != null && vegetationOwner(cities.atBlock(x, z)) || base.cityGroundAt(x, z);
+        };
+    }
+
     /** Filter before terrain cuts and fluid occlusion, so rejected natural plants leave no holes behind. */
     static PredictionVegetation.Tile vegetation(PredictionVegetation.Tile original, LostCityPreview.Tile cities,
                                                 ClientColumnSample[] samples, int baseX, int baseZ, int step, int grid) {

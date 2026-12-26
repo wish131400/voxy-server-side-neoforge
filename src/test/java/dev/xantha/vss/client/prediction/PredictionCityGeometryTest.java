@@ -14,6 +14,25 @@ import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
 
 class PredictionCityGeometryTest {
+    @Test void templateExclusionsRespectNegativeBordersCapturesAndInfrastructure() {
+        var model = new LostCityPreview.Model(new int[]{LostCityPreview.origin(0,1,0),
+                LostCityPreview.extent(16,0,16,0),1});
+        var road = new LostCityPreview.Chunk(LostCityPreview.ROAD,63,true,1,1,8,15,List.of(),model);
+        var park = new LostCityPreview.Chunk(LostCityPreview.PARK,63,true,1,1,0,0,List.of(),model);
+        var house = new LostCityPreview.Chunk(LostCityPreview.BUILDING,63,false,1,1,0,0,List.of(),null);
+        var bridge = LostCityPreview.EMPTY.withOverlays(List.of(new LostCityPreview.Overlay(75,model,model,null,null)));
+        var cities = new LostCityPreview.Tile(-2,-2,2,List.of(road,park,house,bridge));
+        var tile = new PredictionVoxySource.Tile(null,0,0,16,1,16,
+                new PredictionVoxySource.Column[]{new PredictionVoxySource.Column(List.of(),"minecraft:plains")},List.of(),256);
+        var mask = PredictionCityGeometry.templateExclusions(cities,tile,key -> key == 1L);
+        assertTrue(mask.test((-2L<<32)|0xfffffffeL));
+        assertTrue(mask.test((-1L<<32)|0xfffffffeL));
+        assertTrue(mask.test((-2L<<32)|0xffffffffL));
+        assertFalse(mask.test(-1L));
+        assertTrue(mask.test(1L));
+        assertFalse(mask.test(0L));
+    }
+
     @BeforeAll
     static void bootstrapMinecraft() {
         ClientTerrainSamplerTest.bootstrapMinecraft();

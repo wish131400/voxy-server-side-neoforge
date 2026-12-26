@@ -16,6 +16,7 @@ final class PredictionResources {
     static void retire(ExecutorService workers, PredictionSampleStore store, ClientTerrainSampler sampler,
                        ExecutorService... additionalWorkers) {
         if (sampler instanceof RustTerrainSampler rust) rust.cancelWork();
+        if (sampler instanceof PredictionSurfaceTerrainSampler staged) staged.cancelNativeCells();
         sampler.decorationContext().cancelDensityCompilation();
         DISPOSER.execute(() -> {
             try {

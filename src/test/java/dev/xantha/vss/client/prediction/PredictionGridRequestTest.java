@@ -10,7 +10,9 @@ class PredictionGridRequestTest {
         var valid = new AtomicBoolean(true);
         var request = new PredictionGridRequest(origin, valid::get);
         assertNull(PredictionGridRequest.sparseOrigin(false, 64, request));
-        assertNull(PredictionGridRequest.sparseOrigin(true, 8, request));
+        assertNull(PredictionGridRequest.sparseOrigin(true, 2, request));
+        assertSame(origin, PredictionGridRequest.sparseOrigin(true, 4, request));
+        assertSame(origin, PredictionGridRequest.sparseOrigin(true, 8, request));
         assertNull(PredictionGridRequest.sparseOrigin(true, 64, () -> true));
         assertNull(PredictionGridRequest.sparseOrigin(true, 64, new PredictionGridRequest(null, valid::get)));
         assertSame(origin, PredictionGridRequest.sparseOrigin(true, 16, request));

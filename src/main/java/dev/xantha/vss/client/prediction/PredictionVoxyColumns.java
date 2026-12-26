@@ -17,9 +17,12 @@ final class PredictionVoxyColumns {
         return column;
     }
     Column column(List<Run> input, String biome) {
+        return column(input, biome, false);
+    }
+    Column column(List<Run> input, String biome, boolean cityGround) {
         var shared = new ArrayList<Run>(input.size());
         for (var run : input) shared.add(runs.computeIfAbsent(run, k -> k));
-        var candidate = new Column(List.copyOf(shared), biome);
+        var candidate = new Column(List.copyOf(shared), biome, cityGround);
         var previous = columns.putIfAbsent(candidate, candidate);
         if (previous != null) return previous;
         listEntries += shared.size();

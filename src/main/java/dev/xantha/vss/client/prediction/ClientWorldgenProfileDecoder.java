@@ -230,6 +230,8 @@ final class ClientWorldgenProfileDecoder {
                             checkActive(active);
                             if (nativeRejection == null)
                                 selected = RustTerrainSampler.open(profile, generatorRoot, registryRoot, javaSampler, shared);
+                            else if (javaSampler.nativeCells() != null)
+                                selected = RustTerrainSampler.openCellTerrain(profile, generatorRoot, registryRoot, javaSampler, shared);
                         }
                         if (selected == null) {
                             checkActive(active);

@@ -64,7 +64,7 @@ final class PredictionVoxyViewDemand {
         // the same bounded queue as GPU requests, including unseeded regions.
         double threshold = layout.pixelThreshold();
         if (projected > threshold || plants && !PredictionWorkOrder.surfaceTile(key,layout)) return true;
-        return settled && projected > threshold * .5 && projected <= threshold
+        return settled && layout.refineWhenIdle() && projected > threshold * .5 && projected <= threshold
                 && (PredictionWorkOrder.scoped(key,layout,input.focus())
                     || view.refinementFocus(key,layout,input.minY(),input.maxY()));
     }

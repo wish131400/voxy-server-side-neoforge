@@ -50,7 +50,8 @@ final class PredictionBackendSelection {
         }
         TerrainPredictionPlan plan = generator == null ? TerrainPredictionPlan.noise("vss:legacy", 1, false)
                 : TerrainPredictionPlan.read(generator);
-        String executor = sampler instanceof PredictionCacheSampler ? "cache" : sampler instanceof RustTerrainSampler ? "rust"
+        boolean cellTerrain = sampler instanceof PredictionSurfaceTerrainSampler surface && surface.usesNativeCells();
+        String executor = cellTerrain ? "rust-cell" : sampler instanceof PredictionCacheSampler ? "cache" : sampler instanceof RustTerrainSampler ? "rust"
                 : sampler instanceof PredictionFlatTerrainSampler ? "constant-layers" : "java";
         String identity = null;
         String override = sampler.terrainBackendOverride();
@@ -88,7 +89,8 @@ final class PredictionBackendSelection {
         sampler.bindPredictionBackend("kind=" + (explicitOverride ? "BACKEND_OVERRIDE,snapshotKind=" + plan.kind() : plan.kind())
                 + ",backend=" + plan.backend() + (override == null ? "" : ",selectedBackend=" + override)
                 + ",revision=" + plan.revision() + ",executor=" + executor
-                + (execution == null ? "" : "," + execution.diagnostics())
+                + (cellTerrain ? ",terrain=rust-cell,surface=original-java,decoration=per-feature"
+                        : execution == null ? "" : "," + execution.diagnostics())
                 + (plan.reason().isEmpty() ? "" : ",reason=" + plan.reason()), cacheIdentity(identity));
     }
 

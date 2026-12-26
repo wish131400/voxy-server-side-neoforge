@@ -16,6 +16,7 @@ record PredictionGridRequest(Origin origin, BooleanSupplier current) implements 
     }
 
     static Origin sparseOrigin(boolean preview, int step, BooleanSupplier valid) {
-        return preview && step >= 16 && valid instanceof PredictionGridRequest request ? request.origin : null;
+        // Only temporary grids may opt in. The backend also checks the density of missing points.
+        return preview && step >= 4 && valid instanceof PredictionGridRequest request ? request.origin : null;
     }
 }

@@ -89,6 +89,7 @@ public final class PredictionPerformanceMonitor {
         row.put("resolution", List.of(client.getWindow().getWidth(), client.getWindow().getHeight()));
         row.put("frameCap", client.options.framerateLimit().get()); row.put("vsync", client.options.enableVsync().get());
         row.put("shadersActive", PredictionIrisBridge.shadersActive());
+        row.put("predictionDetail", config.predictionDetail);
         row.put("predictionDistanceBlocks", config.predictionDistanceBlocks); row.put("performanceTier", config.performanceTier);
         row.put("loading", counters); row.put("rates", PredictionPerformanceAnalysis.rates(counters, previousLoading, seconds));
         row.put("stages", PredictionPerformanceAnalysis.stages(stages, previousStages)); row.put("system", system);

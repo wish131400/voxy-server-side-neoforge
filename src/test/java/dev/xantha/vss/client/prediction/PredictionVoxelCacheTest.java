@@ -199,6 +199,26 @@ class PredictionVoxelCacheTest {
         }
     }
 
+    @Test void restoredStreetExcludesTemplatesWithoutLiveHintsOrLeakingToSharedColumns() throws Exception {
+        try (var disk = new PredictionDiskCache(directory,77)) {
+            var original=tile(key,8,true);
+            var v=original.data().voxyTile;
+            original.samples()[0]=new ClientColumnSample(64,ClientColumnSample.NO_SPAN,0,1,0,0,0,0,0,
+                    ClientColumnSample.FLAG_SURFACE_ONLY | ClientColumnSample.FLAG_CITY_GROUND,0,1,1,
+                    ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN,ClientColumnSample.NO_SPAN);
+            var bytes=new java.io.ByteArrayOutputStream();
+            PredictionVoxelCache.write(new java.io.DataOutputStream(bytes),PredictionVoxelCache.Data.snapshot(original),
+                    3,identity,null,disk);
+            var restored=PredictionVoxelCache.read(new java.io.DataInputStream(
+                    new java.io.ByteArrayInputStream(bytes.toByteArray())),key,3,identity,null,disk,PredictionVoxelCache.VERSION).voxels();
+            var mask=PredictionCityGeometry.templateExclusions(null,restored,k->false);
+            long first=((long)(v.baseX()>>4)<<32) | ((v.baseZ()>>4)&0xffffffffL);
+            assertTrue(mask.test(first));
+            assertFalse(mask.test(first+(1L<<32)));
+            assertFalse(mask.test(first+1));
+        }
+    }
+
     @Test void oldTemplateCachesReopenDecorationsButPreserveAllTerrain() throws Exception {
         try (var disk = new PredictionDiskCache(directory,77)) {
             for (int axis : new int[]{8, 16, 32, 64}) {

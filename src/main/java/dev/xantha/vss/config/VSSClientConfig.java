@@ -102,7 +102,7 @@ public class VSSClientConfig extends JsonConfig {
         help.put("predictionDecorationDistanceChunks", "预测植被与装饰结构的水平加载半径，单位区块；0 跟随预测远景距离，范围 0-" + MAX_LOD_DISTANCE_CHUNKS + "。超出范围不执行装饰放置；不扩大总预测距离。");
         help.put("predictionFarDecorations", "使用快速植被模板，默认 " + PredictionConfigDefaults.FAR_DECORATIONS + "。支持模板且近场真实预加载生效时，预测植被不再补算精确放置；关闭后使用原有精算路径。");
         help.put("predictionExactDistanceBlocks", "仅在启用模板但未启用近场真实预加载时控制精算半径。默认 " + (PredictionConfigDefaults.EXACT_DISTANCE_BLOCKS / 16) + " 区块，文件按格保存，提前 16 区块细化。全程快速模板模式不使用此值。");
-        help.put("predictionDetail", "预测地形采样细节等级 low/normal/high/extreme，影响视角细化需求；最终构网、LOD 和绘制使用 Voxy。");
+        help.put("predictionDetail", "远景预测精度 low/normal/high，默认 normal。低档跳过静止追加细化，保留旧配置 extreme。");
         help.put("predictionBackgroundWorkers", "后台任务分类上限；默认 2，范围 1-4，与预测任务共用总 CPU 预算。可见区域按屏幕细节需求优先，纯视野外已有覆盖的区域停止新升级；画面边缘保留缓冲，最低粗覆盖、必要交接和已加载远景继续保留。");
         help.put("predictionRefinementWorkers", "中等覆盖完成后的普通精修分类上限，包含视野内地形和植被；默认 0 表示跟随性能档位（low、medium 跟随档位线程数，high 为一半逻辑线程），也可指定 1-32。实际并发仍受共享 CPU 预算限制；缺失覆盖、望远镜目标和脏列修复优先处理。");
         help.put("predictionSpyglassLoading", "是否允许望远镜额外加载目标区域的远处精细地形、植被和建筑；默认 true。关闭后仍可使用望远镜缩放。");
@@ -165,11 +165,7 @@ public class VSSClientConfig extends JsonConfig {
         if ("custom".equals(performanceTier) && predictionWorkerThreads == 0)
             predictionWorkerThreads = Math.max(1, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
         predictionRefinementWorkers = clamp(predictionRefinementWorkers, 0, 32);
-        if (predictionDetail == null) predictionDetail = "normal";
-        predictionDetail = switch (predictionDetail.toLowerCase(java.util.Locale.ROOT)) {
-            case "low", "normal", "high", "extreme" -> predictionDetail.toLowerCase(java.util.Locale.ROOT);
-            default -> "normal";
-        };
+        predictionDetail = PredictionDetail.fromName(predictionDetail).configName();
     }
 
     public boolean isPredictionLoadingEnabled() {

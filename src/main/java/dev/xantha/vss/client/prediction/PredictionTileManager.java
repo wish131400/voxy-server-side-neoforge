@@ -30,6 +30,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.resources.ResourceKey;
 import net.minecraft.world.level.Level;
+import dev.xantha.vss.config.PredictionDetail;
 import dev.xantha.vss.config.VSSClientConfig;
 import dev.xantha.vss.api.VoxelColumnData;
 
@@ -139,6 +140,10 @@ public final class PredictionTileManager implements AutoCloseable {
     private boolean captureDrainQueued;
     private Long activeCapture;
     private final Set<Long> captureEdits = new HashSet<>();
+    // A dirty notice masks predicted plants immediately. Invalidate their placement once
+    // when the first authoritative replacement commits, even if its ground is identical.
+    private final Set<Long> pendingExclusions = ConcurrentHashMap.newKeySet();
+    private final Set<Long> supersededCaptures = new HashSet<>();
     final PredictionCapturedTerrain capturedTerrain;
     final Map<PredictionTileKey, PredictionTile> ready = new ConcurrentHashMap<>();
     private final PredictionVoxySource voxySource = new PredictionVoxySource(ready);
@@ -175,6 +180,20 @@ public final class PredictionTileManager implements AutoCloseable {
     boolean urgentDirty(PredictionTileKey key) {
         return dirtyTiles.contains(key) && !derivedRefresh.contains(key);
     }
+    // A resident may outlive the child revision from which its terrain was reduced.
+    // A surface pass copies that proof unchanged and can never repair it.
+    synchronized boolean requireFreshParent(PredictionTileKey key) {
+        var resident = ready.get(key);
+        var proof = resident == null || resident.data() == null ? null : resident.data().parentLod;
+        if (proof == null || proof.current(ready, dirtyTiles, captureEpochs)) return false;
+        if (!dirtyTiles.contains(key)) {
+            advanceCaptureEpoch(key);
+            markDerivedDirty(key);
+            markCoverageDirty(key, false);
+        }
+        return true;
+    }
+
     private void markDerivedDirty(PredictionTileKey key) {
         if (dirtyTiles.contains(key)) return; // Never downgrade a real capture invalidation.
         markDirty(key);
@@ -847,6 +866,7 @@ public final class PredictionTileManager implements AutoCloseable {
         else PredictionClientPreparation.WORKER.execute(task);
     }
     private volatile boolean scheduleAgain;
+    private long quietSince;
     private long scheduledProbeRevision;
     private long admissionChecks;
     private volatile boolean foregroundWorkPending;
@@ -1371,6 +1391,12 @@ public final class PredictionTileManager implements AutoCloseable {
         int tick=selectionTicks++;
         boolean flying=unifiedVoxy && flight.flying();
         boolean sweep=tick % (PredictionMotionPace.fastMoving() ? 10 : 5)==0;
+        // Observe native demand every tick. Slow only the periodic full-plan sweep when
+        // stationary and drained. A changed view, edit or completion wakes the normal path.
+        if (!unifiedVoxy || changed || relocated || flying || ownershipChanged || planChanged || demandChanged
+                || scheduleAgain || !pending.isEmpty() || !dirtyTiles.isEmpty() || !generationReady
+                || workView == null || workView.changedFrom(lastScheduledView)) quietSince = now;
+        else if (now - quietSince >= PredictionIdleRefinement.SETTLE_NANOS) sweep = tick % 20 == 0;
         boolean periodic=transitChanged || (flying ? (tick&1)==0 || !wasFlying : sweep || wasFlying && unifiedVoxy);
         flightWork=flying ? flight.corridor(dimension,layout,cameraX,cameraZ,mediumCoverageLevelBias) : List.of();
         voxySource.flightLead(flying ? flight.publicationLead(layout) : dev.xantha.vss.compat.VoxyPredictionBridge.FlightLead.NONE);
@@ -2079,7 +2105,10 @@ public final class PredictionTileManager implements AutoCloseable {
                                      long revision, long captureEpoch, boolean surface, boolean refreshAncestors,
                                      boolean stored, PredictionRelief error) {
         if (tile.data().parentLod != null
-                && !tile.data().parentLod.current(ready, dirtyTiles, captureEpochs)) return false;
+                && !tile.data().parentLod.current(ready, dirtyTiles, captureEpochs)) {
+            if (surface && !closed) requireFreshParent(tile.key());
+            return false;
+        }
         boolean optional = idlePending.contains(tile.key());
         if (optional && idleResidentBytes() - idleResidents.getOrDefault(tile.key(), 0L)
                 + tile.retainedHeapBytes() > PredictionIdleRefinement.MAX_RESIDENT_BYTES) {
@@ -2168,7 +2197,13 @@ public final class PredictionTileManager implements AutoCloseable {
             trace.published(now,captureEpoch);
             if (!surface && (terrainChanged || tile.cellAxis() > current.cellAxis())) parentSince.replace(tile.key(), now);
         }
-        markCoverageDirty(tile.key(), !preservesOrdinaryReadiness);
+        if (current != null && !contentChanged && current.scopeOnly() == tile.scopeOnly()
+                && current.data().displayTerrain() == tile.data().displayTerrain()) {
+            // Publish freshness and readiness, without invalidating unchanged ancestor/child meshes.
+            renderSnapshot = null;
+            snapshotChanges.add(tile.key());
+            invalidateLoadingWork(!preservesOrdinaryReadiness);
+        } else markCoverageDirty(tile.key(), !preservesOrdinaryReadiness);
         if (terrainChanged) refreshDerivedParent(tile.key());
         publishedTileCount.increment();
         return true;
@@ -2459,15 +2494,8 @@ public final class PredictionTileManager implements AutoCloseable {
         int distance = Math.max(VSSClientConfig.MIN_PREDICTION_DISTANCE_BLOCKS,
                 Math.min(VSSClientConfig.MAX_PREDICTION_DISTANCE_BLOCKS,
                         VSSClientConfig.CONFIG.predictionDistanceBlocks));
-        double pixelsPerQuad = switch (VSSClientConfig.CONFIG.predictionDetail) {
-            case "low" -> 4.0D;
-            case "high" -> 1.5D;
-            case "extreme" -> 1.0D;
-            default -> 2.0D;
-        };
-        return VssLodLayout.of(distance, pixelsPerQuad,
-                true,
-                VSSClientConfig.CONFIG.rememberTerrain);
+        var detail = PredictionDetail.fromName(VSSClientConfig.CONFIG.predictionDetail);
+        return VssLodLayout.of(distance, detail, true, VSSClientConfig.CONFIG.rememberTerrain);
     }
 
     private static PredictionDiskCache openDiskCache(ClientTerrainSampler sampler) {
@@ -2566,6 +2594,7 @@ public final class PredictionTileManager implements AutoCloseable {
         if (!editedCells.isEmpty()) {
             key = packed;
             editedCells.remove(key);
+            pendingExclusions.remove(key);
         }
         if (authoritativeCells.isEmpty()) return false;
         return authoritativeCells.remove(key == null ? Long.valueOf(packed) : key);
@@ -2605,8 +2634,19 @@ public final class PredictionTileManager implements AutoCloseable {
 
     /** The request owner retires out-of-range refreshes; do not leave orphan build barriers. */
     public synchronized void retireExactColumns(long[] columns) {
+        if (closed) return;
         boolean changed = false;
-        for (long column : columns) changed |= captureHandoff.retired(column);
+        var abandoned = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        for (long column : columns) {
+            if (!captureHandoff.retired(column)) continue;
+            changed = true;
+            // A queued replacement still owns its commit. Otherwise apply the edit
+            // mask once and release the bookkeeping even if we never return here.
+            if (latestCaptures.containsKey(column)) continue;
+            boolean placement = pendingExclusions.remove(column);
+            if (supersededCaptures.remove(column) || placement) abandoned.add(column);
+        }
+        if (!abandoned.isEmpty()) capturedTerrainChanged(abandoned, true);
         if (changed) { invalidateLoadingWork(false); refillGeneration = true; }
     }
 
@@ -2614,6 +2654,8 @@ public final class PredictionTileManager implements AutoCloseable {
         if (closed) return;
         withdrawCaptures(columns);
         capturedTerrainChanged(columns, true);
+        pendingExclusions.removeAll(columns);
+        supersededCaptures.removeAll(columns);
     }
 
     private void withdrawCaptures(it.unimi.dsi.fastutil.longs.LongSet columns) {
@@ -2626,7 +2668,7 @@ public final class PredictionTileManager implements AutoCloseable {
                 pendingCaptures.remove(columnKey); captureVersions.remove(columnKey); captureEdits.remove(columnKey);
             }
             authoritativeCells.add(columnKey);
-            editedCells.add(columnKey);
+            if (editedCells.add(columnKey)) pendingExclusions.add(columnKey);
             // Keep the last real snapshot while the next version is in transit.
             sampleCache.removePredictedChunk((int) (columnKey >> 32), (int) columnKey);
         }
@@ -2915,8 +2957,18 @@ public final class PredictionTileManager implements AutoCloseable {
                     // Disk IO and mip generation never hold the monitor used by rendering/ticks.
                     boolean changed = capturedTerrain.put(chunkX, chunkZ, samples);
                     synchronized (this) {
-                        // A newer notice can arrive during IO. It alone owns the input barrier now.
-                        if (closed || version != captureVersions.getOrDefault(captureKey, -1L)) continue;
+                        // The newer replacement can match the write we just made. Carry its
+                        // unpublished change forward until a current snapshot commits.
+                        if (closed) return;
+                        if (version != captureVersions.getOrDefault(captureKey, -1L)) {
+                            if (changed) {
+                                if (latestCaptures.containsKey(captureKey) || captureHandoff.awaiting(captureKey))
+                                    supersededCaptures.add(captureKey);
+                                else capturedTerrainChanged(it.unimi.dsi.fastutil.longs.LongSets.singleton(captureKey), false);
+                            }
+                            continue;
+                        }
+                        changed |= supersededCaptures.remove(captureKey);
                         for (int index = 0; index < samples.length; index++) {
                             long sampleKey = pack(chunkX * 16 + (index & 15), chunkZ * 16 + (index >>> 4));
                             sampleCache.put(sampleKey, samples[index]);
@@ -2925,11 +2977,12 @@ public final class PredictionTileManager implements AutoCloseable {
                         boolean edited = captureEdits.contains(captureKey);
                         boolean refreshed = captureHandoff.committed(captureKey, current.columnTimestamp());
                         if (refreshed) { refillGeneration = true; dispatch.signal(); }
-                        if (changed || refreshed) {
-                            if (edited || refreshed) editedCells.add(captureKey);
-                            // Even identical sampled ground may contain changed trees/buildings.
-                            capturedTerrainChanged(it.unimi.dsi.fastutil.longs.LongSets.singleton(captureKey), edited || refreshed);
-                        }
+                        boolean placementChanged = pendingExclusions.remove(captureKey);
+                        if (edited || refreshed) placementChanged |= editedCells.add(captureKey);
+                        // The exact renderer owns subsequent edits inside a masked column.
+                        // Only changed input samples can then affect prediction outside it.
+                        if (changed || placementChanged)
+                            capturedTerrainChanged(it.unimi.dsi.fastutil.longs.LongSets.singleton(captureKey), placementChanged);
                         latestCaptures.remove(captureKey);
                         pendingCaptureBytes -= captureBytes(current);
                         captureRetryAfter.remove(captureKey);
@@ -2987,6 +3040,14 @@ public final class PredictionTileManager implements AutoCloseable {
         Set<PredictionTileKey> affected = captureDependencies(columns, worldEdit);
         suspendedSamples.discardAll(affected);
         affected.removeIf(key -> !ready.containsKey(key) && !pending.contains(key));
+        if (!worldEdit && columns.size() == 1) {
+            long column = columns.iterator().nextLong();
+            affected.removeIf(key -> {
+                var tile = ready.get(key);
+                return tile != null && !pending.contains(key)
+                        && !captureTouchesResident(key, tile.spacingBlocks(), (int) (column >> 32), (int) column);
+            });
+        }
         long now = System.nanoTime();
         boolean invalidate = false;
         for (PredictionTileKey key : affected) {
@@ -3000,7 +3061,11 @@ public final class PredictionTileManager implements AutoCloseable {
                     && pending.contains(key) && ready.containsKey(key)
                     && !surfacePending.contains(key) && !cachePending.contains(key)
                     && !PredictionWorkOrder.scoped(key, layout, buildFocus);
-            captureRefresh.changed(key, now, interruptedGrid);
+            // A steady stream of nearby real chunks can touch the same coarse footprint.
+            // Keep its drawable mesh and merge only background repairs, with a bounded delay.
+            boolean batch = unifiedVoxy && !worldEdit && ready.containsKey(key)
+                    && !PredictionWorkOrder.scoped(key, layout, buildFocus);
+            captureRefresh.changed(key, now, interruptedGrid, batch);
             if (merge) { coalescedCaptureChanges++; continue; }
             invalidate = true;
             advanceCaptureEpoch(key);
@@ -3059,6 +3124,15 @@ public final class PredictionTileManager implements AutoCloseable {
             loadingProgress = PredictionLoadingProgress.INITIALIZING;
         }
         scheduleAgain = true;
+    }
+
+    // Include the grid margin and the full area mip rooted at the positive edge.
+    // Preview margins remain conservative while a replacement grid is in flight.
+    static boolean captureTouchesResident(PredictionTileKey key, int step, int chunkX, int chunkZ) {
+        long span = 64L << key.lod(), margin = (long) step * VssLodLayout.SAMPLE_MARGIN;
+        long x = (long) chunkX * 16 - key.tileX() * span;
+        long z = (long) chunkZ * 16 - key.tileZ() * span;
+        return x + 16 > -margin && z + 16 > -margin && x < span + margin && z < span + margin;
     }
 
     static boolean captureIntersectsGrid(PredictionTileKey key, VssLodLayout layout, int chunkX, int chunkZ) {
@@ -3938,6 +4012,7 @@ public final class PredictionTileManager implements AutoCloseable {
         boolean openingGeneration = !cacheOnly && startupCacheActive();
         if (openingGeneration && !canGenerateDuringStartup(key, surface)) return deferAdmission(key, stage, Wait.STARTUP);
         if (!cacheOnly && !localWorkAllowed(key, surface)) return deferAdmission(key, stage, Wait.TERRAIN);
+        if (surface && requireFreshParent(key)) return deferAdmission(key, stage, Wait.TERRAIN);
         if (surface && !surfaceBuildReady(key)) return deferAdmission(key, stage, Wait.SURFACE);
         if (!cacheOnly && !surface && !terrainBuildNeeded(key)) return Admission.DEFERRED;
         if (memoryBudget.exhausted(cacheOnly ? PredictionMemoryBudget.BuildKind.RESTORE
@@ -4385,6 +4460,8 @@ public final class PredictionTileManager implements AutoCloseable {
         mediumCoverageLevelBias = 0;
         authoritativeCells.clear();
         editedCells.clear();
+        pendingExclusions.clear();
+        supersededCaptures.clear();
         captureEpochs.clear();
         captureRefresh.clear();
         dirtyTiles.clear();

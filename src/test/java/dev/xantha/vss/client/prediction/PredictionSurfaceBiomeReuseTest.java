@@ -176,7 +176,7 @@ class PredictionSurfaceBiomeReuseTest {
                 var captured = new ClientColumnSample(73, 73, 0, 0, 0, 0, 0, 0, 0,
                         ClientColumnSample.FLAG_CAPTURED, 0, 0, 0, 0, 0, 0, 0);
                 samples[grid + 1] = captured;
-                if (step <= 4) samples[grid + 2] = PredictionSurfaceRefinement.basic(sample);
+                samples[grid + 2] = PredictionSurfaceRefinement.basic(sample);
                 long start = stage.performanceSnapshot().get("reusedGridColumns");
                 stage.reuseGrid(-16, 0, step, grid, samples, () -> true);
                 stage.reuseGrid(-16, 0, step, grid, samples, () -> true);
@@ -190,6 +190,14 @@ class PredictionSurfaceBiomeReuseTest {
                     }
                 }
                 assertEquals(start + (grid-2)*(grid-2) - 1, stage.performanceSnapshot().get("reusedGridColumns"));
+                for (int flag : new int[]{ClientColumnSample.FLAG_CAPTURE_MIP, ClientColumnSample.FLAG_PARENT_LOD,
+                        ClientColumnSample.FLAG_CITY_GROUND}) {
+                    var protectedPoint = new ClientColumnSample(73, 73, 0, 0, 0, 0, 0, 0, 0,
+                            flag | ClientColumnSample.FLAG_SURFACE_PENDING, 0, 0, 0, 0, 0, 0, 0);
+                    samples[grid + 2] = protectedPoint;
+                    stage.reuseGrid(-16, 0, step, grid, samples, () -> true);
+                    assertSame(protectedPoint, samples[grid + 2]);
+                }
                 assertEquals(1L, stage.builds());
             }
         } finally {

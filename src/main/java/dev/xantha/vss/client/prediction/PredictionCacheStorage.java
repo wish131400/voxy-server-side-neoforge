@@ -110,7 +110,10 @@ record PredictionCacheStorage(Path base, Path legacyBase) {
         if (!VSSClientConfig.CONFIG.rememberTerrain) return null;
         Path target = directory(sampler);
         try {
-            synchronized (WORLD_LOCK) { return openWorld(sampler, target); }
+            PredictionDiskCache cache;
+            synchronized (WORLD_LOCK) { cache = openWorld(sampler, target); }
+            if (sampler instanceof RustTerrainSampler rust) rust.bindColumnHistory(target);
+            return cache;
         } catch (IOException | RuntimeException failure) {
             if (VSSClientConfig.CONFIG.debugLogging) VSSLogger.debug("VSS prediction storage unavailable: " + target + ": " + failure);
             return null;

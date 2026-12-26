@@ -27,6 +27,8 @@ impl Graph {
             let child = |n, left: &mut u8| depth(g, n, left, y_only);
             Some(match &g.nodes[id] {
                 Node::Marker(Marker::Interpolated(_), _) if !y_only => 1,
+                Node::Marker(Marker::Cache2d, _)
+                    if !y_only && !g.stateful_columns && !g.column_plan.y_dependent[id] => 1,
                 Node::Constant(_) | Node::Gradient(..) | Node::Axis(1) => 1,
                 Node::Unary(_, n) | Node::Clamp(n, ..) => child(*n, left)?,
                 Node::Binary(_, a, b) => child(*a, left)?.max(1 + child(*b, left)?),
@@ -89,6 +91,18 @@ impl Graph {
                         Mode::Cell,
                         s,
                     ));
+                }
+            }
+            Node::Marker(Marker::Cache2d, _) => {
+                // Only proven Y-independent expressions pass dense_workspace.
+                for x in 0..4 {
+                    for z in 0..4 {
+                        stack[0][(x * 4 + z) as usize] =
+                            self.compute(id, [base[0] + x, base[1], base[2] + z], Mode::Cell, s);
+                    }
+                }
+                for row in 1..8 {
+                    stack[0].copy_within(..16, row * 16);
                 }
             }
             Node::Marker(Marker::Interpolated(slot), _) => {

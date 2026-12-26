@@ -29,10 +29,27 @@ final class PredictionSurfaceStage implements AutoCloseable {
     private final java.util.concurrent.atomic.LongAdder sharedVolumes = new java.util.concurrent.atomic.LongAdder();
     private static final long MAX_BYTES = 64L << 20, BIOME_BYTES = 8L << 20;
     private final ClientTerrainSampler context;
+    PredictionStagedColumns columns;
+
+    void enableColumns(PredictionStagedColumns.Source raw, ClientTerrainSampler.TerrainFunction wet) {
+        int sea = context.generatorContext().generatorSettings().value().seaLevel();
+        columns = new PredictionStagedColumns(sea, (x, z) -> {
+            var terrain = raw.sample(x, z);
+            if (!terrain.hasSurface() || !PredictionColumnAdmission.inland(terrain.surfaceY(), sea)) return null;
+            var resolved = context.resolveStagedColumn(terrain, x, z, wet);
+            return resolved == null || resolved.volume() == null ? null
+                    : sample(resolved.volume(), UNRESOLVED_BIOME, x, z, null);
+        });
+    }
+
     private final FreeTerraForgedSurfaceStage freeTerraForged;
     private final BiConsumer<ChunkPos,ProtoChunk> terrain;
     private final LevelHeightAccessor heights;
-    private final PredictionSurfaceCache<Result> completed = new PredictionSurfaceCache<>(MAX_BYTES - BIOME_BYTES, 4096);
+    private final PredictionSurfaceAnchors anchors = new PredictionSurfaceAnchors(PredictionSurfaceAnchors.BUDGET);
+    private final java.util.concurrent.atomic.LongAdder anchorHits = new java.util.concurrent.atomic.LongAdder();
+    private final PredictionSurfaceCache<Result> completed = new PredictionSurfaceCache<>(
+            MAX_BYTES - BIOME_BYTES - PredictionSurfaceAnchors.BUDGET, 4096,
+            (key, result) -> anchors.retain(key, result.columns, result.biomes));
     private final HashMap<Long,CompletableFuture<Result>> pending=new HashMap<>();
     private final long biomeSeed;
     private final int minQuartY, maxQuartY;
@@ -59,10 +76,20 @@ final class PredictionSurfaceStage implements AutoCloseable {
         synchronized (completed) { return snapshotLocked(); }
     }
     private Map<String, Long> snapshotLocked() {
-        return Map.ofEntries(Map.entry("builds", builds.sum()), Map.entry("hits", hits.sum()),
+        return Map.ofEntries(Map.entry("builds", builds.sum()),
+                Map.entry("columnChecks", columns == null ? 0L : columns.checks.sum()),
+                Map.entry("columnMatched", columns == null ? 0L : columns.matches.sum()),
+                Map.entry("columnRejected", columns == null ? 0L : columns.rejected.sum()),
+                Map.entry("columnCoastal", columns == null ? 0L : columns.coastal.sum()),
+                Map.entry("columnHints", columns == null ? 0L : columns.hints.sum()),
+                Map.entry("columnPreviews", columns == null ? 0L : columns.previews.sum()),
+                Map.entry("columnPainted", columns == null ? 0L : columns.painted.sum()),
+                Map.entry("columnErrors", columns == null ? 0L : columns.errors.sum()), Map.entry("hits", hits.sum()),
                 Map.entry("recentRebuilds", completed.rebuilds()), Map.entry("sharedVolumes", sharedVolumes.sum()),
                 Map.entry("hotChunks", (long) completed.hotSize()), Map.entry("residentChunks", (long) completed.size()),
-                Map.entry("promotions", completed.promotions()), Map.entry("surfaceBytes", completed.bytes()),
+                Map.entry("promotions", completed.promotions()), Map.entry("surfaceBytes", completed.bytes() + anchors.bytes()),
+                Map.entry("anchorBytes", anchors.bytes()), Map.entry("anchorHits", anchorHits.sum()),
+                Map.entry("anchorEvictions", anchors.evictions()),
                 Map.entry("biomePageBytes", biomePages.bytes()), Map.entry("biomePageRestores", biomePages.restores.sum()),
                 Map.entry("neighborBiomeHits", biomePages.neighborHits.sum()),
                 Map.entry("reusedGridColumns", reusedGridColumns.sum()),
@@ -130,6 +157,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
             var result = generate(new ChunkPos(x >> 4, z >> 4));
             synchronized (completed) {
                 active();
+                anchors.remove(key);
                 completed.put(key, result);
                 future.complete(result);
                 pending.remove(key);
@@ -172,22 +200,35 @@ final class PredictionSurfaceStage implements AutoCloseable {
                 int endX = PredictionSurfaceRefinement.end(baseX, x, step, grid);
                 int firstX = baseX + (x - VssLodLayout.SAMPLE_MARGIN) * step;
                 Result result = null;
+                PredictionSurfaceAnchors.Page page = null;
                 ClientColumnSample last = null;
                 columns: for (int zz = z; zz < endZ; zz++) for (int xx = x; xx < endX; xx++) {
                     int i = zz * grid + xx;
                     var prior = samples[i];
-                    if (prior != null && (step > 4 || !prior.surfacePending() || prior.cityGround()
-                            || (prior.flags() & ClientColumnSample.FLAG_CAPTURE_MIP) != 0)) continue;
-                    if (result == null) {
+                    if (prior != null && (!prior.surfacePending() || prior.cityGround()
+                            || (prior.flags() & (ClientColumnSample.FLAG_CAPTURE_MIP | ClientColumnSample.FLAG_PARENT_LOD)) != 0))
+                        continue;
+                    if (result == null && page == null) {
                         active();
                         if (!current.getAsBoolean()) throw new CancellationException();
                         long key = (long) (firstX >> 4) << 32 | (firstZ >> 4) & 0xffffffffL;
-                        synchronized (completed) { result = completed.get(key, step <= 8); }
-                        if (result == null || result.biomes == null) break columns;
+                        synchronized (completed) {
+                            result = completed.get(key, step <= 4);
+                            if (result == null && step >= 8) page = anchors.get(key);
+                        }
+                        if (result == null ? page == null : result.biomes == null) break columns;
                     }
                     int bx = firstX + (xx - x) * step, bz = firstZ + (zz - z) * step;
-                    if (result.biomes[(bz & 15) * 16 + (bx & 15)] == UNRESOLVED_BIOME) continue;
-                    samples[i] = last = sample(result, bx, bz, last);
+                    if (page != null) {
+                        int slot = PredictionSurfaceAnchors.Page.slot(bx, bz);
+                        if (slot < 0 || page.biomes()[slot] == UNRESOLVED_BIOME) continue;
+                        last = sample(page.columns()[slot], page.biomes()[slot], bx, bz, last);
+                        anchorHits.increment();
+                    } else {
+                        if (result.biomes[(bz & 15) * 16 + (bx & 15)] == UNRESOLVED_BIOME) continue;
+                        last = sample(result, bx, bz, last);
+                    }
+                    samples[i] = last;
                     reused++;
                 }
                 x = endX;
@@ -203,6 +244,9 @@ final class PredictionSurfaceStage implements AutoCloseable {
         int slot = (z & 15) * 16 + (x & 15);
         var volume = result.columns[slot];
         int index = result.biomes == null ? UNRESOLVED_BIOME : result.biomes[slot];
+        return sample(volume, index, x, z, last);
+    }
+    private ClientColumnSample sample(PredictionColumnVolume volume, int index, int x, int z, ClientColumnSample last) {
         // Share only identical post-hook geometry and resolved biome. Fallback is coordinate-dependent.
         if (index != UNRESOLVED_BIOME && last != null && last.volume() == volume && last.biomeIndex() == index) {
             biomeSampleHits.increment();
@@ -252,6 +296,8 @@ final class PredictionSurfaceStage implements AutoCloseable {
                     chunkZ = cz;
                 }
                 samples[i] = last = sample(result, bx, bz, last);
+                if (columns != null && result.biomes != null && result.biomes[(bz & 15) * 16 + (bx & 15)] >= 0)
+                    columns.compare(bx, bz, step, last);
             }
         }
     }
@@ -278,7 +324,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
         active();return extract(chunk,false);
     }
 
-    private ProtoChunk newChunk(ChunkPos pos) {
+    ProtoChunk newChunk(ChunkPos pos) {
         long started = System.nanoTime();
         try {
             chunkAllocations.increment();
@@ -433,6 +479,7 @@ final class PredictionSurfaceStage implements AutoCloseable {
         synchronized (completed) {
             closed = true;
             completed.clear();
+            anchors.clear();
             biomePages.close();
             pending.values().forEach(future -> future.completeExceptionally(new CancellationException("Surface context closed")));
             pending.clear();

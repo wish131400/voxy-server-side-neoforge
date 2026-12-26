@@ -18,6 +18,7 @@ pub mod blocks;
 pub mod climate;
 pub mod decoration;
 pub mod density;
+mod freeterraforged_cells;
 pub mod freeterraforged_filters;
 pub mod freeterraforged_noise;
 mod jni_noise;

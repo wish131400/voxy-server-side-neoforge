@@ -15,7 +15,9 @@ import net.minecraft.world.level.block.state.BlockState;
 /** Immutable column runs shared by Voxy's mesh workers. Air/unknown never become stored world data. */
 final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPredictionBridge.Source, AutoCloseable {
     record Run(int bottom, int top, BlockState state) { }
-    record Column(List<Run> runs, String biome) { }
+    record Column(List<Run> runs, String biome, boolean cityGround) {
+        Column(List<Run> runs, String biome) { this(runs, biome, false); }
+    }
     record Box(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, BlockState state) { }
     record Tile(PredictionTileKey key, int baseX, int baseZ, int span, int axis, int step,
                 Column[] columns, List<Box> features, long terrainBytes, boolean surfaceComplete, int cityFeatures,
@@ -57,10 +59,12 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             }
             var builder = new PredictionVoxyBoxes.Builder();
             builder.addRange(features,0,cityFeatures);
-            builder.addRange(previous.features,previous.cityFeatures,previous.features.size());
+            copyTemplates(builder, previous);
+            int keptTemplates = builder.size() - cityFeatures;
+            builder.addRange(previous.features,previous.cityFeatures+previous.templateFeatures,previous.features.size());
             var retained=builder.build();
             return new Tile(key, baseX, baseZ, span, axis, step, columns, retained,
-                    terrainBytes, previous.surfaceComplete, cityFeatures,null,previous.approximateDecorations,previous.decorationStep,previous.templateFeatures);
+                    terrainBytes, previous.surfaceComplete, cityFeatures,null,previous.approximateDecorations,previous.decorationStep,keptTemplates);
         }
 
         // The terrain dependency halo is much wider than a single edited chunk.
@@ -84,6 +88,34 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             if (keep.size()==0) return this;
             var retained = boxes().retainVegetation(cityFeatures, keep.build(), 0);
             return new Tile(key,baseX,baseZ,span,axis,step,columns,retained,terrainBytes,false,cityFeatures);
+        }
+
+        // A refinement may acquire city ground after the preview was scattered.
+        // Keep templates on the natural side of a boundary and leave the separate
+        // structure suffix untouched. Terrain tiles are aligned to whole chunks.
+        void copyTemplates(PredictionVoxyBoxes.Builder target, Tile from) {
+            int end = from.cityFeatures + from.templateFeatures;
+            if (cityFeatures == 0) {
+                target.addRange(from.features, from.cityFeatures, end);
+                return;
+            }
+            var source = from.boxes();
+            for (int i = from.cityFeatures; i < end; i++) {
+                int minX = Math.max(0, source.coordinate(i,0)), minZ = Math.max(0, source.coordinate(i,2));
+                int maxX = Math.min(span, source.coordinate(i,3)), maxZ = Math.min(span, source.coordinate(i,5));
+                for (int z = minZ; z < maxZ; z = (z | 15) + 1)
+                    for (int x = minX; x < maxX; x = (x | 15) + 1) {
+                        if (cityGroundAt(baseX+x, baseZ+z)) continue;
+                        target.add(x, source.coordinate(i,1), z, Math.min(maxX,(x | 15)+1),
+                                source.coordinate(i,4), Math.min(maxZ,(z | 15)+1), source.state(i));
+                    }
+            }
+        }
+
+        boolean cityGroundAt(int x, int z) {
+            int dx = x - baseX, dz = z - baseZ;
+            return dx >= 0 && dz >= 0 && dx < span && dz < span
+                    && columns[(dz / step) * axis + dx / step].cityGround();
         }
 
         boolean needsDecorationRefinement() { return approximateDecorations && decorationStep > step; }
@@ -173,6 +205,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             for(Tile t:templateTiles) if(covers(t,wx,wz)) {templates=t;break;}
             int cx=Math.floorDiv(wx-owner.baseX(),owner.step()), cz=Math.floorDiv(wz-owner.baseZ(),owner.step());
             Column column=owner.columns()[cz*owner.axis()+cx];
+            if (column.cityGround()) templates=null;
             var base=terrainPixels.computeIfAbsent(column,c -> new XaeroPredictionBridge.Pixel(c.runs().stream()
                     .map(r -> new XaeroPredictionBridge.Run(r.bottom(),r.top(),r.state())).toList(),c.biome()));
             ArrayList<XaeroPredictionBridge.Run> runs=null;
@@ -570,7 +603,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                     || !Objects.equals(input.focus(),observedView.focus())
                     || input.minY()!=observedView.minY() || input.maxY()!=observedView.maxY()
                     || (input.view()==null ? observedView.view()!=null : input.view().changedFrom(observedView.view())));
-            settled = detailLoading && !changed && !settledViewDemand && input.view() != null
+            settled = detailLoading && input.layout().refineWhenIdle() && !changed && !settledViewDemand && input.view() != null
                     && input.view().hasProjection() && now - viewSettledAt >= PredictionIdleRefinement.SETTLE_NANOS;
             ordinary = viewPrefetch;
         }
@@ -596,6 +629,9 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             detailPriority(input.view(),input.layout(),input.dimension(),input.focus(),input.minY(),input.maxY());
             if ((changed || settled) && detailLoading) {
                 var oldFocus = observedView == null ? null : observedView.focus();
+                boolean reduced = observedView != null
+                        && (input.layout().pixelThreshold() > observedView.layout().pixelThreshold()
+                            || !input.layout().refineWhenIdle() && observedView.layout().refineWhenIdle());
                 observedView=input;viewDemandBuilds++;viewDemandTargets=visible.size();
                 settledViewDemand = settled;
                 if (changed) {
@@ -605,7 +641,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                         // A released/retargeted zoom can leave the old patch inside the
                         // wider frustum. Withdraw only speculative work, never native requests.
                         if (rendererDemand.containsKey(key) || meshDetails.contains(key)) return false;
-                        if (key.lod() < input.layout().levelCount()
+                        if (!reduced && key.lod() < input.layout().levelCount()
                                 && (!PredictionWorkOrder.scoped(tile,input.layout(),oldFocus)
                                     || PredictionWorkOrder.scoped(tile,input.layout(),input.focus()))
                                 && input.view() != null && input.view().band(tile, input.layout(), input.focus(),
@@ -966,7 +1002,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             runs.clear();
             terrain(runs, sample, step, sampler.profile().minY());
             recentSamples[slot] = sample;
-            columns[cell] = recentColumns[slot] = palette.column(runs, biome);
+            columns[cell] = recentColumns[slot] = palette.column(runs, biome, (sample.flags() & ClientColumnSample.FLAG_CITY_GROUND) != 0);
         }
         int cityFeatures = features.size();
         vegetation(features, plants, cities, bx, bz);
@@ -2018,6 +2054,12 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             var terrain=owners[i];var plants=featureOwners[i];
             if(terrain!=null && terrain.cityFeatures()>0)contributors.merge(terrain,1,(a,b)->a|b);
             if(plants!=null && plants.features().size()>plants.cityFeatures()+plants.templateFeatures())contributors.merge(plants,2,(a,b)->a|b);
+            // A refined road owns the ground even while its own decorations
+            // are pending. Block inherited templates in both projection paths.
+            if (terrain != null && terrain.cityFeatures() > 0 && templateOwners[i] != null
+                    && terrain.cityGroundAt(bx + (x0 + i % (x1-x0))*step + step/2,
+                                            bz + (z0 + i / (x1-x0))*step + step/2))
+                templateOwners[i] = null;
             Tile templates=templateOwners[i];
             if(templates!=null && templates.hasVegetation())contributors.merge(templates,2,(a,b)->a|b);
         }

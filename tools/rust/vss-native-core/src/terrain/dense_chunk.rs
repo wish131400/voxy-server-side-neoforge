@@ -18,7 +18,7 @@ impl Job<'_> {
         write: &mut impl FnMut(i32, i32, i32, Substance),
     ) -> bool {
         let t = self.terrain;
-        if self.beard.is_some() || self.scratch.beard != 0. || t.height > 512 {
+        if self.beard.is_some() || self.scratch.beard != 0. || t.height > 1024 {
             return false;
         }
         let Some(mut stack) = t
@@ -28,7 +28,7 @@ impl Job<'_> {
             return false;
         };
         let rows = t.height as usize / 8;
-        // Only one four-block strip is live (192 KiB for a 384-high world).
+        // Only one four-block strip is live (192 KiB at height 384, capped at 512 KiB).
         let mut cells = vec![[0.; 128]; rows * 4];
         let mut routes = vec![Route::Scalar; rows * 4];
         for cx in (x0..x0 + 16).step_by(4) {
@@ -109,6 +109,23 @@ mod tests {
     }
     fn compare(d: &Value, seed: i64, x0: i32, z0: i32) {
         let t = Terrain::from_document(seed, d).unwrap();
+        compare_terrain(&t, x0, z0);
+    }
+
+    #[test]
+    fn ftf_height_768_and_cached_columns_match_every_scalar_block() {
+        let mut d = doc();
+        d["settings"]["noise"]["min_y"] = json!(-256);
+        d["settings"]["noise"]["height"] = json!(768);
+        let router = &mut d["settings"]["noise_router"];
+        router["depth"] = json!({"type":"freeterraforged:climate_depth","world_depth":256,"world_height":512});
+        let height = json!({"type":"minecraft:cache_2d","argument":{"type":"freeterraforged:cell","field":"height"}});
+        router["final_density"] = json!({"type":"minecraft:add","argument1":router["final_density"],"argument2":height});
+        let t = Terrain::with_cells(42, &d, Some(crate::freeterraforged_cells::test_cells())).unwrap();
+        compare_terrain(&t, -16, 0);
+    }
+
+    fn compare_terrain(t: &Terrain, x0: i32, z0: i32) {
         let mut batch = t.job(x0, z0, false).unwrap();
         let mut scalar = t.job(x0, z0, false).unwrap();
         let mut count = 0;

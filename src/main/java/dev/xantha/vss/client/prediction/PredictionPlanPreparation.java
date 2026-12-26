@@ -64,13 +64,14 @@ final class PredictionPlanPreparation {
             if (i.nativeDemand()) return new Result(i, leaves, List.copyOf(plan), Set.copyOf(surfaces),
                     Set.copyOf(owned), surfaceRadius, Map.copyOf(ordinary), Map.copyOf(targets), Map.of(), medium,
                     Map.of(), i.idle(), false, "voxy-demand");
-            var idle = i.idle();
+            boolean refine = i.layout().refineWhenIdle();
+            var idle = refine ? i.idle() : new PredictionIdleRefinement();
             boolean available = !i.ordinaryBusy() && i.memoryReady();
-            boolean idleAllowed = idle.settled(i.now(), available, i.x(), i.z());
-            String idleState = i.ordinaryBusy() ? "ordinary-work"
+            boolean idleAllowed = refine && idle.settled(i.now(), available, i.x(), i.z());
+            String idleState = !refine ? "low-detail" : i.ordinaryBusy() ? "ordinary-work"
                     : !i.memoryReady() ? "memory-budget" : "settling";
             double fine = PredictionDetailBands.fineRadius(i.layout().maxDistanceBlocks(), i.dimension());
-            var idleTargets = idle.update(Set.copyOf(leaves), targets, axes, i.layout(),
+            Map<PredictionTileKey, Integer> idleTargets = !refine ? Map.of() : idle.update(Set.copyOf(leaves), targets, axes, i.layout(),
                     key -> !surfaces.contains(key) && !owned.contains(key) && retry(i, key)
                             && (i.view() == null || relevant(i, key))
                             && PredictionWorkOrder.distanceSquared(key, i.layout(), i.x(), i.z()) > fine * fine,

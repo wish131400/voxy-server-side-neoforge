@@ -156,13 +156,4 @@ public final class PredictionRenderer {
         return Math.min(PredictionTileManager.MAX_LOD_LEVEL, Math.max(0, lod));
     }
 
-    static double pixelsPerQuad() {
-        return switch (VSSClientConfig.CONFIG.predictionDetail) {
-            case "low" -> 12.0D;
-            case "high" -> 3.0D;
-            case "extreme" -> 1.5D;
-            default -> 6.0D;
-        };
-    }
-
 }

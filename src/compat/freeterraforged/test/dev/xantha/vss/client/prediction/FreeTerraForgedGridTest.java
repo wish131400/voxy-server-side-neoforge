@@ -9,6 +9,32 @@ import org.junit.jupiter.api.*;
 class FreeTerraForgedGridTest {
     @BeforeAll static void bootstrap() { ClientTerrainSamplerTest.bootstrapMinecraft(); }
 
+    @Test void distantPreviewCountsHolesPerRegionAndNeverReplacesCapturedColumns() {
+        var origin = new PredictionGridRequest.Origin(0, 0);
+        var exact = PredictionVoxelFixtures.sample(70);
+        var sparse = PredictionVoxelFixtures.sample(71);
+        var capture = PredictionVoxelFixtures.sample(72);
+        int stride = 35, offset = 2;
+        for (int holes : new int[]{64, 65}) {
+            var samples = new ClientColumnSample[stride * 16];
+            for (int i = holes; i < 256; i++) samples[offset + (i / 16) * stride + i % 16] = capture;
+            assertTrue(FreeTerraForgedGrid.sample(-2048, 0, 4, 32, 16, samples, offset, stride,
+                    () -> true, (x,z) -> exact, origin, (x,z) -> sparse));
+            assertSame(holes == 64 ? sparse : exact, samples[offset]);
+            assertSame(capture, samples[offset + 15 * stride + 15]);
+            assertSame(exact, samples[offset + 16]);
+        }
+    }
+
+    @Test void nearbyHoleKeepsWholeRegionFilteredWhileNextRegionUsesPointProbes() {
+        var samples = new ClientColumnSample[16];
+        var filtered = PredictionVoxelFixtures.sample(70);
+        var sparse = PredictionVoxelFixtures.sample(71);
+        assertTrue(FreeTerraForgedGrid.sample(1024, 0, 8, 16, 1, samples, 0, 16, () -> true,
+                (x,z) -> filtered, new PredictionGridRequest.Origin(1,0), (x,z) -> sparse));
+        for (int i = 0; i < samples.length; i++) assertSame(i < 8 ? filtered : sparse, samples[i]);
+    }
+
     @Test void fullTileFinishesEachRegionOnceAndPreservesCoordinatesCapturesAndStride() {
         for(int step : new int[]{1,2,4,16,64,128}) for(int origin : new int[]{-129,-64,-4,0,63,64}) {
             int width=18,height=19,stride=21,offset=3;

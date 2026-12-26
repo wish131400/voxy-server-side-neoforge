@@ -86,19 +86,44 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
 
     static ClientTerrainSampler open(DimensionProfile profile, JsonObject generator, JsonObject registries,
             ClientTerrainSampler context, RustWorldgenDocument.SharedInputs shared) {
+        return open(profile, generator, registries, context, shared, null);
+    }
+
+    static ClientTerrainSampler openCellTerrain(DimensionProfile profile, JsonObject generator, JsonObject registries,
+            ClientTerrainSampler context, RustWorldgenDocument.SharedInputs shared) {
+        var cells = context.nativeCells();
+        if (cells == null || !PredictionCellSource.supportsRawTerrain(generator, registries)) return null;
+        return open(profile, generator, registries, context, shared, cells);
+    }
+
+    private static ClientTerrainSampler open(DimensionProfile profile, JsonObject generator, JsonObject registries,
+            ClientTerrainSampler context, RustWorldgenDocument.SharedInputs shared, PredictionCellSource cells) {
         if (!available() || context == null) return null;
         var timing = new PredictionInitializationTiming(profile.dimension() + " native");
         long handle = 0;
         try {
             JsonObject document = RustWorldgenDocument.create(generator, registries, context, shared);
+            // The callback capability is local to this world, never accepted from the wire.
+            if (cells == null) document.remove("vss_ftf_cell");
+            else document.addProperty("vss_ftf_cell", true);
             timing.mark("sharedInputsAndDocument");
             String serialized = document.toString();
             timing.mark("serialize");
             if (VSSClientConfig.CONFIG.debugLogging) VSSLogger.debug("VSS native document for "
                     + profile.dimension() + ": chars=" + serialized.length());
-            handle = RustWorldgenBackend.create(profile.seed(), BiomeManager.obfuscateSeed(profile.seed()), serialized);
+            java.util.function.Supplier<Long> create = () -> RustWorldgenBackend.create(
+                    profile.seed(), BiomeManager.obfuscateSeed(profile.seed()), serialized);
+            handle = cells == null ? create.get() : cells.bind(create);
             timing.mark("nativeCreate");
             RustTerrainSampler sampler = new RustTerrainSampler(handle, profile, context, shared.canonicalStates());
+            if (cells != null) {
+                if (sampler.nativeMinY != profile.minY() || sampler.nativeHeight != profile.height())
+                    throw new IllegalStateException("Cell terrain vertical bounds mismatch");
+                var result = new PredictionSurfaceTerrainSampler(context, sampler);
+                timing.finish();
+                handle = 0;
+                return result;
+            }
             sampler.configureRuntimeStages(generator,registries);
             if ((generator.has("vss_terrablender") || generator.has("vss_terrablender_end")
                     || generator.has("vss_blueprint")
@@ -126,7 +151,11 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     void configureRuntimeStages(JsonObject generator,JsonObject registries) {
             javaSurface = PredictionExecutionPlan.resolve(generator, registries).javaSurface();
             javaBiomes=generator.has("vss_java_biomes");
-            if(generator.has("vss_surface_stage"))surfaceStage=new PredictionSurfaceStage(context,this::fillNativeChunk);
+            if (generator.has("vss_surface_stage")) {
+                surfaceStage = new PredictionSurfaceStage(context, this::fillNativeChunk);
+                if (!generator.has("vss_freeterraforged") && !generator.has("vss_freeterraforged_runtime"))
+                    surfaceStage.enableColumns(this::rawInteriorColumn, this::wetHeight);
+            }
     }
 
     RustTerrainSampler(long world, DimensionProfile profile, ClientTerrainSampler context) {
@@ -729,6 +758,9 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
             if(cache) rememberPoint((long)xx<<32|zz&0xffffffffL,data);
             result[offset+i/width*rowStride+i%width]=sampleRecord(data,0);
         }
+        // Column lookups use native scratch buffers. Finish decoding the entire batch first.
+        if ((preview || display) && surfaceStage != null && surfaceStage.columns != null)
+            surfaceStage.columns.preview(x, z, spacing, width, missing, count, result, offset, rowStride);
         return result;
     }
     /** Arbitrary stable display anchors, batched without regular-grid interpolation. */
@@ -900,15 +932,27 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     }
     @Override boolean basicInteriorTerrain() { return context.interiorTerrain(); }
     @Override ClientColumnSample sampleBasicInterior(int x,int z) {
+        return PredictionSurfaceRefinement.basic(context.resolveInterior(rawInteriorColumn(x, z), x, z, this::terrainHeight));
+    }
+
+    void bindColumnHistory(java.nio.file.Path world) {
+        if (surfaceStage != null && surfaceStage.columns != null) surfaceStage.columns.bind(world, this);
+    }
+
+    private int wetHeight(int x, int z) {
+        // Staged terrainHeight always refreshes both native height fields.
+        return Math.max(terrainHeight(x, z), terrainHeightOutput.get().getInt(4));
+    }
+
+    private ClientColumnSample rawInteriorColumn(int x, int z) {
         // Full occupancy is still required for ceiling worlds and floating islands.
         ByteBuffer input=positions.get(),output=wallColumn.get();input.putInt(0,x).putInt(4,z);
         if(timers.columns(handle(),input,output,1)!=1)throw new IllegalStateException("Incomplete basic column");
         if(output.getInt(12)!=nativeHeight)throw new IllegalStateException("Basic column height mismatch");
-        var sample=PredictionColumnVolume.sample(nativeMinY,nativeHeight,y->{
+        return PredictionColumnVolume.sample(nativeMinY,nativeHeight,y->{
             int state=output.getInt(16+(y-nativeMinY)*4);return states[state].isAir()?-1:blocks[state];
         },block->{var state=net.minecraft.core.registries.BuiltInRegistries.BLOCK.byId(block).defaultBlockState();
             return state.getFluidState().isEmpty()?0:state.is(Blocks.LAVA)?2:1;}).asSample();
-        return PredictionSurfaceRefinement.basic(context.resolveInterior(sample,x,z,this::terrainHeight));
     }
     @Override boolean interiorTerrain() { return surfaceStage!=null || context.interiorTerrain(); }
     long runtimeSurfaceChunks() { return surfaceStage==null?0:surfaceStage.builds(); }
@@ -919,7 +963,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
     }
     private volatile boolean legacyRawChunk;
     private final ThreadLocal<ByteBuffer> rawChunkBuffer=new ThreadLocal<>();
-    private void fillNativeChunk(net.minecraft.world.level.ChunkPos pos,net.minecraft.world.level.chunk.ProtoChunk chunk) {
+    void fillNativeChunk(net.minecraft.world.level.ChunkPos pos,net.minecraft.world.level.chunk.ProtoChunk chunk) {
         // PredictionSurfaceStage owns this fresh chunk until terrain fill completes. EMPTY
         // already maintains both WG maps, but has no light-engine callbacks yet.
         var status=chunk.getPersistedStatus();
