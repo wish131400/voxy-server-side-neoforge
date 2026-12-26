@@ -182,6 +182,33 @@ class PredictionDimensionLifecycleTest {
         } finally {resume.countDown();drainDecoder();}
     }
 
+    @Test void anErrorRaisedWhileReadingTheProfileIsLoggedWithItsCause() throws Exception {
+        var missing=new NoClassDefFoundError("example/mod/OptionalCodecType");
+        var registries=mock(net.minecraft.core.RegistryAccess.Frozen.class);
+        when(registries.registries()).thenThrow(missing);
+        var connection=mock(net.minecraft.client.multiplayer.ClientPacketListener.class);
+        when(connection.registryAccess()).thenReturn(registries);
+        var minecraft=minecraft(level(Level.OVERWORLD));when(minecraft.getConnection()).thenReturn(connection);
+        var records=new LinkedBlockingQueue<org.apache.logging.log4j.core.LogEvent>();
+        var appender=new org.apache.logging.log4j.core.appender.AbstractAppender("profile-errors",null,null,true,
+                org.apache.logging.log4j.core.config.Property.EMPTY_ARRAY) {
+            @Override public void append(org.apache.logging.log4j.core.LogEvent event) {
+                if(event.getLevel()==org.apache.logging.log4j.Level.ERROR)records.add(event.toImmutable());
+            }
+        };
+        var logger=(org.apache.logging.log4j.core.Logger)org.apache.logging.log4j.LogManager.getLogger("VSS");
+        appender.start();logger.addAppender(appender);
+        try(var game=mockStatic(Minecraft.class)) {
+            game.when(Minecraft::getInstance).thenReturn(minecraft);
+            ClientPredictionState.accept(new WorldgenProfileS2CPayload(WorldgenProfileS2CPayload.FORMAT_VERSION,42,1,0,2,
+                    new byte[]{'{','}'},List.of(PROFILE)));
+            drainDecoder();
+        } finally {logger.removeAppender(appender);appender.stop();}
+        assertEquals(1,records.size(),"The player has no other sign that prediction stopped");
+        assertSame(missing,records.element().getThrown());
+        assertNull(get("preparedProfile"));assertTrue(clientTasks.isEmpty());
+    }
+
     private static WorldgenProfileS2CPayload profile(){
         return new WorldgenProfileS2CPayload(WorldgenProfileS2CPayload.FORMAT_VERSION,42,1,0,1,new byte[]{1},
                 List.of(PROFILE,new DimensionProfile(Level.NETHER.location(),42,0,256,"noise","minecraft:nether",1)));
