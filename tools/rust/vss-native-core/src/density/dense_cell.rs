@@ -7,6 +7,27 @@ use super::{
 pub(crate) type Cell = [f64; 128];
 
 impl Graph {
+    // min(squeeze(k * range(q, min(q, caves), ...)), cap) is negative
+    // throughout the cell if every lane selects the bounded branch. Only
+    // called after dense_workspace has validated the entire expression.
+    pub(crate) fn negative_selector(&self, id: Id, base: [i32; 3], s: &mut Scratch, stack: &mut [Cell]) -> bool {
+        if self.has_stateful_queries() { return false; }
+        let Node::Binary(Binary::Min, a, cap) = self.nodes[id] else { return false };
+        let Node::Unary(super::Unary::Squeeze, b) = self.nodes[a] else { return false };
+        let Node::Binary(Binary::Mul, k, r) = self.nodes[b] else { return false };
+        let Node::Constant(scale) = self.nodes[k] else { return false };
+        let Node::Range(q, lo, hi, yes, _) = self.nodes[r] else { return false };
+        let Node::Binary(Binary::Min, limit, caves) = self.nodes[yes] else { return false };
+        let bounded = |n| {
+            let (l, h) = self.global_range(n);
+            l.is_finite() && h.is_finite()
+        };
+        q == limit && (0.5..=1.).contains(&scale) && lo.is_finite() && hi.is_finite()
+            && bounded(cap) && bounded(caves)
+            && self.dense_cell(q, base, s, stack).is_some()
+            && stack[0].iter().all(|&v| v.is_finite() && v >= lo && v < hi && v < -1e-12)
+    }
+
     /// Limit expansion even for deep or highly shared user-defined graphs.
     /// No per-block caches, shifts or unknown functions in the batched region.
     pub(crate) fn dense_workspace(&self, id: Id, x: i32, z: i32, s: &Scratch) -> Option<Vec<Cell>> {

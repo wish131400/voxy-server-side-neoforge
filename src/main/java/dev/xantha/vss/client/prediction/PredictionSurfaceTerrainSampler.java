@@ -7,7 +7,7 @@ import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.chunk.ProtoChunk;
 
 /** Keeps full surface hooks when native density is unavailable or a custom density requires Java. */
-final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
+final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler implements PredictionExteriorGrid {
     private final ClientTerrainSampler source;
     private final PredictionSurfaceStage surfaces;
     private final PredictionChunkTerrain terrain;
@@ -136,10 +136,81 @@ final class PredictionSurfaceTerrainSampler extends ClientTerrainSampler {
             int fromX,int toX,int fromZ,int toZ,java.util.function.BooleanSupplier current) {
         surfaces.refineChunk(baseX,baseZ,step,grid,samples,fromX,toX,fromZ,toZ,current);
     }
+    private final java.util.concurrent.Semaphore exteriorSlots = new java.util.concurrent.Semaphore(2);
+    private final java.util.concurrent.atomic.LongAdder exteriorRegions = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder exteriorSkipped = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder exteriorAir = new java.util.concurrent.atomic.LongAdder();
+    private final java.util.concurrent.atomic.LongAdder exteriorFallbacks = new java.util.concurrent.atomic.LongAdder();
+    private volatile boolean exteriorDisabled;
+    // A small patch pays a larger boundary cost. Throttle nearby requests
+    // when less than a fifth was sealed, then periodically probe again.
+    private final java.util.concurrent.atomic.AtomicLongArray exteriorHistory = new java.util.concurrent.atomic.AtomicLongArray(64);
+
+    @Override public boolean fillExterior(int x, int z, int chunks, ClientColumnSample[] samples,
+                                           int offset, int stride, java.util.function.BooleanSupplier current) {
+        if (nativeTerrain == null || cells.get() != Cells.VERIFIED || exteriorDisabled
+                || !surfaces.hasFreeTerraForgedPlan() || !"minecraft:overworld".equals(profile().dimension().toString()))
+            return false;
+        long area = ((long)(x >> 8) << 32) | ((z >> 8) & 0xffffffffL);
+        int bucket = Long.hashCode(area) & 63;
+        long key = area << 4;
+        long recent = exteriorHistory.get(bucket);
+        if ((recent & ~15L) == key && (recent & 15L) != 0) {
+            exteriorHistory.compareAndSet(bucket, recent, recent - 1);
+            return false;
+        }
+        if (!exteriorSlots.tryAcquire()) return false;
+        try {
+            if (!current.getAsBoolean()) throw new CancellationException();
+            var region = surfaces.prepareExterior(nativeTerrain, x, z, chunks, current);
+            if (region == null) {
+                if (!current.getAsBoolean()) throw new CancellationException();
+                exteriorDisabled = true;
+                return false;
+            }
+            int side = chunks * 16;
+            var patch = new ClientColumnSample[side * side];
+            if (!surfaces.exteriorPatch(region, x, z, chunks, patch, current)) {
+                exteriorFallbacks.increment();
+                exteriorHistory.set(bucket, key | 8);
+                return false;
+            }
+            if (!current.getAsBoolean()) throw new CancellationException();
+            if (cells.get() != Cells.VERIFIED) return false;
+            for (int dz = 0; dz < side; dz++) for (int dx = 0; dx < side; dx++) {
+                int index = offset + dz * stride + dx;
+                if (PredictionSurfaceRefinement.required(samples[index])) samples[index] = patch[dz * side + dx];
+            }
+            exteriorRegions.increment();
+            exteriorSkipped.add(region.skipped);
+            exteriorAir.add(region.air);
+            nativeChunks.add(chunks * chunks);
+            int total = side * side * profile().height() / 128;
+            exteriorHistory.set(bucket, key | (region.skipped * 5 < total ? 15 : 0));
+            return true;
+        } catch (PredictionWorkDeferred | PredictionBiomeCache.LookupFailure | CancellationException retry) {
+            throw retry;
+        } catch (RuntimeException | LinkageError failure) {
+            nativeTerrain.handle();
+            if (!current.getAsBoolean()) throw new CancellationException();
+            exteriorDisabled = true;
+            exteriorFallbacks.increment();
+            dev.xantha.vss.common.VSSLogger.warn("VSS retaining full terrain for exterior requests: " + failure);
+            return false;
+        } finally {
+            exteriorSlots.release();
+        }
+    }
+
+
     @Override java.util.Map<String, ?> samplingPerformance() {
         var statistics = new java.util.LinkedHashMap<String, Object>(source.samplingPerformance());
         statistics.put("surfaceChunks", surfaces.performanceSnapshot());
         if (nativeTerrain != null) {
+            statistics.put("exteriorRegions", exteriorRegions.sum());
+            statistics.put("exteriorSkippedCells", exteriorSkipped.sum());
+            statistics.put("exteriorAirCells", exteriorAir.sum());
+            statistics.put("exteriorFallbacks", exteriorFallbacks.sum());
             statistics.put("nativeCellChunks",nativeChunks.sum());
             statistics.put("nativeCellStatus",cells.get().name());
         }

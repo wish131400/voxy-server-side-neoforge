@@ -961,6 +961,11 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
                           java.util.function.BooleanSupplier current) {
         if (surfaceStage != null) surfaceStage.reuseGrid(baseX, baseZ, step, grid, samples, current);
     }
+    ExteriorRegion exteriorRegion(int x, int z, int chunks, java.util.function.BooleanSupplier current) {
+        var data = RustWorldgenBackend.exteriorRegion(handle(), x, z, chunks, current);
+        return data == null ? null : new ExteriorRegion(data, chunks, nativeHeight, nativeMinY, states);
+    }
+
     private volatile boolean legacyRawChunk;
     private final ThreadLocal<ByteBuffer> rawChunkBuffer=new ThreadLocal<>();
     void fillNativeChunk(net.minecraft.world.level.ChunkPos pos,net.minecraft.world.level.chunk.ProtoChunk chunk) {

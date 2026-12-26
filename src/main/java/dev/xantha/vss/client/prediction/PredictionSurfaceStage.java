@@ -305,6 +305,41 @@ final class PredictionSurfaceStage implements AutoCloseable {
         synchronized(completed){return "builds="+builds.sum()+",hits="+hits.sum()+",evictions="+completed.evictions()
                 +",entries="+completed.size()+",bytes="+completed.bytes()+",failures="+failures.sum();}
     }
+    ExteriorRegion prepareExterior(RustTerrainSampler nativeTerrain, int x, int z, int chunks,
+                                   java.util.function.BooleanSupplier current) {
+        long start = System.nanoTime();
+        try { return nativeTerrain.exteriorRegion(x, z, chunks, current); }
+        finally { terrainNanos.add(System.nanoTime() - start); }
+    }
+
+    // This private path never enters completed/pending, decoration pages or anchors.
+    boolean exteriorPatch(ExteriorRegion region, int x, int z, int chunks, ClientColumnSample[] patch,
+                           java.util.function.BooleanSupplier current) {
+        int stride = chunks * 16;
+        for (int cz = 0; cz < chunks; cz++) for (int cx = 0; cx < chunks; cx++) {
+            active();
+            if (!current.getAsBoolean()) throw new CancellationException();
+            var chunk = newChunk(new ChunkPos((x >> 4) + cx, (z >> 4) + cz));
+            builds.increment();
+            long start = System.nanoTime();
+            try { region.fill(chunk, cx, cz); }
+            finally { terrainNanos.add(System.nanoTime() - start); }
+            fillBiomes(chunk);
+            applyTimed(chunk);
+            var result = extract(chunk, false);
+            ClientColumnSample last = null;
+            for (int dz = 0; dz < 16; dz++) for (int dx = 0; dx < 16; dx++) {
+                int rx = cx * 16 + dx, rz = cz * 16 + dz;
+                var column = sample(result, x + rx, z + rz, last);
+                if (region.skipped != 0 && column != last) column = column.forExterior();
+                patch[rz * stride + rx] = last = column;
+            }
+        }
+        active();
+        return region.sealed(patch);
+    }
+
+
     private Result generate(ChunkPos pos) {
         active();builds.increment();
         var chunk = newChunk(pos);

@@ -1,6 +1,8 @@
-//! Scalar noise kernels following Minecraft 1.21.1 evaluation order.
+//! Noise kernels following Minecraft 1.21.1 evaluation order.
 //! No fast-math or fused multiply-add: reference fixtures compare double bits.
 use crate::random::Random;
+#[cfg(target_arch = "x86_64")]
+mod dual;
 
 const GRAD: [[i32; 3]; 16] = [
     [1, 1, 0],
@@ -20,6 +22,21 @@ const GRAD: [[i32; 3]; 16] = [
     [-1, 1, 0],
     [0, -1, -1],
 ];
+// Each pair shares x,y and evaluates the z=0,1 corners independently.
+#[cfg(target_arch = "x86_64")]
+static PAIRS: [[[f64; 2]; 3]; 256] = {
+    let mut table = [[[0.0; 2]; 3]; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut a = 0;
+        while a < 3 {
+            table[i][a] = [GRAD[i & 15][a] as f64, GRAD[i >> 4][a] as f64];
+            a += 1;
+        }
+        i += 1;
+    }
+    table
+};
 fn dot(i: usize, x: f64, y: f64, z: f64) -> f64 {
     let g = GRAD[i];
     g[0] as f64 * x + g[1] as f64 * y + g[2] as f64 * z
@@ -46,7 +63,7 @@ fn lerp3(tx: f64, ty: f64, tz: f64, v: [f64; 8]) -> f64 {
 
 #[derive(Clone)]
 pub struct ImprovedNoise {
-    p: [u8; 256],
+    p: [u8; 257],
     pub offsets: [f64; 3],
 }
 impl ImprovedNoise {
@@ -61,6 +78,8 @@ impl ImprovedNoise {
             let j = random.next_bounded((256 - i) as i32) as usize;
             p.swap(i, i + j);
         }
+        // Duplicate the first entry only after all 256 random draws.
+        p[256] = p[0];
         Self { p, offsets }
     }
     fn p(&self, i: i32) -> i32 {
@@ -150,12 +169,22 @@ impl ImprovedNoise {
         let x = x + self.offsets[0];
         let y = y + self.offsets[1];
         let z = z + self.offsets[2];
-        let ix = x.floor() as i32;
-        let iy = y.floor() as i32;
-        let iz = z.floor() as i32;
-        let x = x - ix as f64;
-        let frac_y = y - iy as f64;
-        let z = z - iz as f64;
+        // Use the floor directly for the fraction where the i32 conversion is exact.
+        #[inline(always)]
+        fn split(v: f64) -> (i32, f64) {
+            let f = v.floor();
+            if f.abs() < 2147483648. {
+                // SAFETY: finite integral value strictly within i32 limits.
+                // Adding zero turns -0 into +0 like the original i32 round trip.
+                (unsafe { f.to_int_unchecked::<i32>() }, v - (f + 0.0))
+            } else {
+                let i = f as i32;
+                (i, v - i as f64)
+            }
+        }
+        let (ix, x) = split(x);
+        let (iy, frac_y) = split(y);
+        let (iz, z) = split(z);
         let shift = if y_scale != 0.0 {
             let limit = if y_max >= 0.0 && y_max < frac_y {
                 y_max
@@ -167,39 +196,69 @@ impl ImprovedNoise {
             0.0
         };
         let y = frac_y - shift;
-        let a = self.p(ix);
-        let b = self.p(ix + 1);
-        let aa = self.p(a + iy);
-        let ab = self.p(a + iy + 1);
-        let ba = self.p(b + iy);
-        let bb = self.p(b + iy + 1);
-        let grad = |p, x, y, z| dot((self.p(p) & 15) as usize, x, y, z);
-        let corners = [
-            grad(aa + iz, x, y, z),
-            grad(ba + iz, x - 1.0, y, z),
-            grad(ab + iz, x, y - 1.0, z),
-            grad(bb + iz, x - 1.0, y - 1.0, z),
-            grad(aa + iz + 1, x, y, z - 1.0),
-            grad(ba + iz + 1, x - 1.0, y, z - 1.0),
-            grad(ab + iz + 1, x, y - 1.0, z - 1.0),
-            grad(bb + iz + 1, x - 1.0, y - 1.0, z - 1.0),
-        ];
+        // p[256] duplicates p[0], including when an index crosses 255.
+        let pair = |i: i32| {
+            let k = (i & 255) as usize;
+            [self.p[k] as i32, self.p[k + 1] as i32]
+        };
+        let [a, b] = pair(ix);
+        let iy = iy & 255;
+        let iz = iz & 255;
+        let [aa, ab] = pair(a + iy);
+        let [ba, bb] = pair(b + iy);
         let sx = smooth(x);
         let sy = smooth(frac_y);
         let sz = smooth(z);
-        lerp(
-            sz,
+        #[cfg(target_arch = "x86_64")]
+        // SAFETY: SSE2 is part of x86_64; every load reads a full two-double array.
+        unsafe {
+            use std::arch::x86_64::*;
+            let zz = _mm_set_pd(z - 1., z);
+            let paired = |k: i32, x: f64, y: f64| {
+                let index = (k & 255) as usize;
+                let g = &PAIRS[((self.p[index] & 15) | (self.p[index + 1] << 4)) as usize];
+                let gx = _mm_mul_pd(_mm_loadu_pd(g[0].as_ptr()), _mm_set1_pd(x));
+                let gy = _mm_mul_pd(_mm_loadu_pd(g[1].as_ptr()), _mm_set1_pd(y));
+                let gz = _mm_mul_pd(_mm_loadu_pd(g[2].as_ptr()), zz);
+                _mm_add_pd(_mm_add_pd(gx, gy), gz)
+            };
+            let mix = |t: f64, a, b| _mm_add_pd(a, _mm_mul_pd(_mm_set1_pd(t), _mm_sub_pd(b, a)));
+            let lo = mix(sx, paired(aa + iz, x, y), paired(ba + iz, x - 1., y));
+            let hi = mix(
+                sx,
+                paired(ab + iz, x, y - 1.),
+                paired(bb + iz, x - 1., y - 1.),
+            );
+            let v = mix(sy, lo, hi);
+            lerp(sz, _mm_cvtsd_f64(v), _mm_cvtsd_f64(_mm_unpackhi_pd(v, v)))
+        }
+        #[cfg(not(target_arch = "x86_64"))]
+        {
+            let grad = |p, x, y, z| dot((self.p(p) & 15) as usize, x, y, z);
+            let corners = [
+                grad(aa + iz, x, y, z),
+                grad(ba + iz, x - 1.0, y, z),
+                grad(ab + iz, x, y - 1.0, z),
+                grad(bb + iz, x - 1.0, y - 1.0, z),
+                grad(aa + iz + 1, x, y, z - 1.0),
+                grad(ba + iz + 1, x - 1.0, y, z - 1.0),
+                grad(ab + iz + 1, x, y - 1.0, z - 1.0),
+                grad(bb + iz + 1, x - 1.0, y - 1.0, z - 1.0),
+            ];
             lerp(
-                sy,
-                lerp(sx, corners[0], corners[1]),
-                lerp(sx, corners[2], corners[3]),
-            ),
-            lerp(
-                sy,
-                lerp(sx, corners[4], corners[5]),
-                lerp(sx, corners[6], corners[7]),
-            ),
-        )
+                sz,
+                lerp(
+                    sy,
+                    lerp(sx, corners[0], corners[1]),
+                    lerp(sx, corners[2], corners[3]),
+                ),
+                lerp(
+                    sy,
+                    lerp(sx, corners[4], corners[5]),
+                    lerp(sx, corners[6], corners[7]),
+                ),
+            )
+        }
     }
 }
 
@@ -525,6 +584,11 @@ impl NormalNoise {
         })
     }
     pub fn sample(&self, x: f64, y: f64, z: f64) -> f64 {
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("avx2") {
+            // SAFETY: AVX2 is available for both independent stacks.
+            return unsafe { self.sample_dual(x, y, z) };
+        }
         #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
         if std::arch::is_x86_feature_detected!("sse4.1") {
             // SAFETY: the feature is checked once for this complete stack.

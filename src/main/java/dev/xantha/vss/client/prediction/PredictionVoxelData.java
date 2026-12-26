@@ -11,7 +11,7 @@ public final class PredictionVoxelData {
     volatile byte[] cacheContentIdentity;
     int retainedSampleObjects = -1;
     long retainedVolumeBytes;
-    boolean hintedTerrain;
+    boolean hintedTerrain, exteriorOnly;
     // Ephemeral per-publication state, deliberately absent from voxel serialization.
     PredictionRelief visualEvidence;
     volatile boolean visualHeld, visualControl;

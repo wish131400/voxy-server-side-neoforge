@@ -417,6 +417,30 @@ pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend
         }
     }
 }
+/// Optional, surface-only ABI. Cancellation never publishes a partial region.
+#[no_mangle]
+pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend_exteriorRegion(
+    mut e: JNIEnv, _c: JClass, id: jlong, x: jint, z: jint, chunks: jint, current: jni::objects::JObject,
+) -> jni::sys::jbyteArray {
+    let result = guarded(|| {
+        let w = world(id)?;
+        let Some(mut bytes) = w.terrain.exterior_region(x, z, chunks as usize, || {
+            w.check_active()?;
+            e.call_method(&current, "getAsBoolean", "()Z", &[])
+                .and_then(|v| v.z()).map_err(|err| err.to_string())
+        })? else { return Ok(std::ptr::null_mut()); };
+        w.check_active()?;
+        for (slot, state) in bytes[..40].chunks_exact_mut(4).zip(w.base_ids) {
+            slot.copy_from_slice(&state.to_le_bytes());
+        }
+        e.byte_array_from_slice(&bytes).map(|a| a.into_raw()).map_err(|err| err.to_string())
+    });
+    match result {
+        Ok(array) => array,
+        Err(err) => { fail(&mut e, err); std::ptr::null_mut() }
+    }
+}
+
 /// A complete raw chunk shares NoiseChunk cells and aquifer context. No surface rules.
 #[no_mangle]
 pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend_rawChunk(

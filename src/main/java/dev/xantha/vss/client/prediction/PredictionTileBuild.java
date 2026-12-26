@@ -338,6 +338,7 @@ final class PredictionTileBuild implements Runnable {
         mesh.terrainRevision = previousTerrain.terrainRevision();
         mesh.parentLod = previousTerrain.data().parentLod;
         mesh.surfaceRefinement = previousTerrain.data().surfaceRefinement;
+        mesh.exteriorOnly = previousTerrain.data().exteriorOnly;
         mesh.hintedTerrain = previousTerrain.data().hintedTerrain;
         if (templateBuild) {
             if (previousTerrain.data().completedTemplates) metrics.templateUpgrades.increment();
@@ -371,7 +372,7 @@ final class PredictionTileBuild implements Runnable {
         private ClientColumnSample[] batch, samples, capturedOverrides;
         private PredictionParentLod.Result derivedParent;
         private PredictionWorkView buildView;
-        private boolean diskHit, preview, basicSurface, displayGoal, denseUpgrade, hintedTerrain;
+        private boolean diskHit, preview, basicSurface, displayGoal, denseUpgrade, hintedTerrain, exteriorOnly;
         private dev.xantha.vss.common.worldgen.LostCityPreview.Tile cityBuildings;
         private int cellAxis, gridSize, stepBlocks, baseBlockX, baseBlockZ;
         private int[] heights;
@@ -468,6 +469,13 @@ final class PredictionTileBuild implements Runnable {
                     resumedGrid = resumableGrid != null;
                 }
                 samples = resumedGrid ? resumableGrid : new ClientColumnSample[gridSize * gridSize];
+                boolean exterior = owner.exteriorView && owner.unifiedVoxy && !scoped && !cacheOnly && !displayGoal
+                        && stepBlocks == 1 && gridSize == 66 && cityBuildings == null && !captureChanged
+                        && !owner.dirtyTiles.contains(key) && owner.sampler() instanceof PredictionExteriorGrid;
+                if (resumedGrid && !exterior) {
+                    for (int i = 0; i < samples.length; i++)
+                        if (samples[i] != null && samples[i].exteriorOnly()) samples[i] = null;
+                }
                 PredictionTile reusable = resident;
                 for (int z = 0; z < gridSize; z++) for (int x = 0; x < gridSize; x++) {
                     // Bound capture/retained lookups by points rather than eight potentially wide rows.
@@ -511,8 +519,12 @@ final class PredictionTileBuild implements Runnable {
                     owner.sampler().reuseSurfaceGrid(baseBlockX, baseBlockZ, stepBlocks, gridSize, samples, gridCurrent);
                     // Keep partial direct grids private. Only a completed grid may reach
                     // columns, mesh, disk or the renderer. First coverage never yields.
-                    if (denseUpgrade && resumeIdentity != null && owner.denseAdmission.slice(key, resumedGrid)) {
-                        boolean complete = PredictionSurfaceRefinement.completeChunks(owner.sampler(), baseBlockX, baseBlockZ,
+                    boolean sliced = denseUpgrade && resumeIdentity != null && owner.denseAdmission.slice(key, resumedGrid);
+                    boolean filled = exterior && PredictionExteriorGrid.prepare((PredictionExteriorGrid) owner.sampler(),
+                            baseBlockX, baseBlockZ, gridSize, samples, sliced, () -> owner.exteriorView && gridCurrent.getAsBoolean());
+                    if (sliced) {
+                        boolean complete = filled ? !java.util.Arrays.stream(samples).anyMatch(PredictionSurfaceRefinement::required)
+                                : PredictionSurfaceRefinement.completeChunks(owner.sampler(), baseBlockX, baseBlockZ,
                                 stepBlocks, gridSize, samples, gridCurrent, System::nanoTime, 32_000_000L, 8);
                         if (!complete) {
                             owner.requireBuildCurrent(key, captureEpoch, revision, cellAxis, false, false, buildView);
@@ -593,6 +605,7 @@ final class PredictionTileBuild implements Runnable {
                         sample = owner.gridSampler.sampleAt(blockX, blockZ, key.lod(), stepBlocks);
                     }
                     // Partial capture mips can blend a fallback and replace its flags.
+                    exteriorOnly |= sample.exteriorOnly();
                     hintedTerrain |= sample.terrainHint();
                     if (!owner.sampler().interiorTerrain())
                         sample = owner.capturedTerrain.sample(blockX, blockZ, stepBlocks, sample, captureReader);
@@ -660,6 +673,7 @@ final class PredictionTileBuild implements Runnable {
             // Retain sampling provenance and immutable voxel columns for Voxy workers.
             mesh.parentLod = derivedParent == null ? null : derivedParent.proof();
             // Record provenance before cropping the halo or replacing city ground can hide a hint.
+            mesh.exteriorOnly = exteriorOnly;
             mesh.hintedTerrain = hintedTerrain;
             if(owner.sampler().stagedSurface() && PredictionSurfaceRefinement.pending(samples))mesh.surfaceRefinement=samples;
             var retainedSamples=mesh.surfaceRefinement==null?new ClientColumnSample[0]:samples;
@@ -688,7 +702,7 @@ final class PredictionTileBuild implements Runnable {
                 owner.persistVoxels(completed,revision,captureEpoch,buildSurfaceSettings,voxelIdentity);
                 // An unusually large feature set can exceed the voxel codec's limit.
                 // Keep terrain recovery for that case without writing every grid twice.
-                if (diskLease != null && !diskHit && derivedParent == null && !mesh.hintedTerrain
+                if (diskLease != null && !diskHit && derivedParent == null && !mesh.hintedTerrain && !mesh.exteriorOnly
                         && completed.data().voxyTile.features().size() > PredictionVoxelCache.MAX_FEATURES
                         && PredictionVoxelCache.persistable(completed, owner.decorationRange).data().voxyTile.features().size()
                         > PredictionVoxelCache.MAX_FEATURES) {

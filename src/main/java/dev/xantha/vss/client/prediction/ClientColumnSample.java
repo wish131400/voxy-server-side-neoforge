@@ -50,6 +50,15 @@ public record ClientColumnSample(
     public static final int FLAG_DISPLAY = 1 << 26;
     /** Basic coverage has not executed runtime surface hooks, even at the final grid resolution. */
     public static final int FLAG_SURFACE_PENDING = 1 << 16;
+    // Only valid for exterior rendering within this request, including its suspended slices.
+    private static final int FLAG_EXTERIOR_ONLY = 1 << 14;
+    boolean exteriorOnly() { return (flags & FLAG_EXTERIOR_ONLY) != 0; }
+    ClientColumnSample forExterior() {
+        return new ClientColumnSample(surfaceY, fluidY, biomeIndex, topBlockIndex, structureIndex,
+                treeKind, treeDensity, treeHeight, fluid, flags | FLAG_EXTERIOR_ONLY, groundFeatureKind,
+                underBlockIndex, deepBlockIndex, surfaceBottom, lowerTop, lowerBottom, spanFloor, volume);
+    }
+
     /** Renderable as preview, but must pass the current distance and step gate again on reuse. */
     static final int FLAG_SPARSE_PREVIEW = 1 << 15;
     boolean sparsePreview() { return (flags & FLAG_SPARSE_PREVIEW) != 0; }

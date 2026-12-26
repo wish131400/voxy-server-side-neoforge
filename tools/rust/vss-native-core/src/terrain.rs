@@ -8,6 +8,7 @@ use serde_json::Value;
 mod top_cache;
 mod dry_air;
 mod dense_chunk;
+mod exterior_region;
 mod aquifer_nearby;
 pub(crate) use top_cache::TopCache;
 // Job-local coordinates/IDs are lookup keys, never an evaluation order.

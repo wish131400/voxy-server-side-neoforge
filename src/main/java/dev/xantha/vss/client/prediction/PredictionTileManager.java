@@ -199,6 +199,24 @@ public final class PredictionTileManager implements AutoCloseable {
         return true;
     }
 
+    volatile boolean exteriorView;
+    void setExteriorView(boolean open) {
+        if (exteriorView != open) changeExteriorView(open);
+    }
+
+    private synchronized void changeExteriorView(boolean open) {
+        if (exteriorView == open) return;
+        exteriorView = open;
+        if (open) return;
+        for (var tile : ready.values()) {
+            if (!tile.data().exteriorOnly) continue;
+            var key = tile.key();
+            advanceCaptureEpoch(key);
+            markDirty(key);
+            markCoverageDirty(key, false);
+        }
+    }
+
     private void markDerivedDirty(PredictionTileKey key) {
         if (dirtyTiles.contains(key)) return; // Never downgrade a real capture invalidation.
         markDirty(key);
@@ -2075,6 +2093,7 @@ public final class PredictionTileManager implements AutoCloseable {
                     ? observed.data().displayTerrain() : PredictionSnowCover.preview(canonical, tile.samples(), sampler,
                             () -> captureCurrent(tile.key(), captureEpoch, revision));
             synchronized (this) {
+                if (tile.data().exteriorOnly && !exteriorView) return false;
                 if (ready.get(tile.key()) != observed) continue;
                 tile.data().snowPreview = display == canonical ? null : display;
                 tile.data().voxyTile = canonical;
@@ -2262,7 +2281,7 @@ public final class PredictionTileManager implements AutoCloseable {
 
     void persistVoxels(PredictionTile tile, long revision, long captureEpoch,
                                             int settings, byte[] identity) {
-        if (diskCache == null || tile.data().hintedTerrain) return;
+        if (diskCache == null || tile.data().hintedTerrain || tile.data().exteriorOnly) return;
         var window = decorationRange;
         PredictionDiskCache.Lease lease;
         synchronized(this) {

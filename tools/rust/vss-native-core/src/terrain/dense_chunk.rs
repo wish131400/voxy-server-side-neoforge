@@ -8,6 +8,20 @@ enum Route {
 }
 
 impl Job<'_> {
+    // Never advance a stateful graph out of order or assume that negative
+    // density alone excludes aquifer water, lava or pressure barriers.
+    pub(super) fn certified_air(&mut self, base: [i32; 3], stack: &mut [[f64; 128]]) -> bool {
+        let t = self.terrain;
+        let [x, y, z] = base;
+        if y < t.sea_level || t.graph.has_stateful_queries() { return false; }
+        let negative = if let Some(plan) = t.sky {
+            y >= plan.ceiling(&t.graph, &mut self.scratch, [x, z], t.min_y, t.min_y + t.height, true)
+        } else {
+            t.graph.negative_selector(t.final_density, base, &mut self.scratch, stack)
+        };
+        negative && self.dry_cell(base, false)
+    }
+
     /// Keep the original X/Z/descending-Y order for material queries. In
     /// particular, aquifers can ask for preliminary heights outside the flat
     /// cache lattice. Only the density arithmetic is evaluated in cell order.
@@ -38,6 +52,10 @@ impl Job<'_> {
                     t.min_y + 8 * (i % rows) as i32,
                     z0 + 4 * (i / rows) as i32,
                 ];
+                if self.certified_air(base, &mut stack) {
+                    routes[i] = Route::Dry;
+                    continue;
+                }
                 if t.graph
                     .dense_cell(t.final_density, base, &mut self.scratch, &mut stack)
                     .is_none()

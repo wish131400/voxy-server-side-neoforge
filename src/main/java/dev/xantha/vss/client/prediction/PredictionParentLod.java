@@ -41,7 +41,7 @@ final class PredictionParentLod {
     // pending bit still get a full column check on the reduction worker.
     static boolean usableChild(PredictionTile child, PredictionTileKey key, int span, int step) {
         return child != null && key.equals(child.key()) && !child.scopeOnly()
-                && !child.data().hintedTerrain && child.data().surfaceRefinement == null
+                && !child.data().hintedTerrain && !child.data().exteriorOnly && child.data().surfaceRefinement == null
                 && !Boolean.TRUE.equals(child.data().surfacePending)
                 && child.spanBlocks() == span && child.spacingBlocks() > 0
                 && step % child.spacingBlocks() == 0;
@@ -77,7 +77,7 @@ final class PredictionParentLod {
         // aggregate preserves provenance and always adds FLAG_PARENT_LOD, so
         // these columns remain unusable for exact terrain and decoration.
         for (var child : input.children()) {
-            if (child.data().hintedTerrain || PredictionSurfaceRefinement.pending(child)) return null;
+            if (child.data().hintedTerrain || child.data().exteriorOnly || PredictionSurfaceRefinement.pending(child)) return null;
             for (var sample : child.samples()) if (sample == null) return null;
         }
         int axis = input.axis(), grid = axis + 2;

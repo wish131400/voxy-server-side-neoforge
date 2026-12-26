@@ -75,6 +75,9 @@ public final class RustWorldgenBackend {
     public static native int columns(long world, ByteBuffer xz, ByteBuffer output, int count);
     /** Dense raw chunk in X,Z,Y order. Shares noise cells; no Java or native surface rules. Optional ABI 6 entry. */
     public static native int rawChunk(long world,int chunkX,int chunkZ,ByteBuffer output);
+    /** Surface-only cell codes. Missing cells (255) must never enter full terrain caches. */
+    static native byte[] exteriorRegion(long world, int blockX, int blockZ, int chunks,
+                                         java.util.function.BooleanSupplier current);
     /** Exact non-air union of a 1/2/4-block footprint over [bottom,top), one byte per Y.
      * Returns zero for an unoccupied anchor roof, -2 to use state-ID columns. Additive ABI 6 entry point. */
     public static native int exteriorFootprint(long world, int x, int z, int step,

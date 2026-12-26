@@ -59,7 +59,7 @@ final class PredictionGridSampler {
     }
 
     static ClientColumnSample retainedSample(PredictionTile resident, int x, int z, int step, boolean preview, boolean display) {
-        if (resident == null || resident.spacingBlocks() <= 0 || resident.samples() == null) return null;
+        if (resident == null || resident.spacingBlocks() <= 0 || resident.samples() == null || resident.data().exteriorOnly) return null;
         int localX = (x - VssLodLayout.SAMPLE_MARGIN) * step;
         int localZ = (z - VssLodLayout.SAMPLE_MARGIN) * step;
         int oldStep = resident.spacingBlocks(), axis = resident.cellAxis() + 1;
