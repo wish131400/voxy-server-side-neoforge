@@ -89,7 +89,7 @@ PredictionLodBackends.register("example:framework", 1, 2, context -> {
 6. `biomeIndex` 对应来源给出的稳定 `biomes()` 顺序，或显式初始化的 noiseContext 的顺序。不得在查询过程中改变列表顺序；未知索引可使用 -1。没有生物群系上下文时应显式提供需要的颜色查询。
 7. 洞穴、悬空和多层水体可通过 `PredictionColumnVolume.ofRuns(int[])` 创建不可变体积。每组为 `[bottomInclusive, topExclusive, blockRegistryId, fluidKind]`，按高度不重叠排序；fluidKind 为 0 / 1 / 2（无 / 水 / 岩浆）。空气通过区间空隙表示。该工厂会复制、验证输入。
 8. 若 `interiorTerrain()` 为 true，每次采样必须包含完整 volume。`column(x,z)` 则提供可选的精确纵向查询。特殊非立方块模型仍属于原有装饰 / 网格路径，不能仅用 block ID 的体积格式表达所有形状。
-9. 服务端配置格式或语义改变时增加服务端 revision；客户端算法语义独立改变时增加 `cacheRevision()`。后端 ID、两侧版本、参数、注册表、种子、维度高度共同隔离持久缓存。
+9. 服务端配置格式或语义改变时增加服务端 revision；客户端算法语义独立改变时增加 `cacheRevision()`。后端 ID、两侧版本、参数、注册表、种子、维度高度共同隔离持久缓存。体素记录按同样的内容核对，不再包含快照的原始字节，因为服务端每次打开世界都可能以不同顺序写出注册表。
 10. `close()` 在工作线程退出后调用，并由包装器保证重复释放幂等。长查询需支持中断和取消。
 
 `PredictionLodContext.generator()` 可懒解码可选的实际生成器 Codec。`noiseContext()` 可在 factory 中懒初始化可用的噪声 / 生物群系 / 装饰上下文；这两个操作不应在每个采样点调用。选中来源后不再查注册表、反射或解析 JSON。缺少客户端实现、版本不匹配、factory 失败都不会转去画无关噪声。
