@@ -36,7 +36,7 @@ Xaero 支持下限仍为 1.40.0。本次分别检查了 NeoForge 1.21.1 和 Forg
 | 地形模组 | 1.21.1 验证版本 | 预测路径与边界 |
 | --- | --- | --- |
 | Tectonic | `3.0.26-neoforge-21.1`，配合 Lithostitched `1.8.0+beta6-neoforge-21.1` | 按实际运行图及自定义注册表重建；未验证所有旧版，不能声称整个 3.x 系列均支持 |
-| FreeTerraForged / ReTerraForged | `1.0.0` / `0.0.6005` / `1.0.0015–1.0.0023`，NeoForge 1.21.1 | 正式版保留 Rust 瓦片过滤；九个构建接入生成计划、区块过滤缓存及对应群系上下文。已逐版验证实际发行接口与采样；0020–0023 补充真实气候 Mixin 回归 |
+| FreeTerraForged / ReTerraForged | `1.0.0` / `0.0.6005` / `1.0.0015–1.0.0023`，NeoForge 1.21.1 | 正式版保留 Rust 瓦片过滤；九个构建接入生成计划、区块过滤缓存及对应群系上下文。已逐版验证实际发行接口与采样；0020–0023 补充真实气候 Mixin 回归。ReTerraForged `0.0.8`、`0.0.9`、`0.0.9.1`、`0.0.10`、`0.0.11` 仅支持 `FLAT` 水文，`REALISTIC` 的主世界拒绝预测 |
 | [ETN 史诗地形](https://www.mcmod.cn/class/15808.html) / Epic Terrain | 发布名 `v0.1.4b-Beta-1.20.5~1.21.1`，文件 `epicterrain-0.1.4.jar` | Rust 重建密度缓存访问顺序、基础柱与扩展高度；已与发布数据包的 Minecraft NoiseChunk 结果对照 |
 | Epic Terrain Compatible | `1.0.3+mod`，文件 `epic-terrain_compatible-1.0.3.jar` | 三维 `cache_2d`、插值切片和单元格批量填充已在 Rust 实现，并验证基础柱液体结果。此处不包含仅标注 Forge 的 `1.0.3b-1.21.1` |
 

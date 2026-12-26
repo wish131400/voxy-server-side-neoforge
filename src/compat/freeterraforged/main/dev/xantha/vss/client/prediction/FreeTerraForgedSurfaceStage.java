@@ -119,6 +119,7 @@ record FreeTerraForgedSurfaceStage(NoiseGeneratorSettings settings, SurfaceRules
         }
 
         @Override public ClientTerrainSampler predictionContext() { return context; }
+        @Override public boolean atWorldPositions() { return true; }
         @Override public BiomeManager getBiomeManager() { return biomes; }
         @Override public Holder<Biome> getUncachedNoiseBiome(int x, int y, int z) { return context.noiseBiome(x, y, z); }
         @Override public int getMinBuildHeight() { return chunk.getMinBuildHeight(); }

@@ -15,6 +15,8 @@ import org.spongepowered.asm.mixin.Pseudo;
         "raccoonman.reterraforged.world.worldgen.feature.placement.UndergroundFeatureEnclosure",
         "raccoonman.reterraforged.world.worldgen.feature.RiverGasketFeature",
         "raccoonman.reterraforged.world.worldgen.feature.DecorateSnowFeature",
+        "raccoonman.reterraforged.world.worldgen.feature.chance.BiomeEdgeChanceModifier",
+        "raccoonman.reterraforged.world.worldgen.feature.chance.ElevationChanceModifier",
         "raccoonman.reterraforged.world.worldgen.feature.template.TemplateFeature",
         "com.pandaismyname1.ultraterraforged.world.worldgen.feature.placement.poisson.FastPoissonModifier",
         "com.pandaismyname1.ultraterraforged.world.worldgen.feature.placement.UndergroundFeatureEnclosure",

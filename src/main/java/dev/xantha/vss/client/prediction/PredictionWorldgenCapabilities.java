@@ -53,6 +53,29 @@ final class PredictionWorldgenCapabilities {
         return null;
     }
 
+    /** {@link #rejection(JsonObject)}, and what only the registries of the snapshot tell about this level. */
+    static String rejection(JsonObject generator, JsonObject registries, boolean overworld) {
+        String reason = rejection(generator);
+        return reason != null || !overworld ? reason : rtfHydrologyRejection(generator, registries);
+    }
+
+    /**
+     * FLAT is the mode whose rivers are part of the generator a client rebuilds. In REALISTIC a running world decides them
+     * landmass by landmass, and a client drawing its terrain without them would show land where there is water.
+     */
+    private static String rtfHydrologyRejection(JsonObject generator, JsonObject registries) {
+        if (!generator.has("vss_freeterraforged_variant") || !dev.xantha.vss.common.worldgen.FreeTerraForgedVariant.LEGACY.namespace
+                .equals(generator.get("vss_freeterraforged_variant").getAsString())) return null;
+        JsonElement value = registries;
+        for (String key : new String[]{"custom_registries", LegacyRtfRuntime.PRESETS.location().toString(),
+                LegacyRtfRuntime.PRESET.location().toString(), "rivers", "hydrologyMode"}) {
+            if (value == null || !value.isJsonObject()) return null;
+            value = value.getAsJsonObject().get(key);
+        }
+        if (value == null || !value.isJsonPrimitive() || value.getAsString().equals("FLAT")) return null;
+        return "ReTerraForged's hydrologyMode " + value.getAsString() + " is not supported yet, only FLAT is";
+    }
+
     static boolean nativeSafe(JsonElement element) {
         return nativeRejection(element, "worldgen") == null;
     }
