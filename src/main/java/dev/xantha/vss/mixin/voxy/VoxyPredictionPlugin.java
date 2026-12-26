@@ -88,6 +88,10 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
             }
             return capacity;
         }
+        if (mixin.endsWith(".VoxyRootOrderMixin")) {
+            try { return supportsRootOrder(MixinService.getService().getBytecodeProvider().getClassNode(target)); }
+            catch (Exception missing) { return false; }
+        }
         if (mixin.endsWith(".VoxyRenderDistanceMixin")) {
             try {
                 ClassNode render = MixinService.getService().getBytecodeProvider().getClassNode(target);
@@ -129,6 +133,15 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
                 && method(classes.get(hierarchy + "NodeStore"), "getNodeChildExistence", "(I)B")
                 && classes.get(section).fields.stream()
                         .anyMatch(field -> field.name.equals("childExistence") && field.desc.equals("B"));
+    }
+    public static boolean supportsRootOrder(ClassNode ring) {
+        return java.util.stream.Stream.of("centerX", "centerZ").allMatch(
+                        name -> ring.fields.stream().anyMatch(f -> f.name.equals(name) && f.desc.equals("I")))
+                && ring.fields.stream().anyMatch(f -> f.name.equals("operations")
+                        && f.desc.equals("Lit/unimi/dsi/fastutil/longs/Long2ByteOpenHashMap;"))
+                && method(ring, "fillRing", "(Z)V") && method(ring, "moveX", "(I)V") && method(ring, "moveZ", "(I)V")
+                && calls(ring, "process", "it/unimi/dsi/fastutil/longs/Long2ByteMap$FastEntrySet",
+                        "fastIterator", "()Lit/unimi/dsi/fastutil/objects/ObjectIterator;");
     }
     public static boolean supportsCapacity(Classes classes) throws Exception {
         ClassNode node = classes.get(ROOT + "client/core/rendering/hierachical/HierarchicalOcclusionTraverser");
