@@ -58,11 +58,12 @@ class PredictionCornerPlantingTest {
     private static PlacedFeature oak(PlacementModifier... placement) { return new PlacedFeature(tree(TreeFeatures.OAK), List.of(placement)); }
 
     /** A plain of grass in one biome with these features. */
-    private static PredictionFarDecoration catalog(PlacedFeature... features) {
+    private static PredictionFarDecoration catalog(PlacedFeature... features) { return make(true, features); }
+    private static PredictionFarDecoration make(boolean register, PlacedFeature... features) {
         var registry = new MappedRegistry<PlacedFeature>(Registries.PLACED_FEATURE, Lifecycle.stable());
         var settings = new BiomeGenerationSettings.PlainBuilder();
         for (int i = 0; i < features.length; i++) {
-            Registry.register(registry, ResourceLocation.parse("test:tree" + i), features[i]);
+            if (register) Registry.register(registry, ResourceLocation.parse("test:tree" + i), features[i]);
             settings.addFeature(GenerationStep.Decoration.VEGETAL_DECORATION, Holder.direct(features[i]));
         }
         var access = new RegistryAccess.ImmutableRegistryAccess(List.of(registry.freeze()));
@@ -146,5 +147,16 @@ class PredictionCornerPlantingTest {
         atCorners.retainAll(corners(chunk -> false));
         assertTrue(atCorners.size() > 90 && atCorners.size() < 166, "about half of 256 chunks: " + atCorners.size());
         assertTrue(found.size() - atCorners.size() > 60, "the birches: " + found.size());
+    }
+
+    @Test void inlineRulesMustNotCancelEachOther() {
+        for(boolean registered : new boolean[]{true,false}) {
+            var rare = oak(onGround, RarityFilter.onAverageOnceEvery(4));
+            var always = new PlacedFeature(tree(TreeFeatures.BIRCH),List.of(onGround));
+            var plain=planted(make(registered,always),1,false,c -> false);
+            var together=planted(make(registered,rare,always),1,false,c -> false);
+            assertEquals(256,plain.size());
+            assertEquals(256,together.size(),"A guaranteed feature after a rare feature must still fill all corners");
+        }
     }
 }

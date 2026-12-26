@@ -625,7 +625,7 @@ class PredictionVoxyLoadingIntegrationTest {
             var chunks=PredictionVegetation.class.getDeclaredField("chunks"); chunks.setAccessible(true);
             ((Map<?,?>)chunks.get(vegetation)).clear(); // placement LRU eviction is not evidence of empty plants
             manager.capturedTerrainChanged(-1,-1);
-            enqueue(manager,key,false); await(manager);
+            awaitGroundRepair(manager, key);
             var refreshed=manager.readyTiles().iterator().next();
             assertTrue(refreshed.data().voxyTile.surfaceComplete(),"Ground refresh must preserve completed plants");
             assertEquals(features,refreshed.data().voxyTile.features());
@@ -636,7 +636,7 @@ class PredictionVoxyLoadingIntegrationTest {
             for (int i = 0; i < columns.length; i++)
                 columns[i] = ((long) (i / 4 - 4) << 32) | ((i % 4 - 4) & 0xffffffffL);
             manager.invalidate(columns);
-            enqueue(manager,key,false); await(manager);
+            awaitGroundRepair(manager, key);
             assertFalse(manager.readyTiles().iterator().next().data().voxyTile.surfaceComplete());
             assertTrue(manager.readyTiles().iterator().next().data().voxyTile.features().isEmpty());
         } finally {}
@@ -1018,6 +1018,17 @@ class PredictionVoxyLoadingIntegrationTest {
     private static java.lang.reflect.Field field(String name) throws Exception {
         var f=PredictionTileManager.class.getDeclaredField(name); f.setAccessible(true); return f;
     }
+    /** A capture burst can defer admission with no worker in flight. Retry as ticks do until the repair publishes. */
+    private static void awaitGroundRepair(PredictionTileManager manager, PredictionTileKey key) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (manager.dirtyTiles.contains(key) && System.nanoTime() < deadline) {
+            enqueue(manager, key, false);
+            await(manager);
+            if (manager.dirtyTiles.contains(key)) Thread.sleep(5);
+        }
+        assertFalse(manager.dirtyTiles.contains(key), "Ground repair was never published");
+    }
+
     private static void enqueue(PredictionTileManager manager,PredictionTileKey key,boolean cached) throws Exception {
         var method=PredictionTileManager.class.getDeclaredMethod("enqueue",PredictionTileKey.class,int.class,int.class,boolean.class,boolean.class);
         method.setAccessible(true); method.invoke(manager,key,0,0,false,cached);

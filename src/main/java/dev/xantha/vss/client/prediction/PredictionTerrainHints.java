@@ -1,7 +1,6 @@
 package dev.xantha.vss.client.prediction;
 
 import dev.xantha.vss.common.PositionUtil;
-import dev.xantha.vss.networking.client.VSSClientNetworking;
 import dev.xantha.vss.networking.payloads.TerrainRegionC2SPayload;
 import dev.xantha.vss.networking.payloads.TerrainRegionS2CPayload;
 import dev.xantha.vss.common.VSSConstants;
@@ -557,12 +556,13 @@ public final class PredictionTerrainHints {
         }
     }
 
-    public static void tick(boolean supported, int anchorX, int anchorZ, int limit) {
+    public static void tick(boolean supported, int anchorX, int anchorZ, int limit,
+                            boolean regions, boolean wide, Consumer<TerrainRegionC2SPayload> sender) {
         var level = supported ? Minecraft.getInstance().level : null;
         // This optional server sampler currently handles the Overworld only.
         tick(level == null || level.dimension() != Level.OVERWORLD ? null : level.dimension().location(), anchorX, anchorZ, limit,
                 System.nanoTime(), packet -> PacketDistributor.sendToServer(packet));
-        tickRegions(level != null && VSSClientNetworking.terrainRegionsEnabled(), VSSClientNetworking.wideTerrainRegionsEnabled(), System.nanoTime(), VSSClientNetworking::sendTerrainRegion);
+        tickRegions(level != null && regions, wide, System.nanoTime(), sender);
     }
 
     static synchronized void tick(ResourceLocation dimension, int anchorX, int anchorZ, int limit,

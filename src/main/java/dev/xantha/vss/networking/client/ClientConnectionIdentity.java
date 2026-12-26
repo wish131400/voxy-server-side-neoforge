@@ -16,7 +16,6 @@ import java.util.UUID;
 import net.minecraft.client.multiplayer.ServerData;
 
 public final class ClientConnectionIdentity {
-    private static final int MAX_ENDPOINT_SUFFIX_LENGTH = 160;
     private static final String STORAGE_MARKER_FILE = ".vss-storage-identity";
     private static final Object DIRECTORY_LOCK = new Object();
 
@@ -148,7 +147,7 @@ public final class ClientConnectionIdentity {
             return savesDirectory.resolve("realms").toAbsolutePath().normalize();
         }
         if (session.storageIdentity() == null) {
-            String endpoint = sanitizeEndpoint(session.address());
+            String endpoint = dev.xantha.vss.common.ServerEndpoint.sanitize(session.address());
             return endpoint == null ? null : savesDirectory.resolve(endpoint).toAbsolutePath().normalize();
         }
 
@@ -161,7 +160,7 @@ public final class ClientConnectionIdentity {
         if (realm) {
             return "realms";
         }
-        return sanitizeEndpoint(address);
+        return dev.xantha.vss.common.ServerEndpoint.sanitize(address);
     }
 
     private static Path resolveStableStorageDirectory(
@@ -169,7 +168,7 @@ public final class ClientConnectionIdentity {
             ServerStorageIdentity storageIdentity,
             String address) {
         String prefix = "vss-" + storageIdentity.cacheKey() + "-";
-        String endpoint = sanitizeEndpoint(address);
+        String endpoint = dev.xantha.vss.common.ServerEndpoint.sanitize(address);
         Path desired = savesDirectory.resolve(prefix + (endpoint == null ? "UNKNOWN" : endpoint));
         Path selected = desired;
 
@@ -270,29 +269,6 @@ public final class ClientConnectionIdentity {
         } catch (IOException ignored) {
             return Long.MIN_VALUE;
         }
-    }
-
-    private static String sanitizeEndpoint(String address) {
-        String normalized = normalizeAddress(address);
-        if (normalized == null) {
-            return null;
-        }
-        normalized = normalized.replace("[", "").replace("]", "");
-        StringBuilder safe = new StringBuilder(Math.min(normalized.length(), MAX_ENDPOINT_SUFFIX_LENGTH));
-        for (int index = 0; index < normalized.length() && safe.length() < MAX_ENDPOINT_SUFFIX_LENGTH; index++) {
-            char character = normalized.charAt(index);
-            if ((character >= 'a' && character <= 'z')
-                    || (character >= 'A' && character <= 'Z')
-                    || (character >= '0' && character <= '9')
-                    || character == '.'
-                    || character == '-'
-                    || character == '_') {
-                safe.append(character);
-            } else {
-                safe.append('_');
-            }
-        }
-        return safe.isEmpty() ? null : safe.toString();
     }
 
     private static String normalizeAddress(String address) {

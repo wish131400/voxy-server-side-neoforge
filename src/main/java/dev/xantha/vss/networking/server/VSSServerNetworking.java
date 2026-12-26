@@ -153,6 +153,24 @@ public final class VSSServerNetworking {
             SERVER_RUNTIME::markSessionActive,
             SERVER_LIFECYCLE);
 
+    static {
+        TerrainHintService.bind(new TerrainHintService.Access() {
+            public boolean isServerStopping() { return VSSServerNetworking.isServerStopping(); }
+            public boolean hintReadPressure() { return VSSServerNetworking.hintReadPressure(); }
+            public PlayerRequestState terrainHintSession(ServerPlayer player) {
+                return VSSServerNetworking.terrainHintSession(player);
+            }
+            public boolean generatingHintColumn(int x, int z) { return VSSServerNetworking.generatingHintColumn(x, z); }
+            public dev.xantha.vss.common.processing.EncodedColumnData peekHintColumn(int x, int z) {
+                return VSSServerNetworking.peekHintColumn(x, z);
+            }
+            public dev.xantha.vss.common.processing.EncodedColumnData cachedForMap(MinecraftServer server,
+                    net.minecraft.resources.ResourceKey<net.minecraft.world.level.Level> dimension, int x, int z) {
+                return VSSServerNetworking.cachedForMap(server, dimension, x, z);
+            }
+        });
+    }
+
     private VSSServerNetworking() {
     }
 

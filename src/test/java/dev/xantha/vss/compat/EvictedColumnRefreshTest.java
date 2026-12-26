@@ -275,6 +275,40 @@ class EvictedColumnRefreshTest {
         assertEquals(List.of(), requestsFor(2));
     }
 
+    @Test void lostColumnCannotSurviveDisconnectAsPresent() throws Throwable {
+        var cache = Class.forName("dev.xantha.vss.networking.client.ClientLodPresenceCache");
+        var manifest = cache.getDeclaredMethod("sectionManifest", String.class, ResourceKey.class, long.class);
+        manifest.setAccessible(true);
+        for(int x=0;x<3;x++) receive(x, STAMP);
+        drain();
+        long packed=PositionUtil.packPosition(0,0);
+        assertTrue(VoxyIngestTracker.lastEviction(packed) != 0);
+        assertNotNull(manifest.invoke(null,"evicted",Level.OVERWORLD,packed));
+        manager.disconnect();
+        VoxyIngestTracker.resetWorld();
+        ((Map<?, ?>)field(cache,"scopes").get(null)).clear();
+        field(cache,"loaded").setBoolean(null,false);
+        assertNotNull(manifest.invoke(null,"evicted",Level.OVERWORLD,PositionUtil.packPosition(1,0)), "control column not persisted");
+        assertNull(manifest.invoke(null,"evicted",Level.OVERWORLD,packed), "lost column remained marked present after disk reload");
+    }
+
+    @Test void pendingLocalPregenBeforeFirstTickIsForgottenOnDisconnect() throws Exception {
+        assertTrue(pregen(STAMP, () -> voxy.offer(new Object(), 0)));
+        var cache = Class.forName("dev.xantha.vss.networking.client.ClientLodPresenceCache");
+        var manifest = cache.getDeclaredMethod("sectionManifest", String.class, ResourceKey.class, long.class);
+        manifest.setAccessible(true);
+        long packed = PositionUtil.packPosition(0, 0);
+        assertNotNull(manifest.invoke(null, "evicted", Level.OVERWORLD, packed));
+        assertTrue(VoxyIngestTracker.pendingColumn(0, 0));
+        Field current = field(dev.xantha.vss.networking.client.VSSClientNetworking.class, "requestManager");
+        Object previous = current.get(null);
+        try {
+            current.set(null, manager);
+            dev.xantha.vss.networking.client.VSSClientNetworking.stopClientSessionForWorldShutdown();
+        } finally { current.set(null, previous); }
+        assertNull(manifest.invoke(null, "evicted", Level.OVERWORLD, packed));
+    }
+
     @Test void leavingTheWorldKeepsNothing() throws Throwable {
         for (int x = 0; x < 3; x++) receive(x, STAMP);
         drain();

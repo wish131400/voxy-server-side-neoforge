@@ -21,6 +21,36 @@ public class VoxyIngestBytecodeTest {
 
     @BeforeEach void reset() { VoxyIngestTracker.reset(); }
 
+    @Test void droppingADirectSnapshotCannotBeMistakenForAPendingMapReplacement() throws Throwable {
+        VoxyIngestTracker.resetWorld();
+        try {
+            Object task = new Object();
+            assertTrue(VoxyIngestTracker.runRawIngest(new Object(), -7, 9, () -> {
+                VoxyIngestTracker.submittedSnapshot(task);
+                return true;
+            }));
+            VoxyIngestTracker.discarded(task);
+            assertArrayEquals(new long[] {dev.xantha.vss.common.PositionUtil.packPosition(-7, 9)},
+                    VoxyIngestTracker.evictedColumnsOnceIdle());
+        } finally { VoxyIngestTracker.resetWorld(); }
+    }
+
+    @Test void failedPublicationCannotHideAnUnrelatedEviction() throws Throwable {
+        VoxyIngestTracker.resetWorld();
+        try {
+            Probe p = fixture();
+            assertTrue(p.offer(new Object(), 3));
+            Object section = new Object();
+            assertThrows(IllegalStateException.class, () -> VoxyIngestTracker.runRawIngest(section, 8, 1, () -> {
+                VoxyIngestTracker.submitted(new Object(), section);
+                throw new IllegalStateException("put failed before returning a replaced job");
+            }));
+            p.shutdown();
+            assertTrue(VoxyIngestTracker.lastEviction(dev.xantha.vss.common.PositionUtil.packPosition(3, 0)) > 0);
+            assertEquals(0, VoxyIngestTracker.pendingTasks());
+        } finally { VoxyIngestTracker.resetWorld(); }
+    }
+
     @Test void replacementCompletesTheActualTaskInsteadOfTheStaleQueueNode() throws Throwable {
         Probe p = fixture();
         Object first = new Object(), second = new Object();

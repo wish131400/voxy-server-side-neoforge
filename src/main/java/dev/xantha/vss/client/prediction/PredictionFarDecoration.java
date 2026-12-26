@@ -232,7 +232,9 @@ final class PredictionFarDecoration {
             boolean biomePending = false;
             // Keep terrain-changing features, local modifications, ores and structures on the existing path.
             // Only the biome's visible VEGETAL_DECORATION stage is eligible for distant templates.
+            int ordinal = 0;
             if(features.size()>9) for(var entry:features.get(9)) {
+                int featureIndex = ordinal++;
                 PlacedFeature feature=entry.value();
                 List<Choice> choices=parsed.get(feature);
                 if (choices == null) {
@@ -255,7 +257,8 @@ final class PredictionFarDecoration {
                     audit.add(Map.of("feature",String.valueOf(name),"replaced",!choices.isEmpty(),
                             "choices",choices.size(),"featureType",String.valueOf(BuiltInRegistries.FEATURE.getKey(feature.feature().value().feature()))));
                 }
-                String name=String.valueOf(registry.getKey(feature));
+                var key = registry.getKey(feature);
+                String name = key != null ? key.toString() : "inline/" + names.get(index) + "/9/" + featureIndex;
                 for(var part:choices.stream().collect(java.util.stream.Collectors.partitioningBy(Choice::corner)).values()) {
                     double count=part.stream().mapToDouble(Choice::weight).sum();
                     if(count<=0)continue;
@@ -274,9 +277,9 @@ final class PredictionFarDecoration {
         sampler=model.sampler; context=model.context; proxyEnvironment=model.proxyEnvironment; environmentStep=model.environmentStep;
         replaced=model.replaced; biomeRules=model.biomeRules; parsed=model.parsed;
         // The biomes that share a feature have equal rules for it.
-        var corners=new LinkedHashMap<Long,Rule>();
-        for(var rules:biomeRules.values())for(var rule:rules)if(rule.corner)corners.putIfAbsent(rule.salt,rule);
-        cornerRules=List.copyOf(corners.values());
+        var corners=new LinkedHashSet<Rule>();
+        for(var rules:biomeRules.values())for(var rule:rules)if(rule.corner)corners.add(rule);
+        cornerRules=List.copyOf(corners);
         densities=model.densities;
         selections=model.selections;rotations=model.rotations;projections=model.projections;
         templates=model.templates; audit=model.audit;

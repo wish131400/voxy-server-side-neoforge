@@ -31,8 +31,6 @@ public final class VoxyIngestTracker {
     private static final ConcurrentHashMap<Long, Long> EVICTED = new ConcurrentHashMap<>();
     /** The same for dimensions the client is not in, until {@link #takeColumnsLostElsewhere}. */
     private static final Set<LostColumn> LOST_ELSEWHERE = ConcurrentHashMap.newKeySet();
-    /** True from a submission to the job its map put hands back: that one was replaced by newer data, later ones were evicted. */
-    private static final ThreadLocal<Boolean> REPLACING = new ThreadLocal<>();
     static volatile LongSupplier nanoClock = System::nanoTime;
     private static volatile long generation;
     private static long authorityGeneration, evictions;
@@ -172,7 +170,6 @@ public final class VoxyIngestTracker {
     /** Injected before publication, so even an immediately running worker finds its ticket. */
     public static void submitted(Object task, Object section) {
         published(task);
-        REPLACING.set(Boolean.TRUE);
         RawScope scope = RAW.get();
         if (scope != null) scope.offered = false;
         if (scope == null || scope.ticket.section != section) return;
@@ -187,15 +184,18 @@ public final class VoxyIngestTracker {
 
     /** Only injected at a verified rawIngest0 publication; the native task may contain a copy. */
     public static void submittedSnapshot(Object task) {
-        published(task);
         RawScope scope = RAW.get();
-        if (scope != null) submitted(task, scope.ticket.section);
+        if (scope == null) published(task);
+        else submitted(task, scope.ticket.section);
     }
 
-    /** Replaced/evicted tasks, those of a closed queue and actual worker tasks share the same exact-once settlement. */
-    public static void discarded(Object task) {
-        boolean replaced = REPLACING.get() == Boolean.TRUE;
-        if (replaced) REPLACING.set(Boolean.FALSE);
+    /** Only the previous value returned by pending.put was superseded by another copy. */
+    public static void replaced(Object task) { settleRemoved(task, true); }
+
+    /** A queue eviction or shutdown dropped an accepted section without a replacement. */
+    public static void discarded(Object task) { settleRemoved(task, false); }
+
+    private static void settleRemoved(Object task, boolean replaced) {
         Ticket ticket;
         synchronized (LOCK) {
             ticket = TASKS.get(task);
@@ -257,6 +257,21 @@ public final class VoxyIngestTracker {
             EVICTED.clear();
             scope = new Scope();
             scope.dimension = dimension;
+        }
+    }
+
+    /** Before disconnect, forget any receipt that still lacks a confirmed write. Do not call the cache under LOCK. */
+    public static void visitUnstoredColumns(ResourceKey<Level> fallback, BiConsumer<ResourceKey<Level>, Long> visitor) {
+        Set<LostColumn> missing;
+        synchronized (LOCK) {
+            missing = new java.util.HashSet<>(LOST_ELSEWHERE);
+            for (long column : EVICTED.keySet()) missing.add(new LostColumn(scope.dimension, column));
+            for (Ticket ticket : ACTIVE_TICKETS.keySet())
+                missing.add(new LostColumn(ticket.scope.dimension, ticket.column));
+        }
+        for (LostColumn column : missing) {
+            var dimension = column.dimension != null ? column.dimension : fallback;
+            if (dimension != null) visitor.accept(dimension, column.column);
         }
     }
 

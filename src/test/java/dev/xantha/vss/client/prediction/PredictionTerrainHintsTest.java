@@ -178,7 +178,7 @@ class PredictionTerrainHintsTest {
         assertFalse(PredictionTerrainHints.demandEnabled());
         tick(0);
         assertTrue(PredictionTerrainHints.demandEnabled());
-        PredictionTerrainHints.tick(false, 0, 0, 512);
+        PredictionTerrainHints.tick(false, 0, 0, 512, false, false, packet -> fail());
         assertFalse(PredictionTerrainHints.demandEnabled());
         tick(1);
         PredictionTerrainHints.clear();
@@ -280,7 +280,7 @@ class PredictionTerrainHintsTest {
         PredictionTerrainHints.anticipate(DIM, 512, 512, 4, 16, 3_000_000_001L);
         tick(3_000_000_002L);
         assertEquals(2, sent.size());
-        PredictionTerrainHints.tick(false, 0, 0, 512);
+        PredictionTerrainHints.tick(false, 0, 0, 512, false, false, packet -> fail());
         tick(3_000_000_003L);
         PredictionTerrainHints.accept(DIM, 512, 512, 4, List.of(point(0)), 3_000_000_004L);
         assertNull(PredictionTerrainHints.lookup(DIM, 512, 512, 3_000_000_005L));
@@ -321,7 +321,7 @@ class PredictionTerrainHintsTest {
         PredictionTerrainHints.noteReadMiss(PositionUtil.packPosition(32, 32), 4);
         tick(5);
         assertEquals(2, sent.size());
-        PredictionTerrainHints.tick(false, 0, 0, 512);
+        PredictionTerrainHints.tick(false, 0, 0, 512, false, false, packet -> fail());
         tick(300_000_000L);
         assertEquals(2, sent.size());
     }

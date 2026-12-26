@@ -659,6 +659,7 @@ public final class LodRequestManager {
         if (version <= 0 || version < dirtyColumnTimestamps.get(packed)) return false;
         long currentVersion = columnTimestamps.get(packed);
         if (currentVersion > version) return true;
+        if (lastDimension == null) VoxyIngestTracker.enterDimension(dimension);
         long eviction = VoxyIngestTracker.lastEviction(packed);
         if (currentVersion == version && eviction == 0L) return sameVersionReplay.getAsBoolean();
         if (filteredSession) presenceReporter.removeKnownColumn(dimension, packed);
@@ -697,6 +698,7 @@ public final class LodRequestManager {
             return ColumnProcessingResult.STALE;
         }
 
+        if (lastDimension == null) VoxyIngestTracker.enterDimension(dimension);
         long eviction = VoxyIngestTracker.lastEviction(packed);
         boolean processed;
         try {
@@ -977,6 +979,7 @@ public final class LodRequestManager {
     }
 
     public synchronized void disconnect() {
+        VoxyIngestTracker.visitUnstoredColumns(lastDimension, presenceReporter::removeKnownColumn);
         cacheOnlyReload.clear();
         resetRequestState();
         ClientLodPresenceCache.flush();

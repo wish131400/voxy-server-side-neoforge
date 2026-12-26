@@ -11,7 +11,6 @@ import dev.xantha.vss.networking.VSSNetworking;
 import dev.xantha.vss.networking.payloads.TerrainBatchS2CPayload;
 import dev.xantha.vss.networking.payloads.TerrainDemandC2SPayload;
 import dev.xantha.vss.networking.payloads.TerrainHintS2CPayload;
-import dev.xantha.vss.networking.server.VSSServerNetworking;
 import dev.xantha.vss.networking.server.dirty.DirtyColumnBroadcaster;
 import dev.xantha.vss.networking.server.hints.TerrainBatchSampler.Target;
 import dev.xantha.vss.networking.server.hints.TerrainDemandQueue.Grid;
@@ -39,6 +38,26 @@ import net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator;
 
 /** Server-thread demand scheduling, with global bounded background work and no generation requests. */
 public final class TerrainHintService {
+    /** Installed once by the server runtime, before it starts any sampling workers. */
+    public interface Access {
+        boolean isServerStopping();
+        boolean hintReadPressure();
+        PlayerRequestState terrainHintSession(ServerPlayer player);
+        boolean generatingHintColumn(int x, int z);
+        EncodedColumnData peekHintColumn(int x, int z);
+        EncodedColumnData cachedForMap(MinecraftServer server, ResourceKey<Level> dimension, int x, int z);
+    }
+
+    private static volatile Access runtime;
+
+    public static void bind(Access access) {
+        runtime = java.util.Objects.requireNonNull(access);
+    }
+
+    static Access access() {
+        return java.util.Objects.requireNonNull(runtime, "Terrain hint service has no server runtime");
+    }
+
     private static final TerrainHintIndex INDEX = new TerrainHintIndex();
     private static final TerrainBatchSampler SAMPLER = new TerrainBatchSampler();
     private record Inbox(PlayerRequestState state, TerrainDemandQueue queue) {}
@@ -177,7 +196,7 @@ public final class TerrainHintService {
             return false;
         });
         if ((!interested && pending.isEmpty() && regions.empty()) || !server.isDedicatedServer() || registry.isEmpty() || !enabled(c)
-                || VSSServerNetworking.isServerStopping()) return;
+                || access().isServerStopping()) return;
         if (now - lastCpuTick >= 20) {
             lastCpuTick = now;
             if (java.lang.management.ManagementFactory.getOperatingSystemMXBean()
@@ -211,7 +230,7 @@ public final class TerrainHintService {
             prepare(player, inbox, request, mspt >= 30_000_000L || cpuLoad >= 0.85);
         }
         // Use only idle slots for detached real columns; summary I/O stays on the worker.
-        if (!interested || mspt >= 20_000_000L || cpuLoad >= 0.75 || VSSServerNetworking.hintReadPressure()) return;
+        if (!interested || mspt >= 20_000_000L || cpuLoad >= 0.75 || access().hintReadPressure()) return;
         for (int i = 0; i < 4 && flights.size() + warming.size() < capacity; i++) {
             Entry entry = INDEX.pollWarm();
             if (entry == null) break;
@@ -233,7 +252,7 @@ public final class TerrainHintService {
     }
 
     public static void region(ServerPlayer player, TerrainRegionC2SPayload packet) {
-        var state = VSSServerNetworking.terrainHintSession(player);
+        var state = access().terrainHintSession(player);
         if (state == null || !state.supportsTerrainRegions() || (packet.step() > 64 && !state.supportsWideTerrainRegions())) return;
         var handle = new TerrainRegionJobs.Handle(player.getUUID(), packet.id());
         if (packet.cancel()) { regions.cancel(handle, state); return; }
@@ -287,7 +306,7 @@ public final class TerrainHintService {
     }
 
     public static void demand(ServerPlayer player, TerrainDemandC2SPayload payload) {
-        var state = VSSServerNetworking.terrainHintSession(player);
+        var state = access().terrainHintSession(player);
         if (state == null || !player.serverLevel().getServer().isDedicatedServer()
                 || !Level.OVERWORLD.location().equals(payload.dimension()) || !enabled(VSSServerConfig.CONFIG)
                 || !supported(player, state)) return;
@@ -366,7 +385,7 @@ public final class TerrainHintService {
         long before = regions.accepted + regions.rejected;
         try {
             var c = VSSServerConfig.CONFIG;
-            if (!server.isDedicatedServer() || registry.isEmpty() || !enabled(c) || VSSServerNetworking.isServerStopping()) return 0;
+            if (!server.isDedicatedServer() || registry.isEmpty() || !enabled(c) || access().isServerStopping()) return 0;
             regions.checkDelivery(sub -> {
                 int ack = sub.acknowledged || sub.job.result != null ? 0
                         : TerrainRegionS2CPayload.ack(sub.handle.id(), true).wireBudget();
@@ -409,7 +428,7 @@ public final class TerrainHintService {
     private static void flushIdle(MinecraftServer server, PlayerRequestRegistry registry, BandwidthLimiter total, int slots) {
         var c = VSSServerConfig.CONFIG;
         if (sent.isEmpty() && deliveries.isEmpty() && regions.empty()) return;
-        if (!server.isDedicatedServer() || registry.isEmpty() || !enabled(c) || VSSServerNetworking.isServerStopping()) return;
+        if (!server.isDedicatedServer() || registry.isEmpty() || !enabled(c) || access().isServerStopping()) return;
         long limit = c.totalBandwidthBytesPerSecond();
         if ((nextSend != 0 && System.nanoTime() - nextSend < 0) || !total.canSend(limit)
                 || !spare(total.availableBytes(), Long.MAX_VALUE, 0, server.getAverageTickTimeNanos(), c.generationPauseAboveMspt)) return;
@@ -514,7 +533,7 @@ public final class TerrainHintService {
         if (dirty > e.version || e.failed || INDEX.preview(k) != e) return false;
         var c = VSSServerConfig.CONFIG;
         return !e.needsNoise() || (dirty == 0 && c.enableMissingTerrainHints && c.enableChunkGeneration
-                && !VSSServerNetworking.generatingHintColumn(k.x(), k.z())
+                && !access().generatingHintColumn(k.x(), k.z())
                 && player.serverLevel().getChunkSource().getChunkNow(k.x(), k.z()) == null);
     }
 
@@ -542,7 +561,7 @@ public final class TerrainHintService {
         }
         // A live read blocks additional disk work, not cached points, resident summaries
         // or confirmed-absent noise samples. The worker checks again before each read.
-        boolean readPressure = VSSServerNetworking.hintReadPressure();
+        boolean readPressure = access().hintReadPressure();
         var targets = new ArrayList<Target>();
         long unknown = 0;
         for (long bits = request.mask; bits != 0; bits &= bits - 1) {
@@ -552,7 +571,7 @@ public final class TerrainHintService {
             var k = new Key(Level.OVERWORLD, x >> 4, z >> 4);
             var e = INDEX.get(k);
             if (e == null) {
-                var data = VSSServerNetworking.peekHintColumn(k.x(), k.z());
+                var data = access().peekHintColumn(k.x(), k.z());
                 if (data != null) {
                     INDEX.observe(k, data.columnStamp(), false, data);
                     e = INDEX.get(k);

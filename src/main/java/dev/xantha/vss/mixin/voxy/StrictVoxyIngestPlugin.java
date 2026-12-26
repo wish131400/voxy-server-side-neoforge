@@ -124,7 +124,7 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
             if (writer != worker) writer.maxStack += 2;
         }
         if (pending) {
-            after(enqueue, publish, "discarded");
+            after(enqueue, publish, "replaced");
             for (var remove : calls(enqueue, MAP, "remove", REMOVE)) after(enqueue, remove, "discarded");
             after(worker, calls(worker, MAP, "remove", REMOVE).get(0), "workerTask");
             reportJobsDroppedOnShutdown(node, task);

@@ -53,7 +53,7 @@ record PredictionCacheStorage(Path base, Path legacyBase) {
     private static Path serverDirectory(Path root, String scope, String address) {
         String hash = digest(scope.getBytes(StandardCharsets.UTF_8));
         Path old = root.resolve(hash);
-        String endpoint = dev.xantha.vss.networking.client.ClientConnectionIdentity.storageDirectoryName(address, false);
+        String endpoint = dev.xantha.vss.common.ServerEndpoint.sanitize(address);
         String name;
         if (scope.startsWith("vss:") && scope.substring(4).matches("[a-z0-9_-]{1,96}")) {
             name = "vss-" + scope.substring(4) + "-" + (endpoint == null ? "UNKNOWN" : endpoint);
