@@ -752,6 +752,8 @@ public final class FarPlayerClientRenderer {
         }
 
         private Vec3 renderedSeat() {
+            Vec3 shipSeat = DynamicRenderer.shipSeat(uuid);
+            if (shipSeat != null) return shipSeat;
             if (vehicles.isEmpty() || lastEntry == null || lastEntry.vehicles() == null) return null;
             for (int i = 0; i < vehicles.size() && i < lastEntry.vehicles().length; i++) {
                 FarPlayersS2CPayload.VehicleSnapshot mount = lastEntry.vehicles()[i];

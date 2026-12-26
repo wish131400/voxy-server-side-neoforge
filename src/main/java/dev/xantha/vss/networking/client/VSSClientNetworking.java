@@ -775,7 +775,8 @@ public final class VSSClientNetworking {
             clientCaps |= VSSConstants.CAPABILITY_ZSTD_COLUMNS;
         }
         if (VSSClientConfig.CONFIG.farDynamicRendering) clientCaps |= VSSConstants.CAPABILITY_DYNAMIC
-                | VSSConstants.CAPABILITY_WARFARE_REUSE | VSSConstants.CAPABILITY_LOCAL_TURRET;
+                | VSSConstants.CAPABILITY_WARFARE_REUSE | VSSConstants.CAPABILITY_LOCAL_TURRET
+                | VSSConstants.CAPABILITY_SABLE_DETAIL;
         return clientCaps;
     }
 

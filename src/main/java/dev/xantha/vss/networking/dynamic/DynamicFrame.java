@@ -19,11 +19,19 @@ public record DynamicFrame(ResourceLocation dimension, int flags, List<Item> ite
     @Override public Type<DynamicFrame> type() { return TYPE; }
 
     public static final int BLAST = 1, VEHICLE = 2, SHELL = 3, MISSILE = 4, SHIP = 5, REMOVE = 6, MOTION = 7, LOCAL_TURRET = 8;
-    public static final int REUSE = 512;
+    public static final int REUSE = 512, SABLE_DETAIL = 1024;
     public static final int MAX_ITEMS = 512, MAX_BYTES = 49152;
 
-    public record Section(int x, int y, int z, int[] cells) {}
-    public record Ship(Vec3 pivot, Vec3 scale, float qx, float qy, float qz, float qw, Section patch) {}
+    public record Section(int x, int y, int z, int[] cells, SableDetail.Mesh mesh) {
+        public Section(int x, int y, int z, int[] cells) { this(x, y, z, cells, null); }
+        public Section coarse() { return mesh == null ? this : new Section(x, y, z, cells); }
+    }
+    public record Ship(Vec3 pivot, Vec3 scale, float qx, float qy, float qz, float qw, Section patch,
+                       SableDetail.Motion parts) {
+        public Ship(Vec3 pivot, Vec3 scale, float qx, float qy, float qz, float qw, Section patch) {
+            this(pivot, scale, qx, qy, qz, qw, patch, SableDetail.Motion.EMPTY);
+        }
+    }
     public record Item(int kind, UUID key, int id, ResourceLocation type, Vec3 position,
                        float yaw, float pitch, float roll, float turret, float barrel, Ship ship, VehicleMotion motion) {
         public Item(int kind, UUID key, int id, ResourceLocation type, Vec3 position,
@@ -40,7 +48,8 @@ public record DynamicFrame(ResourceLocation dimension, int flags, List<Item> ite
             if (kind == LOCAL_TURRET) return 29;
             if (kind == MOTION) return 29;
             return 80 + (type == null ? 0 : type.toString().length()) + (ship == null ? 0 :
-                    84 + (ship.patch == null ? 0 : 4 * ship.patch.cells.length));
+                    84 + ship.parts.cost() + (ship.patch == null ? 0 : 4 * ship.patch.cells.length
+                    + (ship.patch.mesh == null ? 0 : ship.patch.mesh.cost())));
         }
     }
 
@@ -76,6 +85,7 @@ public record DynamicFrame(ResourceLocation dimension, int flags, List<Item> ite
                     b.writeVarInt(p.cells.length);
                     for (int color : p.cells) b.writeInt(color);
                 }
+                if ((frame.flags & SABLE_DETAIL) != 0) SableDetail.write(b, s.parts, p == null ? null : p.mesh);
             }
         }
     }
@@ -83,7 +93,7 @@ public record DynamicFrame(ResourceLocation dimension, int flags, List<Item> ite
     public static DynamicFrame decode(FriendlyByteBuf b) {
         if (b.readableBytes() > MAX_BYTES) throw new IllegalArgumentException("dynamic frame size");
         ResourceLocation dimension = b.readResourceLocation();
-        int flags = bounded(b.readVarInt(), REUSE | 511);
+        int flags = bounded(b.readVarInt(), SABLE_DETAIL | REUSE | 511);
         int count = bounded(b.readVarInt(), MAX_ITEMS);
         List<Item> items = new ArrayList<>(count);
         for (int j = 0; j < count; j++) {
@@ -117,7 +127,16 @@ public record DynamicFrame(ResourceLocation dimension, int flags, List<Item> ite
                     for (int i = 0; i < cells.length; i++) cells[i] = b.readInt();
                     patch = new Section(sx, sy, sz, cells);
                 }
-                ship = new Ship(pivot, scale, x, y, z, w, patch);
+                SableDetail.Motion parts = SableDetail.Motion.EMPTY;
+                if ((flags & SABLE_DETAIL) != 0) {
+                    parts = SableDetail.readMotion(b);
+                    SableDetail.Mesh mesh = SableDetail.readMesh(b);
+                    if (mesh != null) {
+                        if (patch == null || patch.cells.length == 0) throw new IllegalArgumentException("orphan Sable detail");
+                        patch = new Section(patch.x, patch.y, patch.z, patch.cells, mesh);
+                    }
+                }
+                ship = new Ship(pivot, scale, x, y, z, w, patch, parts);
             }
             items.add(new Item(kind, key, id, type, pos, yaw, pitch, roll, turret, barrel, ship));
         }

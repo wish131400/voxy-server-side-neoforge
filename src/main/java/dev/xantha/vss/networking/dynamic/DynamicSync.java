@@ -25,7 +25,7 @@ public final class DynamicSync {
     private static final Map<ServerLevel, Scene> SCENES = new IdentityHashMap<>();
     private static final Map<UUID, Viewer> VIEWERS = new HashMap<>();
     private static long frames, bytes, dropped, blasts, sentBlasts, shipsSent, vehiclesSent, trailsSent;
-    private static long motionUpdates, reusedVehicles, reusedMissiles;
+    private static long motionUpdates, reusedVehicles, reusedMissiles, shipMeshes, shipSpins;
     private static int cursor;
     private static boolean wasEnabled;
 
@@ -53,7 +53,13 @@ public final class DynamicSync {
                 Entity e = target.entity;
                 grid.computeIfAbsent(bucket(e.getBlockX() >> 9, e.getBlockZ() >> 9), k -> new ArrayList<>()).add(target);
             }
-            ships = c.farSableSyncEnabled ? sable.sample(level, c.farSableMaxVisible, range) : List.of();
+            if (!c.farSableSyncEnabled) clearShips();
+            else ships = sable.sample(level, c.farSableMaxVisible, range);
+        }
+
+        void clearShips() {
+            ships = List.of();
+            sable.clear();
         }
     }
 
@@ -65,11 +71,12 @@ public final class DynamicSync {
         final ServerLevel level;
         final Map<UUID, Sent> sent = new LinkedHashMap<>();
         final Map<UUID, Map<BlockPos, Section>> patches = new HashMap<>();
+        final Set<UUID> detailedShips = new HashSet<>();
         final Set<Integer> received = new HashSet<>();
         final Map<UUID, VehicleMotion> motion = new HashMap<>();
         final Set<UUID> suppressed = new HashSet<>();
         final Map<UUID, Sent> localTurrets = new HashMap<>();
-        boolean reuse, localTurret;
+        boolean reuse, localTurret, detail;
         int tick, credit, receiptTick = Integer.MIN_VALUE;
         long lastBlast;
         Viewer(ServerPlayer p, int time) {
@@ -139,7 +146,7 @@ public final class DynamicSync {
         SCENES.clear();
         wasEnabled = false;
         VIEWERS.clear();
-        motionUpdates = reusedVehicles = reusedMissiles = 0;
+        motionUpdates = reusedVehicles = reusedMissiles = shipMeshes = shipSpins = 0;
         frames = bytes = dropped = blasts = sentBlasts = shipsSent = vehiclesSent = trailsSent = cursor = 0;
     }
 
@@ -149,6 +156,7 @@ public final class DynamicSync {
                 + " explosions=" + blasts + " delivered=" + sentBlasts + " frames=" + frames
                 + " shipUpdates=" + shipsSent + " vehicleUpdates=" + vehiclesSent + " trailUpdates=" + trailsSent
                 + " motionUpdates=" + motionUpdates + " reusedVehicles=" + reusedVehicles + " reusedMissiles=" + reusedMissiles
+                + " shipMeshes=" + shipMeshes + " shipSpins=" + shipSpins
                 + " estimatedBytes=" + bytes + " dropped=" + dropped + " sableErrors="
                 + SCENES.values().stream().mapToLong(s -> s.sable.failures).sum();
     }
@@ -159,7 +167,7 @@ public final class DynamicSync {
         VSSServerConfig c = VSSServerConfig.CONFIG;
         if (!c.enabled || !c.farDynamicSyncEnabled) {
             if (!wasEnabled) return 0;
-            SCENES.values().forEach(s -> s.pending.clear());
+            SCENES.values().forEach(s -> { s.pending.clear(); s.clearShips(); });
             int resets = 0;
             var viewers = VIEWERS.values().iterator();
             while (viewers.hasNext() && resets < slots) {
@@ -184,6 +192,7 @@ public final class DynamicSync {
         wasEnabled = true;
         SCENES.keySet().removeIf(l -> server.getLevel(l.dimension()) != l);
         for (Scene s : SCENES.values()) {
+            if (!c.farSableSyncEnabled || s.sampled != Integer.MIN_VALUE && tick - s.sampled > 120) s.clearShips();
             while (!s.pending.isEmpty() && tick - s.pending.peek().tick > 8) s.pending.remove();
         }
         VIEWERS.entrySet().removeIf(entry -> {
@@ -206,6 +215,7 @@ public final class DynamicSync {
             v.credit = DynamicRules.allowance(c.farDynamicBandwidthMbps, tick - v.tick, v.credit);
             v.tick = tick;
             v.reuse = state.supportsWarfareReuse() && p.connection.hasChannel(WarfareReceipt.TYPE);
+            v.detail = state.supportsSableDetail();
             v.localTurret = v.reuse && state.supportsLocalTurret();
             if (!v.reuse || tick - v.receiptTick > 24) v.received.clear();
             if (scene.pending.isEmpty() && scene.grid.isEmpty() && scene.ships.isEmpty() && v.sent.isEmpty()) continue;
@@ -216,14 +226,18 @@ public final class DynamicSync {
             if (batch.items.isEmpty()) continue;
             Runnable release = state.sendWindow().acquire(batch.cost);
             if (release == null) continue;
-            int flags = (v.reuse ? REUSE : 0) | (c.farExplosionMaxVisible << 2) | (c.farVehicleInterpolation ? 1 : 0) | (c.farExplosionSmokeEnabled ? 2 : 0);
+            int flags = (v.detail ? SABLE_DETAIL : 0) | (v.reuse ? REUSE : 0) | (c.farExplosionMaxVisible << 2) | (c.farVehicleInterpolation ? 1 : 0) | (c.farExplosionSmokeEnabled ? 2 : 0);
             VSSNetworking.sendQueuedToPlayer(p, new DynamicFrame(batch.dimension, flags, batch.items), release);
             total.recordSend(batch.cost);
             state.recordSend(batch.cost);
             bytes += batch.cost;
             frames++;
             for (Item item : batch.items) switch (item.kind()) {
-                case SHIP -> shipsSent++;
+                case SHIP -> {
+                    shipsSent++;
+                    if (item.ship().patch() != null && item.ship().patch().mesh() != null) shipMeshes++;
+                    shipSpins += item.ship().parts().spins().size();
+                }
                 case VEHICLE -> vehiclesSent++;
                 case MOTION, LOCAL_TURRET -> motionUpdates++;
                 case SHELL, MISSILE -> trailsSent++;
@@ -338,40 +352,79 @@ public final class DynamicSync {
         for (SableBridge.Model model : s.ships) {
             Item pose = model.pose();
             double distance = p.position().distanceToSqr(pose.position());
-            if (distance > max || model.tracking().contains(p.getUUID())) continue;
+            if (!SableBridge.needsProxy(model.tracking(), p.getUUID(), distance, max)) continue;
             UUID id = pose.key();
             visible.add(id);
             Map<BlockPos, Section> known = v.patches.computeIfAbsent(id, k -> new LinkedHashMap<>());
-            Section patch = null;
-            for (BlockPos key : known.keySet()) if (!model.sections().containsKey(key)) {
-                patch = new Section(key.getX(), key.getY(), key.getZ(), new int[0]);
-                break;
+            boolean before = v.detailedShips.contains(id);
+            boolean detail = v.detail && SableDetail.withinRange(distance, before);
+            if (before != detail) {
+                if (detail) v.detailedShips.add(id);
+                else v.detailedShips.remove(id);
+                // Keep keys until deletion is delivered. Force replacement on a representation change.
+                known.replaceAll((key, value) -> null);
             }
-            if (patch == null) for (var entry : model.sections().entrySet()) {
-                if (entry.getValue() != known.get(entry.getKey())) { patch = entry.getValue(); break; }
-            }
+            Section patch = nextPatch(known, model.sections());
             Sent old = v.sent.get(id);
-            if (patch == null && old != null && tick - old.tick < (pose.equals(old.item) ? 40 : DynamicRules.interval(distance))) continue;
-            Ship a = pose.ship();
+            var parts = detail ? pose.ship().parts() : SableDetail.Motion.EMPTY;
+            Item base = shipItem(pose, parts, null);
+            boolean moving = parts.spins().stream().anyMatch(spin -> spin.degreesPerTick() != 0);
+            if (patch == null && old != null && tick - old.tick <
+                    (!moving && base.equals(old.item) ? 40 : DynamicRules.interval(distance))) continue;
             Section delta = patch;
-            Item item = new Item(SHIP, id, 0, null, pose.position(), 0, 0, 0, 0, 0,
-                    new Ship(a.pivot(), a.scale(), a.qx(), a.qy(), a.qz(), a.qw(), delta));
+            Item item = shipItem(pose, parts, !detail && patch != null ? patch.coarse() : patch);
+            // Preserve pose updates when a patch will not fit. Never acknowledge an unsent patch.
+            if (patch != null && item.cost() + b.cost > b.limit) {
+                if (old != null && tick - old.tick < DynamicRules.interval(distance)) continue;
+                if (item.cost() + 128 > Math.max(4096, (int)(c.farDynamicBandwidthMbps * 12500))
+                        && patch.mesh() != null) {
+                    item = shipItem(pose, parts, patch.coarse());
+                }
+                if (item.cost() + b.cost > b.limit) {
+                    // Allow credit to accumulate for the first section instead of spending it on invisible poses.
+                    if (known.isEmpty() || old != null && tick - old.tick < 10) continue;
+                    item = base;
+                    delta = null;
+                }
+            }
+            Section delivered = delta;
             b.add(item, () -> {
-                v.sent.put(id, new Sent(pose, tick));
-                if (delta == null) return;
-                BlockPos key = new BlockPos(delta.x(), delta.y(), delta.z());
-                if (delta.cells().length == 0) known.remove(key);
-                else known.put(key, delta);
+                v.sent.put(id, new Sent(base, tick));
+                if (delivered == null) return;
+                BlockPos key = new BlockPos(delivered.x(), delivered.y(), delivered.z());
+                if (delivered.cells().length == 0) known.remove(key);
+                else known.put(key, delivered);
             });
         }
-        v.patches.keySet().retainAll(visible);
+        // Native tracking can end again before a bandwidth-limited REMOVE is queued.
+        // Retain delivered sections until the commit so missing blocks can still be deleted.
+        v.patches.keySet().removeIf(id -> !visible.contains(id) && !v.sent.containsKey(id));
+        v.detailedShips.retainAll(v.patches.keySet());
         for (UUID id : v.sent.keySet()) if (!visible.contains(id))
             b.add(new Item(REMOVE, id, 0, null, Vec3.ZERO, 0, 0, 0, 0, 0, null), () -> {
                 Sent removed = v.sent.remove(id);
                 if (removed.item.kind() != SHIP) v.received.remove(removed.item.id());
+                else {
+                    v.patches.remove(id);
+                    v.detailedShips.remove(id);
+                }
                 v.suppressed.remove(id);
                 v.motion.remove(id);
             });
+    }
+
+    static Section nextPatch(Map<BlockPos, Section> known, Map<BlockPos, Section> live) {
+        for (BlockPos key : known.keySet()) if (!live.containsKey(key))
+            return new Section(key.getX(), key.getY(), key.getZ(), new int[0]);
+        for (var entry : live.entrySet())
+            if (entry.getValue() != known.get(entry.getKey())) return entry.getValue();
+        return null;
+    }
+
+    private static Item shipItem(Item pose, SableDetail.Motion parts, Section patch) {
+        Ship a = pose.ship();
+        return new Item(SHIP, pose.key(), 0, null, pose.position(), 0, 0, 0, 0, 0,
+                new Ship(a.pivot(), a.scale(), a.qx(), a.qy(), a.qz(), a.qw(), patch, parts));
     }
 
     private static void localTurret(Viewer v, Batch b, Scene scene, Entity e, int tick) {

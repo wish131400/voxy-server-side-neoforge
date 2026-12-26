@@ -6,6 +6,7 @@ public final class VSSConstants {
     public static final String MOD_ID = "vss";
     public static final int PROTOCOL_VERSION = 62;
 
+    public static final int CAPABILITY_SABLE_DETAIL = 1 << 14;
     public static final int CAPABILITY_LOCAL_TURRET = 1 << 13;
     public static final int CAPABILITY_WARFARE_REUSE = 1 << 12;
     public static final int CAPABILITY_DYNAMIC = 1 << 11;

@@ -38,6 +38,10 @@ public final class PlayerRequestState {
     private long priorityBytesSent;
     private int clientCapabilities;
 
+    public synchronized boolean supportsSableDetail() {
+        return (clientCapabilities & VSSConstants.CAPABILITY_SABLE_DETAIL) != 0;
+    }
+
     public synchronized boolean supportsLocalTurret() {
         return (clientCapabilities & VSSConstants.CAPABILITY_LOCAL_TURRET) != 0;
     }

@@ -29,6 +29,9 @@ public final class DynamicRenderer {
     private static final Deque<Flash> flashes = new ArrayDeque<>();
     private static ClientLevel world;
     private static long meshBytes;
+    private static final Map<UUID, Vec3> shipSeats = new HashMap<>();
+
+    static Vec3 shipSeat(UUID id) { return shipSeats.get(id); }
     private static boolean reported;
     private static boolean shipReported, vehicleReported, trailReported;
 
@@ -106,7 +109,7 @@ public final class DynamicRenderer {
 
     private record Flash(Item item, long start, boolean smoke) {}
     private static final class Track {
-        final Map<BlockPos, int[]> mesh = new LinkedHashMap<>();
+        final Map<BlockPos, SableModel> mesh = new LinkedHashMap<>();
         Item previous, current;
         long start, duration;
         Entity proxy;
@@ -163,18 +166,19 @@ public final class DynamicRenderer {
             if (item.ship() == null || item.ship().patch() == null) return;
             Section patch = item.ship().patch();
             BlockPos key = new BlockPos(patch.x(), patch.y(), patch.z());
-            int[] old = mesh.remove(key);
-            if (old != null) meshBytes -= old.length * 4L + 96;
-            long cost = patch.cells().length * 4L + 96;
+            SableModel old = mesh.remove(key);
+            if (old != null) meshBytes -= old.bytes;
             long cap = Mth.clamp(VSSClientConfig.CONFIG.farSableMeshCacheMB, 1, 256) * 1048576L;
-            if (patch.cells().length > 0 && mesh.size() < 256 && meshBytes + cost <= cap) {
-                meshBytes += cost;
-                mesh.put(key, patch.cells());
+            if (patch.cells().length > 0 && mesh.size() < 256) {
+                var model = new SableModel(patch, cap - meshBytes);
+                if (model.bytes + meshBytes > cap) return;
+                meshBytes += model.bytes;
+                mesh.put(key, model);
             }
         }
 
         void release() {
-            for (int[] a : mesh.values()) meshBytes -= a.length * 4L + 96;
+            for (SableModel model : mesh.values()) meshBytes -= model.bytes;
             mesh.clear();
             proxy = null;
         }
@@ -191,6 +195,7 @@ public final class DynamicRenderer {
         flashes.clear();
         world = null;
         meshBytes = 0;
+        shipSeats.clear();
         reported = shipReported = vehicleReported = trailReported = false;
     }
 
@@ -208,7 +213,7 @@ public final class DynamicRenderer {
                 continue;
             }
             if (i.kind() == BLAST) {
-                while (flashes.size() >= Mth.clamp((frame.flags() & ~REUSE) >> 2, 1, 64)) flashes.removeFirst();
+                while (flashes.size() >= Mth.clamp((frame.flags() & 511) >> 2, 1, 64)) flashes.removeFirst();
                 flashes.addLast(new Flash(i, now, (frame.flags() & 2) != 0));
             } else if (i.kind() == REMOVE) {
                 Track t = tracks.remove(i.key());
@@ -227,6 +232,7 @@ public final class DynamicRenderer {
     }
 
     public static void render(RenderLevelStageEvent event) {
+        shipSeats.clear();
         if (world == null) return;
         Minecraft mc = Minecraft.getInstance();
         if (world != mc.level || !VSSClientConfig.CONFIG.farDynamicRendering) { reset(); return; }
@@ -254,6 +260,7 @@ public final class DynamicRenderer {
         int quality = Mth.clamp(VSSClientConfig.CONFIG.farDynamicQuality, 0, 2);
         if (VSSClientConfig.CONFIG.farDynamicAdaptiveQuality && mc.getFps() < 40) quality = 0;
         int cubes = 2048 << quality;
+        int detailed = 384 << quality;
         var iterator = tracks.values().iterator();
         while (iterator.hasNext()) {
             Track t = iterator.next();
@@ -282,9 +289,14 @@ public final class DynamicRenderer {
                 try {
                     stack.translate(pos.x, pos.y, pos.z);
                     Ship ship = i.ship();
-                    stack.mulPose(rotation(t.previous.ship()).slerp(rotation(ship), a));
+                    Quaternionf orientation = rotation(t.previous.ship()).slerp(rotation(ship), a);
+                    stack.mulPose(orientation);
                     stack.scale((float)ship.scale().x, (float)ship.scale().y, (float)ship.scale().z);
-                    VertexConsumer out = buffers.getBuffer(RenderType.debugQuads());
+                    if (!t.mesh.isEmpty()) for (var rider : ship.parts().riders()) {
+                        var local = rider.offset().toVector3f();
+                        orientation.transform(local);
+                        shipSeats.put(rider.id(), absolute.add(local.x, local.y, local.z));
+                    }
                     if (!shipReported && !t.mesh.isEmpty()) {
                         shipReported = true;
                         VSSLogger.info("VSS dynamic structure rendering at distance " + (int)pos.length());
@@ -293,7 +305,18 @@ public final class DynamicRenderer {
                         if (cubes <= 0) break;
                         BlockPos origin = entry.getKey();
                         Vec3 base = Vec3.atLowerCornerOf(origin).subtract(ship.pivot());
-                        for (int cell : entry.getValue()) {
+                        SableModel model = entry.getValue();
+                        if (detailed > 0) {
+                            int used = model.draw(stack, buffers, base, ship.pivot(), ship.parts(),
+                                    now - t.start, Math.min(detailed, cubes));
+                            if (used > 0) {
+                                detailed -= used;
+                                cubes -= used;
+                                continue;
+                            }
+                        }
+                        VertexConsumer out = buffers.getBuffer(RenderType.debugQuads());
+                        for (int cell : model.coarse) {
                             if (cubes-- <= 0) break;
                             int k = cell >>> 16;
                             int rgb = (cell & 0xf800) << 8 | (cell & 0x7e0) << 5 | (cell & 31) << 3;

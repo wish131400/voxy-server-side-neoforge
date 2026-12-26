@@ -73,6 +73,18 @@ VSS 真实远景和预测远景的距离设置统一使用区块，最大半径�
 
 预测总开关与暂停加载的区别见 [预测与远景](prediction.md)，缓存位置见 [缓存与排错](cache-and-troubleshooting.md)。
 
+## 航空学与 Sable 远景（NeoForge 1.21.1）
+
+航空学载具由 Sable 原生同步结构和运动。已检查的 Sable 1.x 和 2.x 版本默认按三维距离追踪 320 格，实际以服务端的 `sub_level_tracking_range` 和追踪名单为准。VSS 只为尚未被 Sable 同步的观察者补充远景，不会扩大原生追踪范围或强制加载区块。观察者和驾驶员可以同时看到不同精度的同一架飞机。
+
+安装时按航空学自身的依赖要求搭配版本。例如航空学 1.0.2 可配 Sable 1.0.4 和 Create 6.0.9，航空学 1.3.x 需要 Sable 2.x 和 Create 6.0.10 起的兼容版本。VSS 会自动选择可用的座位查询接口，无需手动切换兼容模式。
+
+服务端开启 `farDynamicSyncEnabled` 和 `farSableSyncEnabled`，客户端开启 `farDynamicRendering`。三项默认开启。双方都支持精细结构时，进入 768 格范围后，VSS 可按客户端资源包绘制机身方块、木制和安山岩螺旋桨、轴承带动的方块、普通齿轮和传动轴。开启 `farPlayerSyncEnabled` 后，远景玩家可以跟随载具座位移动。
+
+离开 Sable 原生追踪范围时，VSS 会分段补齐机身，交接时可能短暂闪烁。从近处向外移动时，超过 832 格才切回色块，避免在边界来回切换。旧客户端、过密的结构分段或渲染预算不足时会使用简化显示。每架载具最多同步 32 个运动部件和 16 个玩家座位。智能桨的桨叶和变距动画、特殊方块实体及嵌套机械结构的显示可能与近处不同。
+
+管理员可以通过 `/vss dynamic stats` 检查 `shipMeshes` 和 `shipSpins`。两者分别累计发出的精细结构分段和旋转部件采样次数。转动时通常只增加后者，计数本身不能证明观察者已经看到动画。
+
 ## 卓越前线远景
 
 服务端开启 `farDynamicSyncEnabled`、`farSuperbWarfareSyncEnabled` 和 `farVehicleSyncEnabled`，客户端开启 `farDynamicRendering` 后，支持复用的双端会自动按观察者确认卓越的载具和导弹数据。卓越只同步数据时，VSS 负责显示载具。卓越也负责远景绘制时，VSS 补充轮角和旋翼角。没有实际轮角输入的空车按前后位移估算滚动，侧滑和原地转向可能与真实驾驶有差别。
