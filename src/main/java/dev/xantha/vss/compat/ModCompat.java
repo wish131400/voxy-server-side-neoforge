@@ -44,6 +44,11 @@ public final class ModCompat {
         return voxyLoaded;
     }
 
+    /** False while Voxy is switched off in its settings, when it refuses every column. True if that cannot be read. */
+    public static boolean isVoxyIngestAvailable() {
+        return VoxyCompat.isIngestAvailable();
+    }
+
     public static boolean isXaeroMapBridgeActive() {
         return XaeroMapCompat.isActive();
     }
