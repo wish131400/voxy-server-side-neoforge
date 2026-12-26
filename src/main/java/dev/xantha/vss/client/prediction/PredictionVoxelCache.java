@@ -53,6 +53,9 @@ final class PredictionVoxelCache {
     private static final int MAX_STATES = 262_144, MAX_RUNS = 1_048_576;
     private static long tagGeneration = -1;
     private static byte[] tags;
+    private static final Set<PredictionDiskCache> RENUMBERED = Collections.newSetFromMap(new WeakHashMap<>());
+    // First half of the 32-byte catalog field. The second half holds the feature numbering.
+    private static final int TEMPLATE_BYTES = 16;
 
     // Only built-in routes binding BOTH full content digests can replace a transport fingerprint.
     static final java.util.regex.Pattern CONTENT_ROUTE = java.util.regex.Pattern.compile(
@@ -128,6 +131,30 @@ final class PredictionVoxelCache {
                     });
             return hash.digest();
         } catch (java.security.NoSuchAlgorithmException impossible) { throw new AssertionError(impossible); }
+    }
+
+    /**
+     * Client: the catalog field of the records that contain plants. A change of the numbering alone can be told from one
+     * of the templates, because only then does the terrain in a voxel record stay in use.
+     * @param catalog SHA-256 of the template catalog in hex, or null without one
+     * @param numbering SHA-256 of the server's feature numbering in hex, or null when the client sorts for itself
+     * @return 64 hex digits: the catalog itself without a numbering. Null when there is neither
+     */
+    static String plantIdentity(String catalog, String numbering) {
+        if (numbering == null) return catalog;
+        int digits = 2 * TEMPLATE_BYTES;
+        return (catalog == null ? "0".repeat(digits) : catalog.substring(0, digits)) + numbering.substring(0, 64 - digits);
+    }
+
+    private static byte[] templateHalf(byte[] catalog) {
+        return catalog == null ? new byte[TEMPLATE_BYTES] : Arrays.copyOf(catalog, TEMPLATE_BYTES);
+    }
+
+    /** A server may number its features differently each time it starts, so this is no fault: one line for each opened cache. */
+    private static void reportRenumbered(PredictionDiskCache disk, PredictionTileKey key) {
+        synchronized (RENUMBERED) { if (!RENUMBERED.add(disk)) return; }
+        dev.xantha.vss.common.VSSLogger.info("VSS keeps the saved distant terrain and plants it again, because the numbers of the server's features changed: dimension="
+                + key.dimension().location());
     }
 
     /** Compare live immutable publications without serializing or retaining retired payloads. */
@@ -333,7 +360,9 @@ final class PredictionVoxelCache {
         if (storedSettings != settings && !legacyPreview) throw new Incompatible("voxel settings changed", true);
         if (!Arrays.equals(identity, in.readNBytes(32))) throw new Incompatible("voxel world or tag identity changed", false);
         byte[] storedCatalog = in.readBoolean() ? in.readNBytes(32) : null;
-        if (!Arrays.equals(catalog, storedCatalog)) throw new Incompatible("voxel template catalog changed", false);
+        boolean renumbered = !Arrays.equals(catalog, storedCatalog);
+        if (renumbered && !Arrays.equals(templateHalf(catalog), templateHalf(storedCatalog)))
+            throw new Incompatible("voxel template catalog changed", false);
         // Hash the canonical body while decoding it. Settings, world identity and catalog
         // are separate write namespaces, so their canonical prefix contains zeroes.
         MessageDigest digest;
@@ -416,6 +445,12 @@ final class PredictionVoxelCache {
         // and ground-cover fixes still require rebuilding all older decorations.
         if (templates && version < TEMPLATE_VERSION && (cities > 0 || version < TEMPLATE_VERSION - 1))
             return data.forMode(false);
+        // Templates are scattered without the numbers. Of other records the structure prefix, terrain and refinement
+        // progress stay; the samples never hold anything a plant left.
+        if (renumbered && !templates) {
+            if (complete || features > cities) reportRenumbered(disk, key);
+            return new Data(terrainOnly(tile),heights,ground,samples,bounds,null,refinement);
+        }
         int canonicalSampleVersion = disk.mappings() != null ? 6
                 : Arrays.stream(samples).anyMatch(sample -> sample.volume() != null) ? 3 : 2;
         // Version 10 and legacy numeric palettes need normalization once. Modern

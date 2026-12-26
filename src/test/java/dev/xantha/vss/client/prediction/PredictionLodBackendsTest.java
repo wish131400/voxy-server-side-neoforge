@@ -120,6 +120,17 @@ class PredictionLodBackendsTest {
         assertNotEquals(storage.directory(a), storage.directory(PredictionLodBackends.open(context(generator(1, 100)))));
         a.close(); b.close(); c.close();
     }
+    @Test void theServersFeatureOrderDoesNotMoveAProvidersCache() {
+        PredictionLodBackends.register("example:lod", 1, 5, ignored -> (x, z, step) -> sample(120));
+        var storage = new PredictionCacheStorage(cache, null);
+        var directories = new java.util.HashSet<Path>();
+        for (String order : new String[] {"[]", "[[\"test:a\",\"test:b\"]]", "[[\"test:b\",\"test:a\"]]"}) {
+            var generator = generator(1, 100);
+            if (!order.equals("[]")) generator.add(dev.xantha.vss.common.worldgen.WorldgenFeatureSteps.FIELD, com.google.gson.JsonParser.parseString(order));
+            try (var sampler = PredictionLodBackends.open(context(generator))) { directories.add(storage.directory(sampler)); }
+        }
+        assertEquals(1, directories.size());
+    }
     @Test void disposalIsIdempotentAndFailedFactoryReleasesInitializedResources() {
         var closes = new AtomicInteger();
         PredictionLodBackends.register("example:lod", 1, 1, ignored -> new PredictionLodSource() {

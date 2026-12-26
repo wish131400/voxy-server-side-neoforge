@@ -15,6 +15,7 @@ import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionPro
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Optional;
@@ -249,7 +250,8 @@ public final class TerraBlenderBackend implements PredictionTerrainBackend {
                     if (pair.getSecond() != null) union.add(pair.getSecond());
                 }
             }
-            this.possible = Set.copyOf(union);
+            // The order decides how features are numbered for a server that does not send its own numbers.
+            this.possible = Collections.unmodifiableSet(union);
         }
 
         int regionCount() {

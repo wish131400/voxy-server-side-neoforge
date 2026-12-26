@@ -33,7 +33,7 @@ public final class PredictionLodContext {
     }
     String cacheIdentity() {
         return profile.minY() + ":" + profile.height() + ":"
-                + dev.xantha.vss.common.worldgen.WorldgenJson.sha256(generator) + ':'
+                + dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(generator) + ':'
                 + dev.xantha.vss.common.worldgen.WorldgenJson.sha256(worldgen.snapshotRoot());
     }
     /** Actual codec is available when it was serializable; using it does not run fillFromNoise. */

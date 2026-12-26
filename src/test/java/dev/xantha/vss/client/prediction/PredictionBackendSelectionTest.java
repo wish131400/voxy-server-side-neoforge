@@ -57,6 +57,7 @@ class PredictionBackendSelectionTest {
         runtime.addProperty("tag_sequence",5);
         runtime.getAsJsonObject("biome_replacement").addProperty("path","F:/new/config.json");
         runtime.getAsJsonObject("biome_replacement").addProperty("revision",8);
+        moved.add(dev.xantha.vss.common.worldgen.WorldgenFeatureSteps.FIELD,new com.google.gson.JsonArray());
         assertEquals(dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(generator),dev.xantha.vss.common.worldgen.WorldgenJson.cacheSha256(moved));
         assertArrayEquals(voxelIdentity(generator),voxelIdentity(moved));
         runtime.getAsJsonObject("biome_replacement").addProperty("content","{changed:true}");

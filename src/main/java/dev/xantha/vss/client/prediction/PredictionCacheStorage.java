@@ -163,7 +163,9 @@ record PredictionCacheStorage(Path base, Path legacyBase) {
                 + sampler.profile().seed() + ", recordFingerprint=" + fingerprint + ", directory=" + target);
         var templates = sampler.decorationContext().structureTemplates();
         String catalog = templates.has("_vss_catalog") ? templates.get("_vss_catalog").getAsString() : null;
-        return new PredictionDiskCache(target, fingerprint, mappings, catalog);
+        // Decides where plants stand, like the templates decide their shape. Raw terrain records carry neither.
+        String plants = PredictionVoxelCache.plantIdentity(catalog, sampler.decorationContext().featureNumbering());
+        return new PredictionDiskCache(target, fingerprint, mappings, plants);
     }
 
     private static void writeWorld(Path directory, ClientTerrainSampler sampler, long fingerprint, boolean legacy) throws IOException {
