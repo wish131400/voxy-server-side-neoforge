@@ -296,7 +296,8 @@ public final class VoxyRealCoveragePersistence {
         return (x & mask) | ((z & mask) << (lod + 1)) | ((y & mask) << (2 * (lod + 1)));
     }
 
-    private static long column(int x, int z) { return ((long) x << 32) | (z & 0xffffffffL); }
+    // The factor is odd, so each column keeps its own key. Without it the hash of a column is only x ^ z.
+    private static long column(int x, int z) { return ((long) x << 32 | z & 0xffffffffL) * 0x9E3779B97F4A7C15L; }
 
     private static long key(int lod, int x, int y, int z) {
         return VoxySectionPosition.key(lod, x, y, z);
