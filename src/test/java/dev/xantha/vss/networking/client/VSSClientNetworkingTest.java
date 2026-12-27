@@ -3,10 +3,29 @@ package dev.xantha.vss.networking.client;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.xantha.vss.networking.dynamic.DynamicFrame;
 import dev.xantha.vss.networking.payloads.VoxelColumnS2CPayload;
+import java.util.List;
+import java.util.UUID;
+import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
+import net.minecraft.resources.ResourceLocation;
+import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
+import org.mockito.Mockito;
 
 class VSSClientNetworkingTest {
+
+    @Test
+    void integratedHostDeliversDynamicFrameToRenderer() throws ReflectiveOperationException {
+        var blast = new DynamicFrame.Item(DynamicFrame.BLAST, new UUID(1, 2), 2, null, Vec3.ZERO, 8, 0, 0, 0, 0, null);
+        var frame = new DynamicFrame(ResourceLocation.withDefaultNamespace("overworld"), 6, List.of(blast));
+        var dispatch = VSSClientPacketHandlers.class.getDeclaredMethod("handleDirectPayload", CustomPacketPayload.class);
+        dispatch.setAccessible(true);
+        try (var renderer = Mockito.mockStatic(DynamicRenderer.class)) {
+            dispatch.invoke(null, frame);
+            renderer.verify(() -> DynamicRenderer.accept(Mockito.same(frame)));
+        }
+    }
 
     @Test
     void handshakeWaitsForRegisteredVoxelConsumer() {

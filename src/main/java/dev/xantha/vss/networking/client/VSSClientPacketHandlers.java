@@ -123,6 +123,8 @@ public final class VSSClientPacketHandlers {
             VSSClientNetworking.handleDirtyColumns(dirtyColumns);
         } else if (payload instanceof VoxelColumnS2CPayload voxelColumn) {
             VSSClientNetworking.handleVoxelColumn(voxelColumn);
+        } else if (payload instanceof dev.xantha.vss.networking.dynamic.DynamicFrame frame) {
+            DynamicRenderer.accept(frame);
         } else if (payload instanceof FarPlayersS2CPayload farPlayers) {
             FarPlayerClientRenderer.handleFarPlayers(farPlayers);
         } else if (payload instanceof HandshakeRequestS2CPayload handshakeRequest) {
