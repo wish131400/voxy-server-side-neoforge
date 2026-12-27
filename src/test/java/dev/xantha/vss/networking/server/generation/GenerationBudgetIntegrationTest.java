@@ -340,6 +340,28 @@ class GenerationBudgetIntegrationTest {
     }
 
     @Test
+    void shrinkingTheRadiusPrunesAStationaryPlayersQueueButKeepsStartedTickets() throws Exception {
+        try (Fixture f = new Fixture()) {
+            f.queueLivePlayer();
+            when(f.server.isDedicatedServer()).thenReturn(false);
+            f.config.singleplayerGenerationRadiusChunks = 2048;
+            f.config.generationConcurrencyLimitGlobal = 1;
+            assertTrue(f.service.tick(f.server).isEmpty());
+            assertEquals(1, f.active.size());
+            assertTrue(f.service.submitGeneration(f.regular, null, 2, f.level, 49, 0, 0));
+            assertTrue(f.service.tick(f.server).isEmpty());
+            assertEquals(1, f.queued.size());
+            f.config.singleplayerGenerationRadiusChunks = 48;
+            var removed = f.service.tick(f.server);
+            assertEquals(1, removed.size());
+            assertTrue(removed.getFirst().radiusLimited());
+            assertEquals(2, removed.getFirst().requestId());
+            assertTrue(f.queued.isEmpty());
+            assertEquals(1, f.active.size());
+        }
+    }
+
+    @Test
     void startedTicketsKeepSyncDistanceOnBothServerTypes() throws Exception {
         for (boolean dedicated : new boolean[] {false, true}) {
             try (Fixture f = new Fixture()) {
@@ -388,6 +410,7 @@ class GenerationBudgetIntegrationTest {
             config.enableChunkGeneration = true;
             config.generationConcurrencyLimitGlobal = 32;
             when(server.isSameThread()).thenReturn(true);
+            when(server.isSingleplayerOwner(org.mockito.ArgumentMatchers.isNull())).thenReturn(true);
             when(server.getTickCount()).thenAnswer(ignored -> tick.get());
             when(server.getAverageTickTimeNanos()).thenReturn(10_000_000L);
             when(server.getPlayerList()).thenReturn(mock(PlayerList.class));

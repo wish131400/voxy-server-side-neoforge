@@ -297,6 +297,15 @@ public final class VSSServerCommands {
                                 .executes(context -> setGenerationEnabled(context.getSource(), true)))
                         .then(Commands.literal("disable")
                                 .executes(context -> setGenerationEnabled(context.getSource(), false)))
+                        .then(Commands.literal("set_radius")
+                                .requires(source -> !(source.getEntity() instanceof net.minecraft.server.level.ServerPlayer player)
+                                        || source.getServer().isDedicatedServer()
+                                        || source.getServer().isSingleplayerOwner(player.getGameProfile()))
+                                .then(Commands.argument("chunks", IntegerArgumentType.integer(
+                                        dev.xantha.vss.common.VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS,
+                                        VSSServerConfig.MAX_LOD_DISTANCE_CHUNKS))
+                                        .executes(context -> setGenerationRadius(context.getSource(),
+                                                IntegerArgumentType.getInteger(context, "chunks")))))
                         .then(Commands.literal("set_player_concurrency")
                                 .then(Commands.argument("limit", IntegerArgumentType.integer(
                                         VSSServerConfig.MIN_GENERATION_LIMIT,
@@ -615,6 +624,19 @@ public final class VSSServerCommands {
                         : Component.translatable("vss.command.disabled"))
                 .append(Component.translatable("vss.command.generation.synced")), true);
         return enabled ? 1 : 0;
+    }
+
+    private static int setGenerationRadius(CommandSourceStack source, int chunks) {
+        boolean dedicated = source.getServer().isDedicatedServer();
+        if (dedicated) VSSServerConfig.CONFIG.multiplayerGenerationRadiusChunks = chunks;
+        else VSSServerConfig.CONFIG.singleplayerGenerationRadiusChunks = chunks;
+        VSSServerConfig.CONFIG.normalizeAndSave();
+        VSSServerNetworking.bumpAndRefreshSessionConfigs(source.getServer());
+        source.sendSuccess(() -> Component.translatable("vss.command.generation.saved")
+                .append(Component.translatable(dedicated ? "vss.config.server.multiplayer_generation_radius"
+                        : "vss.config.server.singleplayer_generation_radius"))
+                .append(" " + chunks).append(Component.translatable("vss.command.generation.synced")), true);
+        return 1;
     }
 
     private static int setGenerationPlayerConcurrency(CommandSourceStack source, int limit) {

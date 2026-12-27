@@ -57,7 +57,7 @@ final class LodRequestScan {
         }
         // Discovery only queues generation candidates. When these are the only free slots,
         // reserving half of this batch for discovery leaves them idle until another scan.
-        boolean generationOnly = owner.nearGenerationOnly() && requestWindow.hasGenerationCapacity()
+        boolean generationOnly = owner.nearGenerationOnly() && !owner.customRadius() && requestWindow.hasGenerationCapacity()
                 && requestWindow.remaining() == requestWindow.generationRemaining();
         int deferredLimit = generationOnly ? maxCount : Math.min(maxCount, count + Math.max(1, maxCount / 2));
         count = drainDeferredColumns(playerCx, playerCz, lodDistance, protectedSyncDistance,
@@ -547,7 +547,7 @@ final class LodRequestScan {
     }
 
     private boolean hasScanCapacity(RequestWindow window, int ring) {
-        if (owner.nearGenerationOnly() && ring > VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS) {
+        if (owner.nearGenerationOnly() && ring > owner.generationRadius()) {
             return window.hasSyncCapacity(ring) && !owner.outerReadsFull();
         }
         return owner.usesCacheProbePass() ? window.hasNormalCandidateCapacity(ring) : window.hasSyncCapacity(ring);

@@ -467,6 +467,61 @@ class LodRequestManagerDeferredProgressTest {
         assertTrue(f.allowGeneration[0]);
     }
 
+    private static SessionConfigS2CPayload integrated(int radius) {
+        return new SessionConfigS2CPayload(1, true, 2048, VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW
+                | VSSConstants.generationCapabilities(radius), 0, 8, 4, 2, 2, true, 0L, 1L);
+    }
+
+    @Test void changingGenerationRangePreservesRunningRequestsAndThePriorityScan() throws Exception {
+        Fixture f = new Fixture();
+        f.manager.sessionConfig = integrated(2048);
+        assertFalse(f.manager.nearGenerationOnly());
+        field("lastPlayerChunkX").setInt(f.manager, 0);
+        field("lastPlayerChunkZ").setInt(f.manager, 0);
+        long running = f.defer(80, true);
+        assertEquals(1, f.drain(window(1, 0), 96));
+        assertTrue(f.allowGeneration[0]);
+        assertFalse(f.manager.onSessionConfig(integrated(48)));
+        f.manager.requireServerAnchor(true);
+        f.manager.onServerAnchor(anchor(0, 0, -1));
+        assertTrue(f.tracker.contains(running));
+        assertFalse(f.manager.outerReadOnly(PositionUtil.packPosition(47, 0)));
+        long pos = f.defer(49, false);
+        assertTrue(f.manager.outerReadOnly(pos));
+        assertEquals(1, f.drain(new RequestWindow(1, 1, 1, 1, 1, 1, 0), 96));
+        assertFalse(f.allowGeneration[0]);
+        assertFalse(f.probes[0]);
+        f.manager.onColumnNotGenerated(f.tracker.requestIdFor(pos));
+        assertFalse(f.manager.shouldRequestColumn(pos, f.now));
+        assertFalse(f.manager.onSessionConfig(integrated(512)));
+        assertEquals(16, f.manager.priorityScanRadius(2048));
+        assertEquals(16, f.manager.nearPreloadRadiusChunks());
+        assertTrue(f.manager.requeueGenerationCandidate(pos));
+        assertEquals(1, f.drain(window(1, 0), 96));
+        assertTrue(f.allowGeneration[0]);
+        assertTrue(f.tracker.contains(running));
+    }
+
+    @Test void eitherCenterCanExposeTheLastStripOfAnIntegratedWindow() throws Exception {
+        Fixture f = new Fixture();
+        f.manager.sessionConfig = integrated(48);
+        field("lastPlayerChunkX").setInt(f.manager, 0);
+        field("lastPlayerChunkZ").setInt(f.manager, 0);
+        f.manager.requireServerAnchor(true);
+        f.manager.onServerAnchor(anchor(0, 0, -1));
+        long first = PositionUtil.packPosition(49, 0), second = PositionUtil.packPosition(50, 0);
+        f.misses.add(first);
+        f.misses.add(second);
+        f.manager.movePlayerWindow(1, 0, 1, 2048);
+        assertFalse(f.queue.contains(first));
+        f.manager.onServerAnchor(anchor(1, 0, -1));
+        assertTrue(f.queue.contains(first));
+        f.manager.onServerAnchor(anchor(2, 0, -1));
+        assertFalse(f.queue.contains(second));
+        f.manager.movePlayerWindow(2, 0, 1, 2048);
+        assertTrue(f.queue.contains(second));
+    }
+
     private static Fixture dedicated(int midRate) throws Exception {
         Fixture f = new Fixture();
         field("sessionConfig").set(f.manager, new SessionConfigS2CPayload(1, true, 128,

@@ -16,8 +16,22 @@ public final class VSSConstants {
     public static final int CAPABILITY_PREDICTIVE_WORLDGEN = 1 << 2;
     public static final int CAPABILITY_STRICT_LOD_ORDER = 1 << 3;
     public static final int CAPABILITY_QUEUED_ACKNOWLEDGEMENTS = 1 << 4;
-    // Server advertises that only the inner 16 rings accept live generation.
+    // Older clients use the original 16 rings and ignore the server's custom radius.
     public static final int CAPABILITY_NEAR_GENERATION_ONLY = 1 << 5;
+    private static final int RADIUS_SHIFT = 16;
+    public static final int GENERATION_RADIUS_MASK = 0xfff << RADIUS_SHIFT;
+
+    public static int generationCapabilities(int radius) {
+        // Keep the original anchor and the exact default capability mask on every server.
+        return CAPABILITY_NEAR_GENERATION_ONLY | (radius == NEAR_PRELOAD_RADIUS_CHUNKS ? 0 : radius << RADIUS_SHIFT);
+    }
+
+    public static int generationRadiusChunks(int capabilities) {
+        int radius = (capabilities & GENERATION_RADIUS_MASK) >>> RADIUS_SHIFT;
+        if ((capabilities & CAPABILITY_NEAR_GENERATION_ONLY) == 0) return MAX_CLIENT_LOD_DISTANCE_CHUNKS;
+        return radius == 0 ? NEAR_PRELOAD_RADIUS_CHUNKS : radius;
+    }
+
     public static final int CAPABILITY_TERRAIN_HINTS = 1 << 7;
     public static final int CAPABILITY_TERRAIN_BATCHES = 1 << 8;
     public static final int CAPABILITY_TERRAIN_REGIONS = 1 << 9;

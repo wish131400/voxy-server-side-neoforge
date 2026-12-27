@@ -7,6 +7,18 @@ import com.google.gson.JsonObject;
 import org.junit.jupiter.api.Test;
 
 class SingleplayerGenerationConfigTest {
+    @Test void oldConfigsGetSeparateOwnerAndGuestRadii() {
+        var config = new Gson().fromJson("{}", VSSServerConfig.class);
+        assertEquals(16, config.singleplayerGenerationRadiusChunks);
+        assertEquals(16, config.multiplayerGenerationRadiusChunks);
+        config.singleplayerGenerationRadiusChunks = 15;
+        config.multiplayerGenerationRadiusChunks = 2049;
+        config.validate();
+        assertEquals(16, config.singleplayerGenerationRadiusChunks);
+        assertEquals(2048, config.multiplayerGenerationRadiusChunks);
+        assertEquals(2048, config.generationRadiusChunks(true));
+    }
+
     @Test void generationDefaultsOnWithoutOverwritingSavedChoices() throws Exception {
         assertGenerationDefaults(true);
     }

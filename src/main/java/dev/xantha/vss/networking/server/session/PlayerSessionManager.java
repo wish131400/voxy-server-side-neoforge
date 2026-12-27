@@ -11,6 +11,7 @@ import dev.xantha.vss.common.processing.LodByteCompression;
 import dev.xantha.vss.config.VSSServerConfig;
 import dev.xantha.vss.networking.VSSNetworking;
 import dev.xantha.vss.networking.payloads.HandshakeC2SPayload;
+import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.SessionConfigS2CPayload;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
 import java.util.ArrayList;
@@ -105,7 +106,7 @@ public final class PlayerSessionManager {
             int clientCapabilities,
             String logPrefix) {
         if (lifecycle.isStopping()) {
-            return createSessionConfig(player.level().getServer(), false);
+            return createSessionConfig(player, false);
         }
         VSSServerConfig config = VSSServerConfig.CONFIG;
         boolean compatible = isCompatibleClient(clientProtocolVersion, clientCapabilities);
@@ -127,7 +128,18 @@ public final class PlayerSessionManager {
         } else if (!compatible) {
             logIncompatibleClient(logPrefix + " " + player.getGameProfile().getName(), clientProtocolVersion, clientCapabilities);
         }
-        return createSessionConfig(player.level().getServer(), enabled);
+        return createSessionConfig(player, enabled);
+    }
+
+    public void sendLodAnchor(MinecraftServer server, ServerPlayer player) {
+        PlayerRequestState state = playerRegistry.get(player.getUUID());
+        if (state == null || !player.connection.hasChannel(LodAnchorS2CPayload.TYPE)) return;
+        var dimension = player.serverLevel().dimension();
+        int x = player.getBlockX() >> 4, z = player.getBlockZ() >> 4;
+        if (state.updateAnchor(dimension, x, z, server.getTickCount())) {
+            VSSNetworking.sendToPlayer(player, new LodAnchorS2CPayload(
+                    dimension.location(), x, z, LodAnchorS2CPayload.UPDATE));
+        }
     }
 
     private void sendSessionConfig(ServerPlayer player) {
@@ -135,17 +147,18 @@ public final class PlayerSessionManager {
     }
 
     private void sendSessionConfig(ServerPlayer player, boolean enabled) {
-        VSSNetworking.sendToPlayer(player, createSessionConfig(player.level().getServer(), enabled));
+        VSSNetworking.sendToPlayer(player, createSessionConfig(player, enabled));
     }
 
-    private SessionConfigS2CPayload createSessionConfig(MinecraftServer server, boolean enabled) {
+    SessionConfigS2CPayload createSessionConfig(ServerPlayer player, boolean enabled) {
+        MinecraftServer server = player.serverLevel().getServer();
         VSSServerConfig config = VSSServerConfig.CONFIG;
         int disabled = config.disabledSyncBands();
         return new SessionConfigS2CPayload(
                 VSSConstants.PROTOCOL_VERSION,
                 enabled && !lifecycle.isStopping(),
                 config.effectiveColumnSyncDistanceChunks(),
-                serverCapabilities(server.isDedicatedServer()),
+                serverCapabilities(server.isDedicatedServer(), VSSServerConfig.usesMultiplayerRadius(server, player)),
                 // Keep the original four VarInts for clients without shared-window support.
                 0,
                 (disabled & 1) == 0 ? 8 : 0,
@@ -157,9 +170,10 @@ public final class PlayerSessionManager {
                 configRevision.get());
     }
 
-    private static int serverCapabilities(boolean dedicated) {
-        int capabilities = VSSConstants.CAPABILITY_VOXEL_COLUMNS | VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW
-                | VSSConstants.CAPABILITY_NEAR_GENERATION_ONLY;
+    private static int serverCapabilities(boolean dedicated, boolean multiplayer) {
+        int capabilities = VSSConstants.CAPABILITY_VOXEL_COLUMNS | VSSConstants.CAPABILITY_SHARED_SYNC_WINDOW;
+        int radius = VSSServerConfig.CONFIG.generationRadiusChunks(multiplayer);
+        capabilities |= VSSConstants.generationCapabilities(radius);
         if (LodByteCompression.isZstdAvailable()) {
             capabilities |= VSSConstants.CAPABILITY_ZSTD_COLUMNS;
         }

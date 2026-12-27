@@ -532,6 +532,10 @@ public final class VSSVoxyOptionsIntegration {
                             VSSVoxyOptionsIntegration::saveServerConfig)));
             }
 
+            invokeByName(page, "addOptionGroup", sodium08Group(
+                    configBuilder, "vss.voxy_options.group.generation_radius",
+                    sodium08GenerationRadius(configBuilder, SingleplayerGenerationRadiusSlider.SINGLEPLAYER),
+                    sodium08GenerationRadius(configBuilder, SingleplayerGenerationRadiusSlider.MULTIPLAYER)));
             invokeByName(modOptions, "addPage", page);
             invokeByName(modOptions, "addPage", predictionPage);
             if (cpuPage != null) invokeByName(modOptions, "addPage", cpuPage);
@@ -539,6 +543,18 @@ public final class VSSVoxyOptionsIntegration {
         } catch (Throwable t) {
             VSSLogger.warn("Failed to add VSS options to Sodium 0.8 config API", t);
         }
+    }
+
+    private static Object sodium08GenerationRadius(Object configBuilder, SingleplayerGenerationRadiusSlider slider)
+            throws ReflectiveOperationException {
+        Object builder = sodium08IntOption(configBuilder, slider.path, slider.nameKey, slider.nameKey + ".tooltip",
+                "HIGH", 0, 0, SingleplayerGenerationRadiusSlider.MAX_INDEX, 1,
+                value -> slider.apply(VSSServerConfig.CONFIG, value, canEditLocalServerConfig()),
+                () -> slider.configuredIndex(VSSServerConfig.CONFIG, canEditLocalServerConfig()),
+                index -> formatGenerationRadius(slider, index), VSSVoxyOptionsIntegration::saveServerConfig);
+        Function<Object, Boolean> enabled = state -> canEditLocalServerConfig();
+        invokeByName(builder, "setEnabledProvider", enabled, new ResourceLocation[0]);
+        return builder;
     }
 
     private static Object sodium08TierOption(
@@ -900,6 +916,9 @@ public final class VSSVoxyOptionsIntegration {
                             config -> config.generationConcurrencyLimitGlobal)));
             }
 
+            groups.add(oldGroup(
+                    oldGenerationRadius(serverStorage, SingleplayerGenerationRadiusSlider.SINGLEPLAYER),
+                    oldGenerationRadius(serverStorage, SingleplayerGenerationRadiusSlider.MULTIPLAYER)));
             Constructor<?> pageConstructor = Class.forName(OLD_OPTION_PAGE).getConstructor(Component.class, ImmutableList.class);
             return pageConstructor.newInstance(Component.translatable("vss.voxy_options.sync_title"), ImmutableList.copyOf(groups));
         } catch (Throwable t) {
@@ -1056,6 +1075,14 @@ public final class VSSVoxyOptionsIntegration {
                 getter);
     }
 
+    private static Object oldGenerationRadius(Object storage, SingleplayerGenerationRadiusSlider slider)
+            throws ReflectiveOperationException {
+        return oldIntOption(storage, slider.nameKey, slider.nameKey + ".tooltip", "HIGH",
+                0, SingleplayerGenerationRadiusSlider.MAX_INDEX, 1, index -> formatGenerationRadius(slider, index),
+                (VSSServerConfig config, Integer value) -> slider.apply(config, value, canEditLocalServerConfig()),
+                config -> slider.configuredIndex(config, canEditLocalServerConfig()));
+    }
+
     private static <S> Object oldIntOption(
             Object storage,
             String nameKey,
@@ -1094,6 +1121,10 @@ public final class VSSVoxyOptionsIntegration {
         invokeByName(builder, "setControl", controlFactory);
         invokeByName(builder, "setBinding", setter, getter);
         invokeByName(builder, "setImpact", enumConstant(OLD_OPTION_IMPACT, impact));
+        if (nameKey.equals(SingleplayerGenerationRadiusSlider.SINGLEPLAYER.nameKey)
+                || nameKey.equals(SingleplayerGenerationRadiusSlider.MULTIPLAYER.nameKey)) {
+            invokeByName(builder, "setEnabled", canEditLocalServerConfig());
+        }
         return invokeByName(builder, "build");
     }
 
@@ -1329,6 +1360,12 @@ public final class VSSVoxyOptionsIntegration {
         return Component.translatable("vss.voxy_options.chunks", value);
     }
 
+    private static Component formatGenerationRadius(SingleplayerGenerationRadiusSlider slider, int index) {
+        int chunks = slider.displayChunks(VSSServerConfig.CONFIG, index, canEditLocalServerConfig());
+        return chunks == VSSServerConfig.MAX_LOD_DISTANCE_CHUNKS
+                ? Component.translatable("vss.voxy_options.generation_radius.unlimited")
+                : formatChunks(chunks);
+    }
 
     private static Component formatKbpsAuto(int value) {
         return value == 0
