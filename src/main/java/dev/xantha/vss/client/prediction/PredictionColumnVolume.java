@@ -181,6 +181,31 @@ public final class PredictionColumnVolume {
         return ClientColumnSample.NO_BLOCK;
     }
 
+    /**
+     * This column with some of its solid blocks exchanged. blocks[i] is the registry ID for the block at bottom + i, or NO_BLOCK
+     * to keep the one there. Air and fluids stay as they are, whatever is given for them.
+     */
+    PredictionColumnVolume withBlocks(int bottom, int[] blocks) {
+        int[] runs = new int[(size() + 2 * blocks.length) * 4];
+        int length = 0;
+        for (int i = 0; i < size(); i++) {
+            int y = bottom(i), end = top(i);
+            while (y < end) {
+                int given = fluid(i) != 0 || y < bottom || y >= bottom + blocks.length ? ClientColumnSample.NO_BLOCK : blocks[y - bottom];
+                int next = given != ClientColumnSample.NO_BLOCK || fluid(i) == 0 && y >= bottom && y < bottom + blocks.length ? y + 1
+                        : fluid(i) == 0 && y < bottom ? Math.min(end, bottom) : end;
+                int block = given == ClientColumnSample.NO_BLOCK ? block(i) : given;
+                if (length != 0 && runs[length - 3] == y && runs[length - 2] == block && runs[length - 1] == fluid(i)) runs[length - 3] = next;
+                else {
+                    runs[length++] = y; runs[length++] = next;
+                    runs[length++] = block; runs[length++] = fluid(i);
+                }
+                y = next;
+            }
+        }
+        return new PredictionColumnVolume(Arrays.copyOf(runs, length));
+    }
+
     boolean occupied(int y, boolean solidOnly) {
         for (int i = 0; i < size(); i++) {
             if (bottom(i) > y) return false;

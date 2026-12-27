@@ -794,12 +794,13 @@ public class ClientTerrainSampler implements AutoCloseable {
         return preview && biomeSource != null ? previewBiome(quartX << 2, quartY << 2, quartZ << 2) : noiseBiome(quartX, quartY, quartZ);
     }
 
+    private volatile PredictionBedPatches bedPatches;
     private volatile PredictionSeaIce seaIce;
 
     /**
-     * Gives the predicted water of a finished grid the ice that the game's last decoration step leaves on it. The first sample
-     * stands one step, in blocks, before baseX and baseZ; the array changes in place. Captured columns stay as they are, and a
-     * repeated call changes nothing. Any prediction worker may call this; it may wait for terrain as noiseBiome does.
+     * Gives the predicted water of a finished grid what the game's decoration steps leave there: patches in its bed and ice.
+     * The first sample stands one step, in blocks, before baseX and baseZ; the array changes in place. Captured columns stay as
+     * they are, and a repeated call changes nothing. Any prediction worker may call this; it may wait for terrain as noiseBiome does.
      */
     void finishWater(ClientColumnSample[] samples, int grid, int baseX, int baseZ, int step) {
         var context = decorationContext();
@@ -811,10 +812,28 @@ public class ClientTerrainSampler implements AutoCloseable {
         boolean wet = false;
         for (var sample : samples) if (PredictionSeaIce.predictedWater(sample)) { wet = true; break; }
         if (!wet) return;
-        if (seaIce == null) synchronized (this) {
-            if (seaIce == null) seaIce = new PredictionSeaIce(this);
-        }
+        prepareWater();
+        bedPatches.apply(samples, grid, baseX, baseZ, step);
         seaIce.apply(samples, grid, baseX, baseZ, step);
+    }
+
+    /** What a sample of a finished grid becomes in a cell of this size, in blocks. Finished grids of larger cells lack some details. */
+    ClientColumnSample reducedWater(ClientColumnSample sample, int step) {
+        var context = decorationContext();
+        if (context != this) return context.reducedWater(sample, step);
+        if (step <= PredictionBedPatches.COARSEST_STEP_BLOCKS || !PredictionSeaIce.predictedWater(sample)
+                || generatorContext() == null || biomeSourceContext() == null) return sample;
+        prepareWater();
+        return bedPatches.reduced(sample, step);
+    }
+
+    private void prepareWater() {
+        if (seaIce == null) synchronized (this) {
+            if (seaIce == null) {
+                bedPatches = new PredictionBedPatches(this, PredictionPlacementExecutor.unmodified(net.minecraft.world.level.levelgen.feature.DiskFeature.class));
+                seaIce = new PredictionSeaIce(this);
+            }
+        }
     }
 
     int surfaceColorForLod(int x, int y, int z, boolean preview) {
