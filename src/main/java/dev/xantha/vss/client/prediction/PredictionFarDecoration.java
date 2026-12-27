@@ -1,6 +1,7 @@
 package dev.xantha.vss.client.prediction;
 
 import dev.xantha.vss.client.prediction.feature.FeatureStampLevel;
+import it.unimi.dsi.fastutil.longs.Long2IntOpenHashMap;
 import java.util.*;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -64,6 +65,8 @@ final class PredictionFarDecoration {
     private final List<Rule> cornerRules;
     final Map<PlacedFeature,List<Choice>> parsed;
     final Map<PlacementModifier,Double> densities;
+    private PlacementContext slopeContext;
+    private Map<PlacementModifier, Long2IntOpenHashMap> slopeCounts;
     // A cropped edge page must never satisfy a larger footprint, even at another LOD.
     private record SelectionKey(long page, long mask) {}
     final PredictionSharedCache<SelectionKey,SelectionPage> selections;
@@ -100,10 +103,13 @@ final class PredictionFarDecoration {
         Choice(ConfiguredFeature<?,?> feature,double weight,List<Template> models) { this(feature,weight,models,false); }
     }
     /** corner: nothing moves the feature sideways, so the game tries it at the corner of its chunk and nowhere else. */
-    record Rule(long salt,double count,List<Choice> choices,boolean woody,boolean tinyOnly,boolean corner) {
+    record Rule(long salt,double count,List<Choice> choices,boolean woody,boolean tinyOnly,boolean corner,PlacementModifier slope) {
         Rule(long salt,double count,List<Choice> choices,boolean woody) {
+            this(salt,count,choices,woody,null);
+        }
+        Rule(long salt,double count,List<Choice> choices,boolean woody,PlacementModifier slope) {
             this(salt,count,choices,woody,choices.stream().allMatch(c -> c.models.stream()
-                    .allMatch(model -> model.height <= 2 && !model.woody)),choices.stream().allMatch(Choice::corner));
+                    .allMatch(model -> model.height <= 2 && !model.woody)),choices.stream().allMatch(Choice::corner),slope);
         }
     }
     record Anchor(int x,int y,int z,long id,Template model) {}
@@ -263,7 +269,7 @@ final class PredictionFarDecoration {
                     double count=part.stream().mapToDouble(Choice::weight).sum();
                     if(count<=0)continue;
                     boolean woody=part.stream().anyMatch(c->c.models.stream().anyMatch(Template::woody));
-                    rules.add(new Rule(stringHash(name),count,part,woody));
+                    rules.add(new Rule(stringHash(name),count,part,woody,chunkSlope(feature)));
                     replaced.add(feature);
                 }
             }
@@ -310,9 +316,40 @@ final class PredictionFarDecoration {
         return sample;
     }
 
+    // A leading noise_slope reads the decoration origin before in_square moves the sites.
+    // Nested selectors can have different origins and must keep their full placement.
+    private static PlacementModifier chunkSlope(PlacedFeature feature) {
+        var modifiers = feature.placement();
+        if (modifiers.isEmpty()) return null;
+        var first = modifiers.getFirst();
+        return first.getClass().getName().equals("dev.worldgen.lithostitched.worldgen.placementmodifier.NoiseSlopePlacement")
+                ? first : null;
+    }
+
+    private int slopeCount(PlacementModifier slope, int x, int z) {
+        if (slopeContext == null) {
+            var level = new PredictionTemplateStampLevel(context.profile().seed(), context, Blocks.GRASS_BLOCK.defaultBlockState(), false);
+            slopeContext = new PlacementContext(level, context.generatorContext(), Optional.empty());
+            slopeCounts = new IdentityHashMap<>();
+        }
+        // Only this build owns the placement context and the per-modifier chunk counts.
+        var counts = slopeCounts.computeIfAbsent(slope, ignored -> new Long2IntOpenHashMap());
+        long key = BlockPos.asLong(x & ~15, 0, z & ~15);
+        int count = counts.getOrDefault(key, -1);
+        if (count < 0) {
+            var origin = new BlockPos(x & ~15, sampler.profile().minY(), z & ~15);
+            // The prediction mixin supplies the generator's RandomState to Lithostitched itself.
+            try (var positions = slope.getPositions(slopeContext, slopeContext.getLevel().getRandom(), origin)) {
+                count = Math.toIntExact(positions.count());
+            }
+            counts.put(key, count);
+        }
+        return count;
+    }
+
     private List<Choice> parsePlaced(PlacedFeature feature,int depth) {
         checkCurrent();
-        if(depth>12)return List.of();
+        if(depth>12 || depth>0 && chunkSlope(feature)!=null)return List.of();
         var cached=parsed.get(feature);
         if(cached!=null)return cached;
         var result=parsePlacedNew(feature,depth);
@@ -324,7 +361,14 @@ final class PredictionFarDecoration {
         boolean moved=false;
         boolean surface = false;
         PlacementModifier offset = null;
+        var slope = chunkSlope(feature);
         for(var modifier:feature.placement()) {
+            if (modifier == slope) {
+                if (context.randomStateContext() == null) return List.of();
+                // Resolve the noise and hook before replacing the feature. A zero here is local.
+                slopeCount(slope, 0, 0);
+                continue;
+            }
             if (modifier.getClass() == HeightmapPlacement.class) {
                 if (offset != null) return List.of();
                 surface = true;
@@ -544,7 +588,9 @@ final class PredictionFarDecoration {
             // Each rule owns its random stream. A discarded rule cannot shift another tree.
             if(rule.corner || omitTiny && rule.tinyOnly)continue;
             long cellHash=mix(root^rule.salt);
-            int candidates=densityPlacements(rule.count*25.0/256.0,cellHash);
+            // The slope multiplies the whole selector; relative choice weights stay unchanged.
+            double count = rule.slope == null ? rule.count : rule.count * slopeCount(rule.slope, anchorX, anchorZ);
+            int candidates=densityPlacements(count*25.0/256.0,cellHash);
             for(int candidate=0;candidate<candidates;candidate++) {
                 checkCurrent();long hash=candidate==0?cellHash:mix(cellHash^candidate*0x632be59bd9b4e019L);
                 int x=candidate==0?anchorX:cx*5+(int)Long.remainderUnsigned(mix(hash^11),5)-2;
@@ -577,7 +623,8 @@ final class PredictionFarDecoration {
             checkCurrent();
             long hash=mix(root^rule.salt);
             // Repeated attempts meet at the same block, where one plant stands at most.
-            if(densityPlacements(Math.min(1,rule.count),hash)==0)continue;
+            double count = rule.slope == null ? rule.count : rule.count * slopeCount(rule.slope, x, z);
+            if(densityPlacements(Math.min(1,count),hash)==0)continue;
             if(support==null) {
                 support=previewGround==null ? anchorGround.sample(x,z,this::checkCurrent) : previewGround.sample(x,z);
                 if(previewGround==null)anchorSamples++;
