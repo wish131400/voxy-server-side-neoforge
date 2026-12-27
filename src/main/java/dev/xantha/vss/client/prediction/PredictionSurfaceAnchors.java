@@ -1,5 +1,6 @@
 package dev.xantha.vss.client.prediction;
 
+import java.util.BitSet;
 import java.util.LinkedHashMap;
 
 /** Exact eight-block grid intersections retained after a full surface chunk is evicted.
@@ -10,7 +11,7 @@ final class PredictionSurfaceAnchors {
     private final long limit;
     private long bytes, evictions;
 
-    record Page(PredictionColumnVolume[] columns, int[] biomes, long bytes) {
+    record Page(PredictionColumnVolume[] columns, int[] biomes, BitSet ice, long bytes) {
         static int slot(int x, int z) {
             return ((x | z) & 7) == 0 ? ((x & 8) >> 3) | ((z & 8) >> 2) : -1;
         }
@@ -18,20 +19,22 @@ final class PredictionSurfaceAnchors {
 
     PredictionSurfaceAnchors(long limit) { this.limit = limit; }
 
-    void retain(long key, PredictionColumnVolume[] columns, int[] biomes) {
+    void retain(long key, PredictionColumnVolume[] columns, int[] biomes, BitSet frozen) {
         remove(key);
         if (biomes == null) return;
         var selected = new PredictionColumnVolume[4];
         var indices = new int[4];
-        long cost = 224; // Page, two arrays, boxed key and linked map entry.
+        var ice = new BitSet(4);
+        long cost = 272; // Page, two arrays, bit set, boxed key and linked map entry.
         for (int i = 0; i < 4; i++) {
             int slot = (i & 1) * 8 + (i >> 1) * 128;
             selected[i] = columns[slot];
             indices[i] = biomes[slot];
+            ice.set(i, frozen.get(slot));
             cost += selected[i].bytes();
         }
         if (cost > limit) return;
-        pages.put(key, new Page(selected, indices, cost));
+        pages.put(key, new Page(selected, indices, ice, cost));
         bytes += cost;
         while (bytes > limit) {
             remove(pages.keySet().iterator().next());

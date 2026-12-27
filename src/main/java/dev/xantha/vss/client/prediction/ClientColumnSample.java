@@ -109,6 +109,12 @@ public record ClientColumnSample(
                 underBlockIndex, deepBlockIndex, surfaceBottom, lowerTop, lowerBottom, spanFloor, volume);
     }
 
+    ClientColumnSample withFlags(int value) {
+        return value == flags ? this : new ClientColumnSample(surfaceY, fluidY, biomeIndex, topBlockIndex,
+                structureIndex, treeKind, treeDensity, treeHeight, fluid, value, groundFeatureKind,
+                underBlockIndex, deepBlockIndex, surfaceBottom, lowerTop, lowerBottom, spanFloor, volume);
+    }
+
     ClientColumnSample withoutVegetationHints() {
         return new ClientColumnSample(surfaceY, fluidY, biomeIndex, topBlockIndex,
                 structureIndex, 0, 0, 0, fluid, flags & ~FLAG_TREE_HERE, 0,

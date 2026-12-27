@@ -149,6 +149,42 @@ class JavaPreviewSamplingTest {
         assertFalse(FreeTerraForgedDensity.coarse());
     }
 
+    /** Plains stand for a cave biome that reaches up to the bed of a deep sea. */
+    @Test void aDeepSeaTakesIceAndColourFromTheBiomeAtItsSurface() throws Exception {
+        var doc = LithostitchedNativeTest.document();
+        var router = doc.getAsJsonObject("settings").getAsJsonObject("noise_router");
+        var gradient = JsonParser.parseString("{\"type\":\"minecraft:y_clamped_gradient\",\"from_y\":-64,\"to_y\":0,\"from_value\":1,\"to_value\":-1}");
+        router.add("final_density",gradient);router.add("initial_density_without_jaggedness",gradient);
+        var source = sampler(doc,0);
+        var registry = lookup.lookupOrThrow(net.minecraft.core.registries.Registries.BIOME);
+        var cave = registry.getOrThrow(net.minecraft.world.level.biome.Biomes.PLAINS);
+        var snowy = registry.getOrThrow(net.minecraft.world.level.biome.Biomes.SNOWY_PLAINS);
+        var biomes = new net.minecraft.world.level.biome.BiomeSource() {
+            @Override protected com.mojang.serialization.MapCodec<? extends net.minecraft.world.level.biome.BiomeSource> codec() { throw new UnsupportedOperationException(); }
+            @Override protected java.util.stream.Stream<net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome>> collectPossibleBiomes() { return java.util.stream.Stream.of(cave,snowy); }
+            @Override public net.minecraft.core.Holder<net.minecraft.world.level.biome.Biome> getNoiseBiome(int x,int y,int z,net.minecraft.world.level.biome.Climate.Sampler climate) {
+                return y < 8 ? cave : snowy;
+            }
+        };
+        var generator = new net.minecraft.world.level.levelgen.NoiseBasedChunkGenerator(biomes,source.generatorContext().generatorSettings());
+        var terrain = new ClientTerrainSampler(0,source.profile(),generator,source.randomStateContext(),
+                LevelHeightAccessor.create(-64,384),63,null,access);
+        var preview = terrain.samplePreview(0,0);
+        assertTrue(preview.hasFluid() && preview.surfaceY() < 0);
+        assertEquals(terrain.captureBiomeIndex(snowy,-1),preview.biomeIndex());
+        assertTrue(preview.ice());
+        var sparse = terrain.sampleSparsePreview(0,0);
+        assertEquals(preview.biomeIndex(),sparse.biomeIndex());
+        assertTrue(sparse.ice());
+        var decoded = terrain.sampleSurface(0,0);
+        assertEquals(preview.biomeIndex(), decoded.biomeIndex());
+        assertTrue(decoded.ice());
+
+        var withoutRules = new ClientTerrainSampler(0,source.profile(),generator,source.randomStateContext(),
+                LevelHeightAccessor.create(-64,384),63);
+        assertEquals(withoutRules.samplePreview(0,0).topBlockIndex(), withoutRules.sampleSurface(0,0).topBlockIndex());
+    }
+
     @Test void compareColdJavaSamplingStages() throws Exception {
         var doc=LithostitchedNativeTest.document();
         var source=sampler(doc,42);

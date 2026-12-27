@@ -174,6 +174,9 @@ final class FreeTerraForgedTerrainSampler extends ClientTerrainSampler implement
         }, query, origin, this::distantPreview);
     }
 
+    @Override Holder<Biome> noiseBiomeForLod(int x, int y, int z, boolean preview) {
+        return FreeTerraForgedDensity.coarse(preview, () -> super.noiseBiomeForLod(x, y, z, preview));
+    }
     @Override int surfaceColorForLod(int x,int y,int z,boolean preview) {
         return FreeTerraForgedDensity.coarse(preview, () -> super.surfaceColorForLod(x,y,z,preview));
     }

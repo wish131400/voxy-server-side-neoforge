@@ -8,6 +8,8 @@ import dev.xantha.vss.common.worldgen.WorldgenJson;
 final class PredictionBackendSelection {
     /** Marks records of ReTerraForged worlds whose chance forests grow. */
     static final String RTF_FEATURES = "rtf-features-r1:";
+    /** Before the digests of the generator and the registries. Older records of both kinds have no ice on cold seas. */
+    static final String COMPAT_WORLDGEN = "worldgen-compat-r3", STAGED_WORLDGEN = "staged-worldgen-r5";
     private PredictionBackendSelection() { }
     /** Owned by one dimension decode, never retained across connections or registry reloads. */
     static final class Snapshot {
@@ -65,8 +67,8 @@ final class PredictionBackendSelection {
         boolean compat = (registries != null && registries.has("registry_tags"))
                 || (generator != null && generator.has("vss_terrablender_end"));
         String prefix = null;
-        if (staged) prefix = "staged-worldgen-r4";
-        else if (compat) prefix = "worldgen-compat-r2";
+        if (staged) prefix = STAGED_WORLDGEN;
+        else if (compat) prefix = COMPAT_WORLDGEN;
         else if (explicitOverride) prefix = override;
         else if (generator != null && (plan.kind() == TerrainPredictionPlan.Kind.FLAT_LAYERS
                 || plan.kind() == TerrainPredictionPlan.Kind.NOISE_GRAPH && !plan.backend().equals("vss:noise_graph")))

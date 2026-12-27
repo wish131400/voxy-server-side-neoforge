@@ -61,7 +61,8 @@ final class PredictionVoxelCache {
     static final java.util.regex.Pattern CONTENT_ROUTE = java.util.regex.Pattern.compile(
             "session-block-mappings-r1:(?:aquifer-material-r1:density-preview-height-r1:)?"
             + "(?:ftf-runtime-surface-r1:)?(?:" + PredictionBackendSelection.RTF_FEATURES + ")?(?:terrain-surface-context-r2:)?"
-            + "(?:worldgen-compat-r2|staged-worldgen-r4):([0-9a-f]{64}):[0-9a-f]{64}");
+            + "(?:" + PredictionBackendSelection.COMPAT_WORLDGEN + "|" + PredictionBackendSelection.STAGED_WORLDGEN
+            + "):([0-9a-f]{64}):[0-9a-f]{64}");
     // PredictionLodContext.cacheIdentity ends every LOD source's namespace with the digests of its generator and registries.
     private static final java.util.regex.Pattern LOD_ROUTE = java.util.regex.Pattern.compile(
             "session-block-mappings-r1:.+:capture-palette-r2:.*:-?[0-9]+:[0-9]+:([0-9a-f]{64}):[0-9a-f]{64}");
