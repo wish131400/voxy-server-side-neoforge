@@ -49,7 +49,17 @@ class SodiumEntryRecoveryTest {
 
     private static void verifyPagesAndSelection(Class<?> type, Object screen) throws Exception {
         List<?> pages = (List<?>) pagesField(type).get(screen);
-        assertEquals(2, pages.size(), "Both real option pages must be registered");
+        boolean cpu = Boolean.TRUE.equals(PredictionCoreAffinity.diagnostics().get("supported"));
+        List<String> expected = cpu ? List.of("sync_title", "advanced_cpu", "prediction_title")
+                                    : List.of("sync_title", "prediction_title");
+        assertEquals(expected.size(), pages.size());
+        for (int i = 0; i < pages.size(); i++) {
+            Object page = pages.get(i);
+            var title = (net.minecraft.network.chat.Component) page.getClass().getMethod("getName").invoke(page);
+            assertEquals(net.minecraft.network.chat.Component.translatable("vss.voxy_options." + expected.get(i)).getString(),
+                    title.getString());
+        }
+        List<?> initial = List.copyOf(pages);
         int count = 0;
         for (Object page : pages) {
             List<?> options = (List<?>) page.getClass().getMethod("getOptions").invoke(page);
@@ -61,7 +71,7 @@ class SodiumEntryRecoveryTest {
         selected.setAccessible(true);
         assertSame(pages.get(0), selected.get(screen));
         VSSVoxyOptionsIntegration.addPage(screen);
-        assertEquals(2, pages.size(), "Repeated entry hooks must not duplicate pages");
+        assertEquals(initial, pages, "Repeated entry hooks must not duplicate pages");
     }
 
     private static Field pagesField(Class<?> type) throws Exception {

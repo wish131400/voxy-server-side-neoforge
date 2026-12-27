@@ -39,7 +39,7 @@
   "vss.config.server.saved": "Saved to vss-server-config.json",
   "vss.config.server.remote_locked": "Server settings are locked while connected to a dedicated server. Use /vss on the server instead.",
   "vss.config.server.invalid": "%s must be between %s and %s",
-  "vss.voxy_options.title": "Voxy Server Side",
+  "vss.voxy_options.title": "Voxy Server Side Horizon",
   "vss.voxy_options.group.client": "Local client",
   "vss.voxy_options.group.client_limits": "Local client limits",
   "vss.voxy_options.sync_title": "VSS LOD Sync",

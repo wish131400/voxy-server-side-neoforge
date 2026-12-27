@@ -156,7 +156,7 @@ public final class VSSVoxyOptionsIntegration {
                 added = true;
             }
             if (added) {
-                VSSLogger.info("Added Voxy Server Side options pages to Sodium options");
+                VSSLogger.info("Added Voxy Server Side Horizon options pages to Sodium options");
             }
         } catch (Throwable e) {
             VSSLogger.warn("Failed to build VSS options page; leaving video settings unchanged", e);
@@ -165,7 +165,7 @@ public final class VSSVoxyOptionsIntegration {
 
     private static void addSodium08Config(Object configBuilder) {
         try {
-            Object modOptions = invokeByName(configBuilder, "registerModOptions", VSSConstants.MOD_ID, "Voxy Server Side", modVersion());
+            Object modOptions = invokeByName(configBuilder, "registerModOptions", VSSConstants.MOD_ID, "Voxy Server Side Horizon", modVersion());
             invokeByName(modOptions, "setNonTintedIcon", id("textures/gui/icon.png"));
             Object page = invokeByName(configBuilder, "createOptionPage");
             invokeByName(page, "setName", Component.translatable("vss.voxy_options.sync_title"));

@@ -39,7 +39,7 @@
   "vss.config.server.saved": "已保存到 vss-server-config.json",
   "vss.config.server.remote_locked": "连接专用服务器时不能在客户端修改服务端配置，请在服务器里使用 /vss。",
   "vss.config.server.invalid": "%s 必须在 %s 到 %s 之间",
-  "vss.voxy_options.title": "Voxy Server Side",
+  "vss.voxy_options.title": "Voxy Server Side Horizon",
   "vss.voxy_options.group.client": "本机客户端",
   "vss.voxy_options.group.client_limits": "本机客户端限制",
   "vss.voxy_options.sync_title": "VSS 远景同步",
