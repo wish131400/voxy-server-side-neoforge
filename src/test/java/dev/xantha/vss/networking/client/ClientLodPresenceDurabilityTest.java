@@ -8,6 +8,7 @@ import dev.xantha.vss.compat.VoxyRealCoveragePersistence;
 import dev.xantha.vss.compat.VoxyStorageRun;
 import dev.xantha.vss.networking.payloads.SessionConfigS2CPayload;
 import dev.xantha.vss.testutil.MinecraftTestBootstrap;
+import dev.xantha.vss.testutil.ObservedVoxyStorage;
 import java.lang.reflect.Field;
 import java.nio.file.*;
 import java.time.Duration;
@@ -20,8 +21,6 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.objectweb.asm.ClassWriter;
-import org.objectweb.asm.Opcodes;
 
 /** A received column may be remembered by the next game start only if Voxy wrote it to disk. */
 class ClientLodPresenceDurabilityTest {
@@ -233,37 +232,10 @@ class ClientLodPresenceDurabilityTest {
         field(ClientLodPresenceCache.class, "obsoleteClosedRuns").set(null, Set.of());
     }
 
-    /** A storage created by a Voxy whose engine carries VSS's close hook. */
     private static Object openStorage() throws Exception {
-        String engine = "me.cortex.voxy.common.world.WorldEngine", storage = "test.voxy.Storage";
-        ClassLoader voxy = new ClassLoader(ClientLodPresenceDurabilityTest.class.getClassLoader()) {
-            @Override protected Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
-                Class<?> loaded = findLoadedClass(name);
-                if (loaded != null) return loaded;
-                if (!name.equals(engine) && !name.equals(storage)) return super.loadClass(name, resolve);
-                byte[] bytes = type(name, name.equals(engine));
-                return defineClass(name, bytes, 0, bytes.length);
-            }
-        };
-        Object instance = voxy.loadClass(storage).getConstructor().newInstance();
-        VoxyRealCoveragePersistence.register(instance, new Object(), new Object());
-        return instance;
-    }
-    private static byte[] type(String name, boolean hooked) {
-        ClassWriter writer = new ClassWriter(ClassWriter.COMPUTE_MAXS);
-        writer.visit(Opcodes.V17, Opcodes.ACC_PUBLIC, name.replace('.', '/'), null, "java/lang/Object", null);
-        var constructor = writer.visitMethod(Opcodes.ACC_PUBLIC, "<init>", "()V", null, null);
-        constructor.visitCode();
-        constructor.visitVarInsn(Opcodes.ALOAD, 0);
-        constructor.visitMethodInsn(Opcodes.INVOKESPECIAL, "java/lang/Object", "<init>", "()V", false);
-        constructor.visitInsn(Opcodes.RETURN); constructor.visitMaxs(0, 0); constructor.visitEnd();
-        if (hooked) {
-            var marker = writer.visitMethod(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC, "vss$storageCloseReady", "()Z", null, null);
-            marker.visitCode(); marker.visitInsn(Opcodes.ICONST_1); marker.visitInsn(Opcodes.IRETURN);
-            marker.visitMaxs(0, 0); marker.visitEnd();
-        }
-        writer.visitEnd();
-        return writer.toByteArray();
+        Object storage = ObservedVoxyStorage.create();
+        VoxyRealCoveragePersistence.register(storage, new Object(), new Object());
+        return storage;
     }
     private static Object minecraft(Object replacement) throws Exception {
         var unsafe = unsafe();
