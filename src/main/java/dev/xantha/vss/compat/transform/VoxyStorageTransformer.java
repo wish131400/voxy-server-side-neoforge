@@ -21,6 +21,7 @@ public final class VoxyStorageTransformer {
 
     public static boolean instrument(ClassNode node) {
         if (method(node, "vss$coveragePersistenceReady", "()Z") != null) return true;
+        if (node.name.equals(ENGINE)) observeClose(node);
         if (node.name.equals(ENGINE) || node.name.equals(SAVER)) {
             boolean direct = observeCalls(node, node.name.equals(SAVER));
             boolean batched = node.name.equals(SAVER) && observeBatches(node);
@@ -38,10 +39,29 @@ public final class VoxyStorageTransformer {
             }
             create.maxStack += 3;
         } else return false;
-        MethodNode marker = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,
-                "vss$coveragePersistenceReady", "()Z", null, null);
+        mark(node, "vss$coveragePersistenceReady"); return true;
+    }
+
+    private static void mark(ClassNode node, String name) {
+        MethodNode marker = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC, name, "()Z", null, null);
         marker.instructions.add(new InsnNode(Opcodes.ICONST_1)); marker.instructions.add(new InsnNode(Opcodes.IRETURN));
-        marker.maxStack = 1; node.methods.add(marker); return true;
+        marker.maxStack = 1; node.methods.add(marker);
+    }
+
+    /** free() is the only place where Voxy has saved every section and then flushes the storage. */
+    private static void observeClose(ClassNode node) {
+        MethodNode free = method(node, "free", "()V");
+        if (free == null || method(node, "vss$storageCloseReady", "()Z") != null) return;
+        var flushes = new ArrayList<MethodInsnNode>();
+        for (var instruction : free.instructions) if (instruction instanceof MethodInsnNode c
+                && c.getOpcode() == Opcodes.INVOKEVIRTUAL && c.owner.equals(STORAGE)
+                && c.name.equals("flush") && c.desc.equals("()V")) flushes.add(c);
+        if (flushes.size() != 1) return;
+        free.instructions.insertBefore(flushes.getFirst(), new InsnNode(Opcodes.DUP));
+        free.instructions.insert(flushes.getFirst(), new MethodInsnNode(Opcodes.INVOKESTATIC,
+                "dev/xantha/vss/compat/VoxyStorageRun", "flushed", "(" + OBJECT + ")V", false));
+        free.maxStack++;
+        mark(node, "vss$storageCloseReady");
     }
 
     private static boolean observeCalls(ClassNode node, boolean save) {
