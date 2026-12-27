@@ -663,7 +663,18 @@ final class PredictionDiskCache implements AutoCloseable {
         return data;
     }
 
-    TerrainData decodeTerrain(DataInputStream input, int version, int count) throws IOException {
+    /**
+     * Decode a terrain record that is the rest of the stream.
+     * @param count expected number of samples, or 0 for any
+     */
+    TerrainData decodeTerrain(DataInputStream stream, int version, int count) throws IOException {
+        var input = new PredictionRecordInput(stream, null);
+        var data = decodeTerrain(input, version, count);
+        if (!input.ended()) { missCorrupt.increment(); throw new IOException("trailing cache data"); }
+        return data;
+    }
+
+    TerrainData decodeTerrain(PredictionRecordInput input, int version, int count) throws IOException {
         int size = bounded(input.readInt(), MAX_COLUMNS);
         if (count > 0 && size != count) throw new IOException("grid size changed");
         int paletteSize = bounded(input.readInt(), MAX_COLUMNS * 3);
