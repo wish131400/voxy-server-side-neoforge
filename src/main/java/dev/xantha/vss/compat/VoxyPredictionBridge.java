@@ -296,9 +296,37 @@ public final class VoxyPredictionBridge {
     }
 
     public static Object neighborSectionIfExists(Object world, int lod, int x, int y, int z) {
+        return surfaceNeighbor(world, lod, x, y, z, true);
+    }
+
+    public interface RenderView { void vss$markRenderView(); }
+
+    /** A migration may outlive a frame or a world. The marker follows the section itself. */
+    public interface RenderSnapshot {
+        void vss$markRenderOnly();
+        boolean vss$renderOnly();
+    }
+
+    public static void neighborFactoryReady(Object factory) {
+        if (VoxyFaceData.surfaceReader) {
+            try {
+                if (!(field(factory, "surfaceView") instanceof RenderView view)) {
+                    VSSLogger.warn("VSS prediction disabled: Voxy surface view did not receive the neighbor hook");
+                    return;
+                }
+                view.vss$markRenderView();
+            } catch (ReflectiveOperationException failure) {
+                VSSLogger.warn("VSS prediction disabled: cannot bind Voxy surface view: " + failure);
+                return;
+            }
+        }
+        hookSeen(true);
+    }
+
+    public static Object surfaceNeighbor(Object world, int lod, int x, int y, int z, boolean render) {
         try {
-            long pos = position(lod, x, y, z);
-            return compose(world, pos, ACQUIRES.get(world.getClass()).exists.invoke(world, lod, x, y, z));
+            Object real = ACQUIRES.get(world.getClass()).exists.invoke(world, lod, x, y, z);
+            return render ? compose(world, position(lod, x, y, z), real) : real;
         } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
     }
 
@@ -993,7 +1021,7 @@ public final class VoxyPredictionBridge {
         SnapshotTarget(Context context,long position) {this.context=context;this.position=position;}
         public long[] get() {
             try {
-                if(section==null) {section=context.create.invoke(null,level(position),x(position),y(position),z(position));context.acquire.invoke(section);}
+                if (section == null) section = context.newSnapshot(position);
                 if (writable == null) writable = context.voxels.writable(section);
                 return writable;
             } catch(ReflectiveOperationException failure) {throw new IllegalStateException(failure);}
@@ -2085,8 +2113,14 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
             if (token == null) return -1;
             return keyPublication ? observeVersion(token) : token.get();
         }
+        Object newSnapshot(long pos) throws ReflectiveOperationException {
+            Object result = create.invoke(null, level(pos), x(pos), y(pos), z(pos));
+            if (result instanceof RenderSnapshot snapshot) snapshot.vss$markRenderOnly();
+            acquire.invoke(result);
+            return result;
+        }
         Object empty(long pos) throws ReflectiveOperationException {
-            Object result = create.invoke(null, level(pos), x(pos), y(pos), z(pos)); acquire.invoke(result);
+            Object result = newSnapshot(pos);
             try {
                 Arrays.fill(voxels.writable(result), 0L); setChildren.invoke(result, (byte) 0);
                 return result;

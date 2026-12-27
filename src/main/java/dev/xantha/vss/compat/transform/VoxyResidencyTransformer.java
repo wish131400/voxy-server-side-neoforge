@@ -60,6 +60,34 @@ public final class VoxyResidencyTransformer {
         return true;
     }
 
+    // A cache-only lookup may also remove a section. Its first non-null use must
+    // restore the same object before exposing it to the active cache.
+    private static boolean primesCachedSection(MethodNode method) {
+        if (!method.name.equals("acquireIfCached") || !method.desc.equals("(J)L" + SECTION + ";")) return false;
+        var code = new ArrayList<AbstractInsnNode>();
+        for (var ins : method.instructions) if (ins.getOpcode() >= 0) code.add(ins);
+        int slot = -1;
+        boolean primed = false;
+        for (int i = 0; i < code.size(); i++) {
+            var ins = code.get(i);
+            if (ins instanceof MethodInsnNode call && call.owner.equals(MAP) && call.name.equals("remove")) {
+                if (slot >= 0 || i + 2 >= code.size() || !(code.get(i+1) instanceof TypeInsnNode cast)
+                        || cast.getOpcode() != CHECKCAST || !cast.desc.equals(SECTION)
+                        || !(code.get(i+2) instanceof VarInsnNode store) || store.getOpcode() != ASTORE) return false;
+                slot = store.var;
+                i += 2;
+            } else if (!primed && ins instanceof VarInsnNode var && var.var == slot) {
+                if (var.getOpcode() != ALOAD || i + 1 >= code.size()) return false;
+                var next = code.get(i+1);
+                if (next.getOpcode() == IFNONNULL) continue;
+                if (!(next instanceof MethodInsnNode call) || !call.owner.equals(SECTION)
+                        || !call.name.equals("primeForReuse") || !call.desc.equals("()V")) return false;
+                primed = true;
+            }
+        }
+        return primed;
+    }
+
     private static boolean cold(ClassNode node) {
         var get = method(node,"acquire","(JZ)L" + SECTION + ";");
         if (get == null || !calls(get, MAP,"remove","(J)" + OBJ)
@@ -67,7 +95,7 @@ public final class VoxyResidencyTransformer {
             return false;
         // Reject a second consumer that can remove an entry without priming it.
         for (var m : node.methods) {
-            if (m != get && calls(m, MAP,"remove","(J)"+OBJ)) return false;
+            if (m != get && calls(m, MAP,"remove","(J)"+OBJ) && !primesCachedSection(m)) return false;
             if (calls(m, MAP,"removeFirst","()"+OBJ) && !calls(m, SECTION,"_releaseArray","()V")) return false;
         }
         for (var m : node.methods) {

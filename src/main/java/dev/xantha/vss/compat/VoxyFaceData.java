@@ -2,6 +2,7 @@ package dev.xantha.vss.compat;
 
 /** Section face order: -X,+X,-Y,+Y,-Z,+Z; each plane contains 1024 cells. */
 public final class VoxyFaceData {
+    public static volatile boolean surfaceReader;
     public static volatile boolean nativeLayoutVerified;
     private VoxyFaceData() { }
     public static int index(int face,int i) {

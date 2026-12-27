@@ -47,6 +47,10 @@ public class VoxyNativeFaceContractTest {
         var reader=node.methods.stream().filter(m->m.name.equals("acquireNeighborData")).findFirst().orElseThrow();
         if(!reader.desc.endsWith(")V")) {
             assertFalse(VoxyPredictionPlugin.supportsFaceLayout(node));
+            for (var insn : reader.instructions) if (insn instanceof MethodInsnNode call && call.name.equals("copyFace")) {
+                VoxySurfaceViewContract.verify(node, reader);
+                return;
+            }
             System.out.println("NATIVE_FACE_FALLBACK availability-returning backend retains native missing-neighbor policy");
             return;
         }

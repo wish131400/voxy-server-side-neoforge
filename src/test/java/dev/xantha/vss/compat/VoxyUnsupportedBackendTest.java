@@ -12,7 +12,8 @@ class VoxyUnsupportedBackendTest {
         var harness = new VoxyMixinHarness(System.getProperty("vss.voxyJar"), """
             {"required":true,"minVersion":"0.8","package":"dev.xantha.vss.mixin",
              "plugin":"dev.xantha.vss.mixin.voxy.VoxyPredictionPlugin","compatibilityLevel":"JAVA_17",
-             "client":["voxy.PredictionVoxyMeshSourceMixin","voxy.PredictionVoxyNeighborSourceMixin",
+             "client":["voxy.PredictionVoxyMeshSourceMixin","voxy.PredictionVoxyNeighborSourceMixin","voxy.PredictionVoxyDirectNeighborMixin",
+             "voxy.PredictionVoxySurfaceNeighborMixin","voxy.PredictionVoxySnapshotMixin","voxy.PredictionVoxySurfaceMigrationMixin",
              "voxy.PredictionVoxyWorldEventMixin","voxy.PredictionVoxyDetailMixin"]}
             """);
         // Remove one required method from a real supported backend. A branch's source tree

@@ -189,7 +189,14 @@ public final class VoxyIngestTracker {
         else submitted(task, scope.ticket.section);
     }
 
-    /** Only the previous value returned by pending.put was superseded by another copy. */
+    /** Ordered queues call replace before put. A miss must not consume the raw scope. */
+    public static void replacedSnapshot(Object previous, Object next) {
+        if (previous == null) return;
+        submittedSnapshot(next);
+        replaced(previous);
+    }
+
+    /** Settle only the native task actually superseded by a later snapshot. */
     public static void replaced(Object task) { settleRemoved(task, true); }
 
     /** A queue eviction or shutdown dropped an accepted section without a replacement. */

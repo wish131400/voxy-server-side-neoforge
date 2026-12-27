@@ -12,7 +12,10 @@ import org.spongepowered.asm.service.MixinService;
 
 /** Selects the render overlay as one unit before any of its target classes are loaded. */
 public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
-    private Boolean overlay;
+    private enum Reader { DIRECT, SURFACE, SURFACE_MIGRATION, UNSUPPORTED }
+    private Reader overlay;
+    private static final String VIEW = "me/cortex/voxy/common/world/SurfaceWorldView";
+    private static final String COPY_FACE = "(I[JIJ)Z";
     private Boolean capacity;
     private static final String ROOT = "me/cortex/voxy/";
     private static final String SECTION = "L" + ROOT + "common/world/WorldSection;";
@@ -20,30 +23,28 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
     @FunctionalInterface public interface Classes { ClassNode get(String name) throws Exception; }
 
     public static boolean supports(Classes classes) throws Exception {
+        return detect(classes) != Reader.UNSUPPORTED;
+    }
+
+    private static Reader detect(Classes classes) throws Exception {
         ClassNode sections = classes.get(ROOT + "common/world/WorldSection");
         boolean data = method(sections, "_unsafeGetRawDataArray", "()[J")
                 || method(sections, "_rawOrNull", "()[J") && method(sections, "getUniformValue", "()J")
                 && method(sections, "materialize", "()[J");
-        if (!data || !method(sections, "_createRawUntrackedUnsafeSection", "(IIII)" + SECTION)) return false;
+        if (!data || !method(sections, "_createRawUntrackedUnsafeSection", "(IIII)" + SECTION)) return Reader.UNSUPPORTED;
         ClassNode render = classes.get(ROOT + "client/core/VoxyRenderSystem");
-        if (!method(render, "setRenderDistance", "(F)V") && !method(render, "setRenderDistance", "(I)V")) return false;
+        if (!method(render, "setRenderDistance", "(F)V") && !method(render, "setRenderDistance", "(I)V")) return Reader.UNSUPPORTED;
         ClassNode mesh = classes.get(ROOT + "client/core/rendering/building/RenderGenerationService");
         if (!method(mesh, "acquireSection", "(J)" + SECTION)
                 || !method(mesh, "setResultConsumer", "(Ljava/util/function/Consumer;)V")
                 || !calls(mesh, "processJob", ROOT + "client/core/rendering/building/RenderDataFactory",
-                        "generateMesh", "(" + SECTION + ")L" + ROOT + "client/core/rendering/building/BuiltSection;")) return false;
+                        "generateMesh", "(" + SECTION + ")L" + ROOT + "client/core/rendering/building/BuiltSection;")) return Reader.UNSUPPORTED;
         ClassNode factory = classes.get(ROOT + "client/core/rendering/building/RenderDataFactory");
         // Liquid remainders must enter before merging; never enable a partial mesher hook.
         if(!method(factory,"prepareSectionData","([J)I") || !method(factory,"packPartialQuadData","(IJJ)J")
-                || !method(factory,"generateXFaces","()V"))return false;
-        int acquire = 0, exists = 0;
-        for (var m : factory.methods) if (m.name.equals("acquireNeighborData"))
-            for (var i : m.instructions) if (i instanceof MethodInsnNode call
-                    && call.owner.equals(ROOT + "common/world/WorldEngine") && call.desc.equals("(IIII)" + SECTION)) {
-                if (call.name.equals("acquire")) acquire++;
-                if (call.name.equals("acquireIfExists")) exists++;
-            }
-        if (!(acquire == 6 && exists == 0 || exists == 6 && acquire == 0)) return false;
+                || !method(factory,"generateXFaces","()V"))return Reader.UNSUPPORTED;
+        Reader reader = neighborReader(factory, classes);
+        if (reader == Reader.UNSUPPORTED) return Reader.UNSUPPORTED;
         ClassNode nodes = classes.get(ROOT + "client/core/rendering/hierachical/NodeManager");
         return method(nodes, "processRequest", "(J)V") && method(nodes, "makeLeafChildRequest", "(I)V")
                 && method(classes.get(ROOT + "client/core/gl/shader/ShaderLoader"), "parse", "(Ljava/lang/String;)Ljava/lang/String;")
@@ -53,8 +54,52 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
                 && method(classes.get(ROOT + "client/core/rendering/hierachical/AsyncNodeManager"),
                         "submitRequestBatch", "(L" + ROOT + "common/util/MemoryBuffer;)V")
                 && calls(classes.get(ROOT + "client/core/rendering/hierachical/AsyncNodeManager"),
-                        "worldEvent", ROOT + "client/core/rendering/SectionUpdateRouter", "forwardEvent", "(" + SECTION + "I)V");
+                        "worldEvent", ROOT + "client/core/rendering/SectionUpdateRouter", "forwardEvent", "(" + SECTION + "I)V")
+                ? reader : Reader.UNSUPPORTED;
     }
+    private static Reader neighborReader(ClassNode factory, Classes classes) throws Exception {
+        String faceArgs = "(" + SECTION + "I)";
+        var readers = factory.methods.stream().filter(m -> m.name.equals("acquireNeighborData")).toList();
+        if (readers.size() != 1) return Reader.UNSUPPORTED;
+        MethodNode read = readers.get(0);
+        if (!read.desc.equals(faceArgs + "V") && !read.desc.equals(faceArgs + "I")) return Reader.UNSUPPORTED;
+        int acquire = 0, exists = 0, copies = 0;
+        for (var i : read.instructions) if (i instanceof MethodInsnNode call) {
+            if (call.owner.equals(ROOT + "common/world/WorldEngine") && call.desc.equals("(IIII)" + SECTION)) {
+                if (call.name.equals("acquire")) acquire++;
+                if (call.name.equals("acquireIfExists")) exists++;
+            }
+            if (call.owner.equals(VIEW) && call.name.equals("copyFace") && call.desc.equals(COPY_FACE)) copies++;
+        }
+        if (copies == 0) return (acquire == 6 && exists == 0 || exists == 6 && acquire == 0)
+                ? Reader.DIRECT : Reader.UNSUPPORTED;
+        // The loop keeps Voxy's availability mask and resolves surface data before copying each plane.
+        if (copies != 1 || acquire + exists != 0 || !read.desc.equals(faceArgs + "I")
+                || factory.fields.stream().noneMatch(f -> f.name.equals("surfaceView") && f.desc.equals("L" + VIEW + ";")
+                        && (f.access & org.objectweb.asm.Opcodes.ACC_STATIC) == 0)) return Reader.UNSUPPORTED;
+        ClassNode view = classes.get(VIEW);
+        String world = ROOT + "common/world/WorldEngine";
+        if (!method(view, "close", "()V") || !method(view, "copyFace", COPY_FACE)
+                || !calls(view, "copyFace", VIEW, "sectionAt", "(III)" + SECTION)
+                || !calls(factory, "generateMesh", VIEW, "open", "(L" + world + ";" + SECTION + ")L" + VIEW + ";"))
+            return Reader.UNSUPPORTED;
+        ClassNode engine = classes.get(world);
+        if (!method(engine, "acquireIfExists", "(IIII)" + SECTION)
+                || !method(engine, "acquire", "(IIII)" + SECTION)) return Reader.UNSUPPORTED;
+        int reads = 0;
+        for (var m : view.methods) if (m.name.equals("sectionAt") && m.desc.equals("(III)" + SECTION))
+            for (var i : m.instructions) if (i instanceof MethodInsnNode call
+                    && call.owner.equals(ROOT + "common/world/WorldEngine") && call.desc.equals("(IIII)" + SECTION)) {
+                if (!call.name.equals("acquireIfExists")) return Reader.UNSUPPORTED;
+                reads++;
+            }
+        if (reads != 1) return Reader.UNSUPPORTED;
+        String migrate = "(" + SECTION + ")V";
+        if (calls(view, "open", world, "requestSurfaceMigration", migrate))
+            return method(engine, "requestSurfaceMigration", migrate) ? Reader.SURFACE_MIGRATION : Reader.UNSUPPORTED;
+        return Reader.SURFACE;
+    }
+
     private static boolean calls(ClassNode node, String method, String owner, String name, String desc) {
         for (var m : node.methods) if (m.name.equals(method))
             for (var i : m.instructions) if (i instanceof MethodInsnNode c
@@ -116,10 +161,22 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
         }
         if (!mixin.substring(mixin.lastIndexOf('.') + 1).startsWith("PredictionVoxy")) return true;
         if (overlay == null) {
-            try { overlay = supports(name -> MixinService.getService().getBytecodeProvider().getClassNode(name.replace('/', '.'))); }
-            catch (Exception missing) { overlay = false; }
+            String reason = "unsupported renderer or acquireNeighborData/SurfaceWorldView layout";
+            try { overlay = detect(name -> MixinService.getService().getBytecodeProvider().getClassNode(name.replace('/', '.'))); }
+            catch (Exception | LinkageError missing) {
+                overlay = Reader.UNSUPPORTED;
+                reason = missing.toString();
+            }
+            if (overlay == Reader.UNSUPPORTED)
+                dev.xantha.vss.common.VSSLogger.warn("VSS prediction disabled for this Voxy build: " + reason
+                        + ". Server LOD remains independent.");
         }
-        return overlay;
+        if (mixin.endsWith(".PredictionVoxyDirectNeighborMixin")) return overlay == Reader.DIRECT;
+        if (mixin.endsWith(".PredictionVoxySurfaceNeighborMixin"))
+            return overlay == Reader.SURFACE || overlay == Reader.SURFACE_MIGRATION;
+        if (mixin.endsWith(".PredictionVoxySurfaceMigrationMixin") || mixin.endsWith(".PredictionVoxySnapshotMixin"))
+            return overlay == Reader.SURFACE_MIGRATION;
+        return overlay != Reader.UNSUPPORTED;
     }
 
     public static boolean supportsNodeCommit(Classes classes) throws Exception {
@@ -219,8 +276,10 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
         if (mixin.endsWith(".C2meSplineSupportMixin")) C2meSplineTransformer.instrument(node);
         if(mixin.endsWith(".FreeTerraForgedPredictionDecorationMixin"))
             dev.xantha.vss.compat.transform.FreeTerraForgedDecorationTransformer.instrument(node);
-        if(mixin.endsWith(".PredictionVoxyNeighborSourceMixin"))
-            dev.xantha.vss.compat.VoxyFaceData.nativeLayoutVerified=supportsFaceLayout(node);
+        if (mixin.endsWith(".PredictionVoxyNeighborSourceMixin")) {
+            dev.xantha.vss.compat.VoxyFaceData.surfaceReader = overlay == Reader.SURFACE || overlay == Reader.SURFACE_MIGRATION;
+            dev.xantha.vss.compat.VoxyFaceData.nativeLayoutVerified = overlay == Reader.DIRECT && supportsFaceLayout(node);
+        }
     }
     @Override public void postApply(String target, ClassNode node, String mixin, IMixinInfo info) {
         // The other mods' mixins of this class are merged by now.

@@ -57,12 +57,14 @@ class VoxyPredictionMixinApplicationTest {
             assertEquals((byte)(1<<child),VoxyPredictionBridge.children(data,4));
         }
     }
-    @Test void actualVoxyMeshAndAllSixNeighborAcquisitionsUseTheRenderOverlay() throws Exception {
+    @Test void actualVoxyMeshAndNeighborReaderUseTheRenderOverlay() throws Exception {
         var config = """
             {"required":true,"minVersion":"0.8","package":"dev.xantha.vss.mixin",
              "plugin":"dev.xantha.vss.mixin.voxy.VoxyPredictionPlugin",
              "compatibilityLevel":"JAVA_17","client":["voxy.VoxyColdSectionMixin","voxy.VoxyResidencyMixin","voxy.VoxyQuadUploadMixin","voxy.PredictionVoxyMeshSourceMixin",
-             "voxy.PredictionVoxyNeighborSourceMixin","voxy.PredictionVoxyWorldEventMixin","voxy.PredictionVoxyDetailMixin","voxy.PredictionVoxyTraversalShaderMixin",
+             "voxy.PredictionVoxyNeighborSourceMixin","voxy.PredictionVoxyDirectNeighborMixin",
+             "voxy.PredictionVoxySurfaceNeighborMixin","voxy.PredictionVoxySnapshotMixin","voxy.PredictionVoxySurfaceMigrationMixin",
+             "voxy.PredictionVoxyWorldEventMixin","voxy.PredictionVoxyDetailMixin","voxy.PredictionVoxyTraversalShaderMixin",
              "voxy.PredictionVoxyNodeCommitMixin",
              "voxy.StrictVoxyMeshWorkMixin","voxy.StrictVoxyVisibilityMixin","voxy.StrictVoxyUploadMixin",
              "voxy.StrictVoxyBatchMixin","voxy.StrictVoxyMeshMixin","voxy.VoxyRenderDistanceMixin",
@@ -140,7 +142,25 @@ class VoxyPredictionMixinApplicationTest {
                 var method = node.methods.stream().filter(m->m.name.equals("acquireNeighborData")).findFirst().orElseThrow();
                 long calls=java.util.stream.StreamSupport.stream(method.instructions.spliterator(),false)
                         .filter(i->i instanceof MethodInsnNode c && c.name.contains("vss$predictionNeighbor")).count();
-                assertEquals(6,calls);
+                boolean surface = java.util.stream.StreamSupport.stream(method.instructions.spliterator(), false)
+                        .anyMatch(i -> i instanceof MethodInsnNode c && c.name.equals("copyFace"));
+                assertEquals(surface ? 0 : 6, calls);
+                if (surface) {
+                    var view = new ClassNode();
+                    new ClassReader(harness.apply("me.cortex.voxy.common.world.SurfaceWorldView")).accept(view, 0);
+                    for (var m : view.methods) new Analyzer<>(new BasicVerifier()).analyze(view.name, m);
+                    assertTrue(view.interfaces.contains("dev/xantha/vss/compat/VoxyPredictionBridge$RenderView"));
+                    if (view.methods.stream().flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
+                            .anyMatch(i -> i instanceof MethodInsnNode c && c.name.equals("requestSurfaceMigration"))) {
+                        var engine = new ClassNode();
+                        new ClassReader(harness.apply("me.cortex.voxy.common.world.WorldEngine")).accept(engine, 0);
+                        for (var m : engine.methods) new Analyzer<>(new BasicVerifier()).analyze(engine.name, m);
+                        assertTrue(engine.methods.stream().anyMatch(m -> m.name.contains("vss$skipSnapshot")));
+                    }
+                    assertEquals(1, view.methods.stream().filter(m -> m.name.equals("sectionAt"))
+                            .flatMap(m -> java.util.stream.StreamSupport.stream(m.instructions.spliterator(), false))
+                            .filter(i -> i instanceof MethodInsnNode c && c.name.contains("vss$predictionNeighbor")).count());
+                }
                 for(String helper:java.util.List.of("pack","meshTransitions","legacyMesher"))
                     assertTrue(node.methods.stream().flatMap(m->java.util.stream.StreamSupport.stream(m.instructions.spliterator(),false))
                         .anyMatch(i->i instanceof MethodInsnNode c && c.owner.equals("dev/xantha/vss/compat/VoxyFluidSurface") && c.name.equals(helper)),helper);

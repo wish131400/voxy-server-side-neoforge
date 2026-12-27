@@ -14,6 +14,7 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
     private static final String TARGET = "me.cortex.voxy.common.world.service.VoxelIngestService";
     private static final String TRACKER = "dev/xantha/vss/compat/VoxyIngestTracker";
     private static final String DEQUE = "java/util/concurrent/ConcurrentLinkedDeque";
+    private static final String ORDERED = "it/unimi/dsi/fastutil/objects/Object2ObjectLinkedOpenHashMap";
     private static final String MAP = "java/util/concurrent/ConcurrentHashMap";
     private static final String OBJECT = "Ljava/lang/Object;";
     private static final String REMOVE = "(" + OBJECT + ")" + OBJECT;
@@ -26,6 +27,8 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
         MethodNode worker = method(node, "processJob", "()V");
         if (worker == null || (worker.access & (Opcodes.ACC_STATIC | Opcodes.ACC_ABSTRACT)) != 0) return false;
         String task = node.name + "$IngestSection";
+        if (hasField(node, "ingestQueue", "L" + ORDERED + ";"))
+            return instrumentOrdered(node, worker, task);
         List<MethodInsnNode> pops = calls(worker, DEQUE, "pop", "()" + OBJECT);
         pops.addAll(calls(worker, DEQUE, "poll", "()" + OBJECT));
         if (pops.size() != 1) return false;
@@ -54,6 +57,7 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
             List<MethodNode> raw = node.methods.stream().filter(m -> m.name.equals("rawIngest0")
                     && calls(m, DEQUE, "add", "(" + OBJECT + ")Z").size()
                         + calls(m, node.name, "submit", submitDescriptor).size()
+                        + calls(m, node.name, "queueIngest", submitDescriptor).size()
                         + calls(m, node.name, "enqueueSnapshot", submitDescriptor).size() == 1).toList();
             if (raw.size() != 1) return false;
             enqueue = raw.get(0);
@@ -64,6 +68,7 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
                 String descriptor = "(L" + task + ";)Z";
                 var delegates = calls(enqueue, node.name, "submit", descriptor);
                 delegates.addAll(calls(enqueue, node.name, "enqueueSnapshot", descriptor));
+                delegates.addAll(calls(enqueue, node.name, "queueIngest", descriptor));
                 if (delegates.size() != 1) return false;
                 enqueue = method(node, delegates.get(0).name, descriptor);
                 if (enqueue == null || (enqueue.access & Opcodes.ACC_STATIC) != 0) return false;
@@ -117,10 +122,7 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
         // Preserve the actual native call and its exception behavior. Only a successful
         // write certifies real air; normal returns, cap drops and failed jobs do not.
         for (MethodNode writer : writers) {
-            for (MethodInsnNode update : calls(writer, UPDATER, "insertUpdate", UPDATE)) {
-                writer.instructions.insertBefore(update,new InsnNode(Opcodes.DUP2));
-                writer.instructions.insert(update,call("committed","(" + OBJECT + OBJECT + ")V"));
-            }
+            trackWrites(writer);
             if (writer != worker) writer.maxStack += 2;
         }
         if (pending) {
@@ -131,6 +133,74 @@ public final class StrictVoxyIngestPlugin implements IMixinConfigPlugin {
         } else after(worker, pops.get(0), "workerTask");
         enqueue.maxStack += 2;
         worker.maxStack += 2;
+        if (enqueue.name.equals("queueIngest")) {
+            MethodNode shutdown = method(node, "shutdown", "()V");
+            if (shutdown != null) for (var poll : calls(shutdown, DEQUE, "poll", "()" + OBJECT)) {
+                after(shutdown, poll, "discarded");
+                shutdown.maxStack++;
+            }
+        }
+        return finish(node, worker);
+    }
+
+    private static void trackWrites(MethodNode writer) {
+        for (MethodInsnNode update : calls(writer, UPDATER, "insertUpdate", UPDATE)) {
+            writer.instructions.insertBefore(update,new InsnNode(Opcodes.DUP2));
+            writer.instructions.insert(update,call("committed","(" + OBJECT + OBJECT + ")V"));
+        }
+    }
+
+    // Both publication and removal run under the service lock. A failed replace is a
+    // lookup only: bind after a successful replacement or insertion, never before it.
+    private static boolean instrumentOrdered(ClassNode node, MethodNode worker, String task) {
+        String descriptor = "(L" + task + ";)Z";
+        MethodNode enqueue = method(node, "queueIngest", descriptor);
+        MethodNode shutdown = method(node, "shutdown", "()V");
+        if (enqueue == null || shutdown == null
+                || (enqueue.access & (Opcodes.ACC_STATIC | Opcodes.ACC_SYNCHRONIZED)) != Opcodes.ACC_SYNCHRONIZED
+                || node.methods.stream().filter(m -> m.name.equals("rawIngest0"))
+                        .mapToInt(m -> calls(m, node.name, enqueue.name, descriptor).size()).sum() != 1
+                || calls(worker, UPDATER, "insertUpdate", UPDATE).isEmpty()) return false;
+        var replacements = calls(enqueue, ORDERED, "replace", PUT);
+        var inserts = calls(enqueue, ORDERED, "put", PUT);
+        var pops = calls(worker, ORDERED, "removeFirst", "()" + OBJECT);
+        var drops = calls(shutdown, ORDERED, "removeFirst", "()" + OBJECT);
+        if (replacements.size() != 1 || inserts.size() != 1 || pops.size() != 1 || drops.size() != 1) return false;
+        boolean locked = (worker.access & Opcodes.ACC_SYNCHRONIZED) != 0;
+        for (var i : worker.instructions) {
+            if (i == pops.get(0)) break;
+            if (i.getOpcode() == Opcodes.MONITORENTER) locked = true;
+            if (i.getOpcode() == Opcodes.MONITOREXIT) locked = false;
+        }
+        if (!locked) return false;
+        for (var read : List.of(pops.get(0), drops.get(0))) {
+            if (!(nextCode(read) instanceof TypeInsnNode cast) || cast.getOpcode() != Opcodes.CHECKCAST
+                    || !cast.desc.equals(task)) return false;
+        }
+        for (var write : List.of(replacements.get(0), inserts.get(0))) {
+            var prior = write.getPrevious();
+            while (prior != null && prior.getOpcode() < 0) prior = prior.getPrevious();
+            if (!(prior instanceof VarInsnNode arg) || arg.getOpcode() != Opcodes.ALOAD || arg.var != 1) return false;
+        }
+        var replace = new InsnList();
+        replace.add(new InsnNode(Opcodes.DUP));
+        replace.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        replace.add(call("replacedSnapshot", "(" + OBJECT + OBJECT + ")V"));
+        enqueue.instructions.insert(replacements.get(0), replace);
+        var insert = new InsnList();
+        insert.add(new VarInsnNode(Opcodes.ALOAD, 1));
+        insert.add(call("submittedSnapshot", "(" + OBJECT + ")V"));
+        enqueue.instructions.insert(inserts.get(0), insert);
+        after(worker, pops.get(0), "workerTask");
+        after(shutdown, drops.get(0), "discarded");
+        trackWrites(worker);
+        worker.maxStack += 2;
+        shutdown.maxStack++;
+        enqueue.maxStack += 2;
+        return finish(node, worker);
+    }
+
+    private static boolean finish(ClassNode node, MethodNode worker) {
         wrapWorker(node, worker);
 
         MethodNode marker = new MethodNode(Opcodes.ACC_PUBLIC | Opcodes.ACC_STATIC | Opcodes.ACC_SYNTHETIC,

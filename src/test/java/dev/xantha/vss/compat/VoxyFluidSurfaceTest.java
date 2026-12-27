@@ -12,7 +12,7 @@ public class VoxyFluidSurfaceTest {
     private static final long WATER=1L<<52|1L<<49|1L<<53, MODEL=7L<<26;
     public static class NativeFactory {
         public static boolean VERIFY_MESHING=false;
-        public int quadCount,minX=99,minY=99,minZ=99,maxX,maxY,maxZ;
+        public int droppedQuads,quadCount,minX=99,minY=99,minZ=99,maxX,maxY,maxZ;
         public long quadBufferPtr;
         public int[] quadCounters=new int[8];
     }
@@ -23,7 +23,6 @@ public class VoxyFluidSurfaceTest {
         try(var jar=new ZipFile(System.getProperty("vss.voxyJar"))) {
             new ClassReader(jar.getInputStream(jar.getEntry(owner+"$Mesher.class"))).accept(node,0);
         }
-        var emit=node.methods.stream().filter(m->m.name.equals("emitQuad")).findFirst().orElseThrow();
         String target="VssReleasedLiquidEmitter";
         var remap=new SimpleRemapper(Map.of(node.name,target,owner,Type.getInternalName(NativeFactory.class),
                 "org/lwjgl/system/MemoryUtil",Type.getInternalName(VoxyFluidSurfaceTest.class)));
@@ -32,7 +31,10 @@ public class VoxyFluidSurfaceTest {
         for(var field:node.fields)writer.visitField(Opcodes.ACC_PUBLIC,field.name,remap.mapDesc(field.desc),null,null).visitEnd();
         var ctor=writer.visitMethod(Opcodes.ACC_PUBLIC,"<init>","()V",null,null);ctor.visitCode();ctor.visitVarInsn(Opcodes.ALOAD,0);
         ctor.visitMethodInsn(Opcodes.INVOKESPECIAL,"java/lang/Object","<init>","()V",false);ctor.visitInsn(Opcodes.RETURN);ctor.visitMaxs(1,1);ctor.visitEnd();
-        emit.accept(new MethodRemapper(writer.visitMethod(Opcodes.ACC_PUBLIC,emit.name,emit.desc,null,null),remap));writer.visitEnd();
+        // Some meshers delegate the five-argument entry point to an encoded-size overload.
+        for (var emit : node.methods) if (emit.name.equals("emitQuad"))
+            emit.accept(new MethodRemapper(writer.visitMethod(Opcodes.ACC_PUBLIC,emit.name,emit.desc,null,null),remap));
+        writer.visitEnd();
         Class<?> type=new ClassLoader(getClass().getClassLoader()) {Class<?> make(byte[] b){return defineClass(target,b,0,b.length);}}.make(writer.toByteArray());
         Object emitter=type.getConstructor().newInstance();var factory=new NativeFactory();type.getField("this$0").set(emitter,factory);
         var method=type.getMethod("emitQuad",int.class,int.class,int.class,int.class,long.class);

@@ -123,6 +123,10 @@ class VoxySurfaceHeightsTest {
             uint makeQuadFlags(uint a,uint b,ivec2 c,BlockModel d,uint e){return 0u;}
             uvec3 makeRemainingAttributes(BlockModel a,Quad b,uint c,uint d){return uvec3(0);}
             bool modelUsesBalancedLeafCutout(BlockModel m){return false;}
+            // The height probe has no circular clipping or lava. The full vertex pass uses native bindings.
+            float circularLodBoundaryEnabled=0.0,lodBoundaryFadeEnd=0.0;
+            vec3 cameraSubPos=vec3(0);
+            bool modelIsLava(BlockModel m){return false;}
             bool modelIsFluid(BlockModel m){return TEST_SOLID==0;}
             uint makeBalancedLeafSeed(Quad q,ivec3 p,uint l,uint f){return 0u;}
             float resolveFluidTopIndentation(BlockModel m,uint f,float b,float y,float s,ivec3 p,uint l){

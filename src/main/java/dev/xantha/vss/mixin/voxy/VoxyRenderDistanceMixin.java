@@ -18,9 +18,10 @@ public abstract class VoxyRenderDistanceMixin {
     }
 
     @Group(name = "vss$farPlane", min = 1)
-    @ModifyVariable(method = "computeProjectionMat(Lme/cortex/voxy/client/core/RenderProperties;Lorg/joml/Matrix4fc;FF)Lorg/joml/Matrix4f;",
-            at = @At("HEAD"), argsOnly = true, ordinal = 1, require = 0)
-    private static float vss$projectionRangeFarPlane(float original) {
+    @ModifyArg(method = "setupViewport", at = @At(value = "INVOKE", target =
+            "Lme/cortex/voxy/client/core/VoxyRenderSystem;computeProjectionMat(Lme/cortex/voxy/client/core/RenderProperties;Lorg/joml/Matrix4fc;FF)Lorg/joml/Matrix4f;"),
+            index = 3, require = 0)
+    private float vss$projectionRangeFarPlane(float original) {
         return VoxyPredictionBridge.farPlane(original);
     }
 

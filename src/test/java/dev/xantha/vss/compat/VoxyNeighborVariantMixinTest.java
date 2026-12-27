@@ -13,7 +13,8 @@ class VoxyNeighborVariantMixinTest {
         var harness = new VoxyMixinHarness(System.getProperty("vss.voxyJar"), """
             {"required":true,"minVersion":"0.8","package":"dev.xantha.vss.mixin",
              "plugin":"dev.xantha.vss.mixin.voxy.VoxyPredictionPlugin","compatibilityLevel":"JAVA_17",
-             "client":["voxy.PredictionVoxyNeighborSourceMixin"],"injectors":{"defaultRequire":1}}
+             "client":["voxy.PredictionVoxyNeighborSourceMixin","voxy.PredictionVoxyDirectNeighborMixin",
+             "voxy.PredictionVoxySurfaceNeighborMixin","voxy.PredictionVoxySnapshotMixin","voxy.PredictionVoxySurfaceMigrationMixin"],"injectors":{"defaultRequire":1}}
             """);
         String target = "me.cortex.voxy.client.core.rendering.building.RenderDataFactory";
         var input = harness.getClassNode(target);

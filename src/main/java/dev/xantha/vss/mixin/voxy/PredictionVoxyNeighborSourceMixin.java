@@ -46,7 +46,7 @@ public abstract class PredictionVoxyNeighborSourceMixin {
     @Inject(method = "<init>", at = @At("RETURN"), require = 1)
     private void vss$neighborsReady(CallbackInfo ci) {
         vss$legacyFluid=VoxyFluidSurface.legacyMesher(getClass());
-        VoxyPredictionBridge.hookSeen(true);
+        VoxyPredictionBridge.neighborFactoryReady(this);
     }
 
     @Group(name="vss$faceReader",min=1,max=1)
@@ -59,21 +59,5 @@ public abstract class PredictionVoxyNeighborSourceMixin {
     private void vss$copyFacesWithAvailability(@Coerce Object section,int mask,CallbackInfoReturnable<Integer> ci) {
         // Availability-returning backends retain their native missing-neighbor policy.
         // Their layout is deliberately excluded from the optional plane-reader allowlist.
-    }
-
-    @Coerce
-    @Group(name = "vss$neighbors", min = 6, max = 6)
-    @Redirect(method = "acquireNeighborData", at = @At(value = "INVOKE",
-            target = "Lme/cortex/voxy/common/world/WorldEngine;acquire(IIII)Lme/cortex/voxy/common/world/WorldSection;"), require = 0)
-    private Object vss$predictionNeighbor(@Coerce Object world, int lod, int x, int y, int z) {
-        return VoxyPredictionBridge.neighborSection(world, lod, x, y, z);
-    }
-
-    @Coerce
-    @Group(name = "vss$neighbors", min = 6, max = 6)
-    @Redirect(method = "acquireNeighborData", at = @At(value = "INVOKE",
-            target = "Lme/cortex/voxy/common/world/WorldEngine;acquireIfExists(IIII)Lme/cortex/voxy/common/world/WorldSection;"), require = 0)
-    private Object vss$predictionNeighborIfExists(@Coerce Object world, int lod, int x, int y, int z) {
-        return VoxyPredictionBridge.neighborSectionIfExists(world, lod, x, y, z);
     }
 }
