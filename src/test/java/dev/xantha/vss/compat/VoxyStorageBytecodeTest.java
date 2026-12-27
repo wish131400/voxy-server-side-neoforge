@@ -226,8 +226,21 @@ class VoxyStorageBytecodeTest {
 
     @Test void actualNativeSaveBodyExecutesAndRethrowsFailuresWithoutPersistingFalseAuthority() throws Exception {
         VoxyRealCoveragePersistence.reset();
-        String path = Arrays.stream(System.getProperty("vss.coverageVoxyJars").split("[|]"))
-                .filter(p -> p.contains("neo-voxy-0.3.1-forge-client")).findFirst().orElseThrow();
+        String path = null;
+        // The fixture executes the direct saver, not the batched interface tested above.
+        for (String candidate : System.getProperty("vss.coverageVoxyJars").split("[|]")) {
+            try (ZipFile zip = new ZipFile(candidate)) {
+                var service = read(zip, SAVER);
+                boolean direct = service.methods.stream().flatMap(m -> Arrays.stream(m.instructions.toArray()))
+                        .anyMatch(i -> i instanceof MethodInsnNode call && call.name.equals("saveSection")
+                                && call.owner.equals("me/cortex/voxy/common/config/section/SectionStorage"));
+                if (direct && read(zip, STORAGE).fields.stream().anyMatch(f -> f.name.equals("MEMORY_CACHE"))) {
+                    path = candidate;
+                    break;
+                }
+            }
+        }
+        assertNotNull(path, "Matrix must include a native direct saver with a memory cache");
         ClassNode nativeNode, saver, engineNode;
         try (ZipFile zip = new ZipFile(path)) {
             nativeNode = read(zip, STORAGE); saver = read(zip, SAVER); engineNode = read(zip, ENGINE);
