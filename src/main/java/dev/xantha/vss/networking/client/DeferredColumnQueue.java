@@ -6,8 +6,10 @@ import it.unimi.dsi.fastutil.ints.Int2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.Long2ObjectOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import it.unimi.dsi.fastutil.longs.LongList;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.util.ArrayList;
 import java.util.Iterator;
+import java.util.function.LongPredicate;
 
 final class DeferredColumnQueue implements Iterable<Long> {
     private final Long2ObjectOpenHashMap<Entry> columns = new Long2ObjectOpenHashMap<>();
@@ -128,6 +130,16 @@ final class DeferredColumnQueue implements Iterable<Long> {
     void compact() {
         moved = true;
         queued = active.size();
+    }
+
+    LongOpenHashSet matchingOutside(int x, int z, int radius, LongPredicate matches) {
+        LongOpenHashSet result = new LongOpenHashSet();
+        // Ring links can still refer to an older center until the next poll.
+        for (int i = 0; i < active.size(); i++) {
+            long packed = active.get(i).packed;
+            if (PositionUtil.isOutOfRange(packed, x, z, radius) && matches.test(packed)) result.add(packed);
+        }
+        return result;
     }
 
     private void refreshRings() {

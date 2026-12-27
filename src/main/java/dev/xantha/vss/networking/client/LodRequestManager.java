@@ -104,6 +104,8 @@ public final class LodRequestManager {
     private static final int ESTIMATED_SYNC_COLUMN_BYTES = 48 * 1024;
     private static final long REQUEST_DIAGNOSTIC_INTERVAL_NANOS = 5_000_000_000L;
 
+    private int pruneX, pruneZ, pruneRadius = -1;
+    private final LongOpenHashSet outsidePruneWindow = new LongOpenHashSet();
     final Long2LongOpenHashMap columnTimestamps = new Long2LongOpenHashMap();
     final LongOpenHashSet dirtyColumns = new LongOpenHashSet();
     private final Long2LongOpenHashMap dirtyColumnTimestamps = new Long2LongOpenHashMap();
@@ -744,6 +746,7 @@ public final class LodRequestManager {
             int[] replacementSectionYs) {
         long requiredTimestamp = dirtyColumnTimestamps.get(packed);
         columnTimestamps.put(packed, columnTimestamp);
+        noteColumnWrite(packed);
         strictUnavailableColumns.remove(packed);
         requestScanPending = true;
         rememberKnownColumn(dimension, packed, columnTimestamp, replacementSectionYs);
@@ -804,6 +807,7 @@ public final class LodRequestManager {
                 }
             }
             dirtyColumnTimestamps.put(packed, dirtyTimestamp);
+            noteColumnWrite(packed);
             changed.add(packed);
             clearBackoff(packed);
             dirtyColumns.add(packed);
@@ -850,6 +854,7 @@ public final class LodRequestManager {
                 // Settle the hole only after a full read/generation attempt,
                 // or when this pass explicitly asks for cached LOD only.
                 strictUnavailableColumns.add(packed);
+                noteColumnWrite(packed);
                 dev.xantha.vss.compat.StrictLodVisibility.workChanged();
             }
             dirtyColumns.remove(packed);
@@ -874,6 +879,7 @@ public final class LodRequestManager {
             } else {
                 if (outerMiss) generationDiagnostics.record("outerReadMiss");
                 columnTimestamps.put(packed, 0L);
+                noteColumnWrite(packed);
                 if (cacheOnlyReload.isActive() && !outerMiss) {
                     diskMissedColumns.remove(packed);
                 } else {
@@ -902,6 +908,7 @@ public final class LodRequestManager {
                     deferColumn(packed);
                 } else {
                     columnTimestamps.put(packed, 0L);
+                    noteColumnWrite(packed);
                     if (cacheOnlyReload.isActive()) {
                         diskMissedColumns.remove(packed);
                     } else {
@@ -1432,6 +1439,7 @@ public final class LodRequestManager {
                 }
             }
             columnTimestamps.put(packed, Math.max(columnTimestamps.get(packed), columnTimestamp));
+            noteColumnWrite(packed);
             diskMissedColumns.remove(packed);
             if (!dirtyColumns.contains(packed)) {
                 deferredColumns.remove(packed);
@@ -1855,14 +1863,8 @@ public final class LodRequestManager {
             clearMissState(packed);
         }
 
-        LongOpenHashSet staleDeferred = new LongOpenHashSet();
-        for (long packed : deferredColumns) {
-            if (!dirtyColumns.contains(packed)
-                    && diskMissedColumns.contains(packed)
-                    && chebyshevDistance(packed, playerCx, playerCz) > activeGenerationRadius) {
-                staleDeferred.add(packed);
-            }
-        }
+        LongOpenHashSet staleDeferred = deferredColumns.matchingOutside(playerCx, playerCz, activeGenerationRadius,
+                packed -> !dirtyColumns.contains(packed) && diskMissedColumns.contains(packed));
         for (long packed : staleDeferred) {
             deferredColumns.remove(packed);
             clearMissState(packed);
@@ -1872,7 +1874,34 @@ public final class LodRequestManager {
         }
     }
 
-    private void pruneAround(int playerCx, int playerCz, int pruneDistance) {
+    // Pregen, presence reconciliation and notices can arrive outside the last
+    // window. Keep their normal lifetime, even if the next move brings them in.
+    private void noteColumnWrite(long packed) {
+        if (pruneRadius >= 0 && PositionUtil.isOutOfRange(packed, pruneX, pruneZ, pruneRadius))
+            outsidePruneWindow.add(packed);
+    }
+
+    private LongOpenHashSet leavingColumns(int x, int z, int radius) {
+        int side = 2 * radius + 1;
+        int dx = Math.abs(x - pruneX), dz = Math.abs(z - pruneZ);
+        long strip = (long) side * side - (long) Math.max(0, side - dx) * Math.max(0, side - dz);
+        if (radius != pruneRadius || dx >= side || dz >= side || strip + outsidePruneWindow.size()
+                >= columnTimestamps.size() + dirtyColumnTimestamps.size() + strictUnavailableColumns.size())
+            return allOutside(x, z, radius);
+
+        LongOpenHashSet stale = new LongOpenHashSet();
+        java.util.function.LongConsumer check = packed -> {
+            if (columnTimestamps.containsKey(packed) || dirtyColumnTimestamps.containsKey(packed)
+                    || strictUnavailableColumns.contains(packed)) stale.add(packed);
+        };
+        // Reversing the move gives old minus new, including diagonal corners once.
+        visitEnteringColumns(x, z, pruneX, pruneZ, radius, check);
+        for (long packed : outsidePruneWindow)
+            if (PositionUtil.isOutOfRange(packed, x, z, radius)) check.accept(packed);
+        return stale;
+    }
+
+    private LongOpenHashSet allOutside(int playerCx, int playerCz, int pruneDistance) {
         LongOpenHashSet staleColumns = new LongOpenHashSet();
         for (long packed : columnTimestamps.keySet()) {
             if (PositionUtil.isOutOfRange(packed, playerCx, playerCz, pruneDistance)) {
@@ -1889,6 +1918,15 @@ public final class LodRequestManager {
                 staleColumns.add(packed);
             }
         }
+        return staleColumns;
+    }
+
+    private void pruneAround(int playerCx, int playerCz, int pruneDistance) {
+        LongOpenHashSet staleColumns = leavingColumns(playerCx, playerCz, pruneDistance);
+        pruneX = playerCx;
+        pruneZ = playerCz;
+        pruneRadius = pruneDistance;
+        outsidePruneWindow.clear();
         for (long packed : staleColumns) {
             strictSections.remove(strictSectionsKey(packed));
             strictUnavailableColumns.remove(packed);
@@ -1963,6 +2001,8 @@ public final class LodRequestManager {
             ClientPredictionState.onDirtyColumnsRetired(lastDimension, dirtyColumnTimestamps.keySet().toLongArray());
         }
         columnTimestamps.clear();
+        pruneRadius = -1;
+        outsidePruneWindow.clear();
         dirtyColumns.clear();
         dirtyColumnTimestamps.clear();
         requestTracker.clear();
