@@ -1,6 +1,6 @@
-# Voxy Server Side NeoForge
+# Voxy Server Side Horizon NeoForge
 
-Voxy Server Side（VSS）让服务端读取、生成、缓存并发送真实远景列，减少客户端重复生成与下载。客户端还可使用 Rust / Java 预测远处地形、完整植被和地表结构；真实数据与预测体素共同交给 Voxy 构网、细化和渲染，真实数据优先。
+Voxy Server Side Horizon（VSS）让服务端读取、生成、缓存并发送真实远景列，减少客户端重复生成与下载。客户端还可使用 Rust / Java 预测远处地形、完整植被和地表结构；真实数据与预测体素共同交给 Voxy 构网、细化和渲染，真实数据优先。
 
 [文档目录](docs/README.md) · [0.3.9 更新日志](CHANGELOG.md) · [升级说明](docs/user-guide/upgrade.md) · [下载](https://www.curseforge.com/minecraft/mc-mods/voxy-server-side-forge-neoforge)
 
@@ -24,7 +24,7 @@ Voxy Server Side（VSS）让服务端读取、生成、缓存并发送真实远�
 
 [安装依赖](docs/user-guide/installation.md) · [配置](docs/user-guide/configuration.md) · [命令与预生成](docs/user-guide/commands.md) · [缓存与排错](docs/user-guide/cache-and-troubleshooting.md)
 
-各版本的预测默认半径为 512 区块，远区模板装饰默认开启。精确装饰半径为 64 区块，外加 16 区块提前细化带；远处先显示模板植被，再补齐未替代的装饰和结构，靠近后转回精确计算。模板按种子和群系规则散布，位置和形态可能与精确结果不同。旧配置只迁移原默认值，已迁移后手动关闭或自定义的距离继续保留。支持本地缓存和望远镜额外加载。准确内容以服务端真实列为准。详见[预测与远景](docs/user-guide/prediction.md)。
+各版本的预测默认半径为 512 区块，远区模板装饰默认开启。支持快速模板且近场真实预加载生效时，模板植被可以保留到真实区块接管。使用混合模式时，精确装饰半径为 64 区块，另有 16 区块提前细化带。模板按种子和群系规则散布，位置和形态可能与精确结果不同。旧配置只迁移原默认值，已迁移后手动关闭或自定义的距离继续保留。支持本地缓存和望远镜额外加载。准确内容以服务端真实列为准。详见[预测与远景](docs/user-guide/prediction.md)。
 
 ## 开发与项目
 
