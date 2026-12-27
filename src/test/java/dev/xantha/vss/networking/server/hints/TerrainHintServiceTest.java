@@ -222,11 +222,21 @@ class TerrainHintServiceTest {
         var biomes = ColumnFilterFixtures.biomes();
         deep.fillBiomesFromNoise((x, y, z, climate) -> biomes.getHolderOrThrow(Biomes.DRIPSTONE_CAVES), null, 0, 0, 0);
         surface.fillBiomesFromNoise((x, y, z, climate) -> biomes.getHolderOrThrow(Biomes.SNOWY_PLAINS), null, 0, 0, 0);
-        for (int y = 1; y < 16; y++) for (int x : new int[]{0, 8}) deep.setBlockState(x, y, 0, Blocks.WATER.defaultBlockState());
+        for (int y = 1; y < 16; y++) for (int x : new int[]{0, 8, 12}) deep.setBlockState(x, y, 0, Blocks.WATER.defaultBlockState());
         surface.setBlockState(0, 0, 0, Blocks.ICE.defaultBlockState());
         surface.setBlockState(4, 0, 0, Blocks.STONE.defaultBlockState());
         surface.setBlockState(4, 1, 0, Blocks.ICE.defaultBlockState());
         surface.setBlockState(8, 0, 0, Blocks.PACKED_ICE.defaultBlockState());
+        deep.setBlockState(12, 0, 0, Blocks.STONE.defaultBlockState());
+        surface.setBlockState(12, 0, 0, Blocks.ICE.defaultBlockState());
+        surface.setBlockState(12, 1, 0, Blocks.SNOW.defaultBlockState());
+        // Snow in the next section must not hide the water, or erase snow on dry land.
+        deep.setBlockState(0, 0, 4, Blocks.STONE.defaultBlockState());
+        for (int y = 1; y < 15; y++) deep.setBlockState(0, y, 4, Blocks.WATER.defaultBlockState());
+        deep.setBlockState(0, 15, 4, Blocks.ICE.defaultBlockState());
+        surface.setBlockState(0, 0, 4, Blocks.SNOW.defaultBlockState());
+        deep.setBlockState(4, 15, 4, Blocks.STONE.defaultBlockState());
+        surface.setBlockState(4, 0, 4, Blocks.SNOW.defaultBlockState());
         var b = new FriendlyByteBuf(Unpooled.buffer());
         try {
             b.writeVarInt(2).writeByte(-1);
@@ -242,7 +252,10 @@ class TerrainHintServiceTest {
                     new TerrainHintS2CPayload.Point(0, -15, 1, 1, ResourceLocation.withDefaultNamespace("stone"), plains),
                     // Ice on ground and an iceberg stay ground.
                     new TerrainHintS2CPayload.Point(1, 2, 2, 0, ResourceLocation.withDefaultNamespace("ice"), plains),
-                    new TerrainHintS2CPayload.Point(2, 1, 1, 0, ResourceLocation.withDefaultNamespace("packed_ice"), plains)), points);
+                    new TerrainHintS2CPayload.Point(2, 1, 1, 0, ResourceLocation.withDefaultNamespace("packed_ice"), plains),
+                    new TerrainHintS2CPayload.Point(3, -15, 1, 1, ResourceLocation.withDefaultNamespace("stone"), plains),
+                    new TerrainHintS2CPayload.Point(4, -15, 0, 1, ResourceLocation.withDefaultNamespace("stone"), Biomes.DRIPSTONE_CAVES.location()),
+                    new TerrainHintS2CPayload.Point(5, 1, 1, 0, ResourceLocation.withDefaultNamespace("snow"), plains)), points);
         } finally { b.release(); }
     }
     @Test void highestSectionWinsAndAirIsUnknown() throws Exception {

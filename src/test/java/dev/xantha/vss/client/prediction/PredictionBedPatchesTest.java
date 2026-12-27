@@ -215,6 +215,26 @@ class PredictionBedPatchesTest {
         }
     }
 
+    @Test void sandOverDirtSurvivesTwoReductionsUnlessWePaintedIt() {
+        try (var context = world()) {
+            for (int flags : new int[]{ClientColumnSample.FLAG_CAPTURED, 0}) {
+                var sample = new ClientColumnSample(BED, SEA, biome(context, WET), id(Blocks.SAND), 0, 0, 0, 0, 1, flags,
+                        0, id(Blocks.DIRT), id(Blocks.STONE), ClientColumnSample.NO_SPAN, ClientColumnSample.NO_SPAN,
+                        ClientColumnSample.NO_SPAN, ClientColumnSample.NO_SPAN);
+                for (int lod = 1; lod <= 2; lod++) {
+                    var parent = new PredictionTileKey(Level.OVERWORLD, 0, 0, lod);
+                    var children = PredictionParentLodTest.children(parent);
+                    for (var child : children.values()) java.util.Arrays.fill(child.samples(), sample);
+                    var input = PredictionParentLod.capture(parent, 8, PredictionParentLodTest.LAYOUT, children,
+                            java.util.Set.of(), java.util.Map.of());
+                    sample = PredictionParentLod.reduce(input, context).samples()[11];
+                    assertFalse(sample.captured());
+                    assertEquals(id(Blocks.SAND), sample.topBlockIndex(), "LOD " + lod);
+                }
+            }
+        }
+    }
+
     @Test void wideTilesMadeFromFinerOnesHaveNoPatches() {
         try (var context = world()) {
             var parent = new PredictionTileKey(Level.OVERWORLD, 0, 0, 1);

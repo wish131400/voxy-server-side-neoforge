@@ -819,6 +819,7 @@ public class ClientTerrainSampler implements AutoCloseable {
 
     /** What a sample of a finished grid becomes in a cell of this size, in blocks. Finished grids of larger cells lack some details. */
     ClientColumnSample reducedWater(ClientColumnSample sample, int step) {
+        if ((sample.flags() & ClientColumnSample.FLAG_BED_PATCH) == 0) return sample;
         var context = decorationContext();
         if (context != this) return context.reducedWater(sample, step);
         if (step <= PredictionBedPatches.COARSEST_STEP_BLOCKS || !PredictionSeaIce.predictedWater(sample)

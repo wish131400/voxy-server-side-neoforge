@@ -39,6 +39,8 @@ public record ClientColumnSample(
     public static final int FLAG_SNOW = 1;
     public static final int FLAG_ICE = 1 << 1;
     public static final int FLAG_TREE_HERE = 1 << 2;
+    /** Surface material placed by the prediction disk pass, removable at coarse LODs. */
+    static final int FLAG_BED_PATCH = 1 << 13;
     public static final int FLAG_CAPTURED = 1 << 30;
     public static final int FLAG_NO_SURFACE = 1 << 29;
     /** No underground occupancy was sampled. Exterior rendering may close the heightfield;

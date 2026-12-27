@@ -48,9 +48,13 @@ final class TerrainHintSampler {
                     for (int y = 15; y >= 0; y--) {
                         var state = section.getBlockState(x, y, z);
                         if (state.isAir()) continue;
+                        // A snow layer can hide the ice, including at a section boundary.
+                        // Keep ordinary snow on land and on packed ice as the visible surface.
+                        if (fluid == 0 && state.is(Blocks.SNOW)
+                                && frozenSurface(sections, entry.getKey(), x, y - 1, z)) continue;
                         int floor = entry.getKey() * 16 + y + 1;
                         // The frozen top of open water is no ground. The packet has no word for it and the client ices its own water.
-                        boolean frozen = fluid == 0 && state.is(Blocks.ICE) && overWater(sections, entry.getKey(), x, y, z);
+                        boolean frozen = fluid == 0 && state.is(Blocks.ICE) && frozenSurface(sections, entry.getKey(), x, y, z);
                         if (frozen || !state.getFluidState().isEmpty()) {
                             int kind = frozen || state.is(Blocks.WATER) ? 1 : state.is(Blocks.LAVA) ? 2 : 0;
                             if (kind == 0 || fluid != 0 && fluid != kind) continue slots;
@@ -73,11 +77,11 @@ final class TerrainHintSampler {
         } finally { buf.release(); }
     }
 
-    private static boolean overWater(Map<Integer, LevelChunkSection> sections, int sectionY, int x, int y, int z) {
-        var section = sections.get(y > 0 ? sectionY : sectionY - 1);
-        if (section == null) return false;
-        var below = section.getBlockState(x, y - 1 & 15, z);
-        return !below.getFluidState().isEmpty() && !below.is(Blocks.LAVA);
+    private static boolean frozenSurface(Map<Integer, LevelChunkSection> sections, int sectionY, int x, int y, int z) {
+        var ice = sections.get(sectionY + (y >> 4));
+        if (ice == null || !ice.getBlockState(x, y & 15, z).is(Blocks.ICE)) return false;
+        var below = sections.get(sectionY + ((y - 1) >> 4));
+        return below != null && below.getBlockState(x, (y - 1) & 15, z).is(Blocks.WATER);
     }
 
     // Approximate overworld preview only. No chunk read, creation or claim of NBT absence.

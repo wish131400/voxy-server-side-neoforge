@@ -175,7 +175,9 @@ final class PredictionBedPatches {
      * bed gives way to the ground under it. Without such ground the bed stays: its own surface is of that kind.
      */
     ClientColumnSample reduced(ClientColumnSample s, int step) {
-        if (step <= COARSEST_STEP_BLOCKS || patches.isEmpty() || !bed(s)) return s;
+        // Parent LODs no longer carry FLAG_CAPTURED. Only undo a patch we actually painted.
+        if (step <= COARSEST_STEP_BLOCKS || (s.flags() & ClientColumnSample.FLAG_BED_PATCH) == 0
+                || patches.isEmpty() || !bed(s)) return s;
         var biome = context.cacheBiomeHolder(s.biomeIndex());
         if (biome == null) return s;
         var here = byBiome.computeIfAbsent(biome.value(), ignored -> of(biome));
@@ -192,7 +194,7 @@ final class PredictionBedPatches {
                 int block = blockUnder(s, i);
                 blocks[i] = here.stream().anyMatch(patch -> patch.block == block) ? ground : ClientColumnSample.NO_BLOCK;
             }
-            return withBed(s, blocks);
+            return withBed(s, blocks, false);
         }
         return s;
     }
@@ -210,7 +212,7 @@ final class PredictionBedPatches {
     }
 
     /** The blocks from the top of the bed downwards take the place of its own, but for NO_BLOCK. */
-    private static ClientColumnSample withBed(ClientColumnSample s, int[] blocks) {
+    private static ClientColumnSample withBed(ClientColumnSample s, int[] blocks, boolean painting) {
         int top = s.topBlockIndex(), under = s.underBlockIndex(), deep = s.deepBlockIndex();
         var volume = s.volume();
         if (volume != null && !PredictionExteriorColumns.profiled(s)) {
@@ -224,8 +226,11 @@ final class PredictionBedPatches {
             // The rest stays, or the ground could not be told again.
             top = blocks[0];
         }
+        int flags = s.flags();
+        if (!painting) flags &= ~ClientColumnSample.FLAG_BED_PATCH;
+        else if (top != s.topBlockIndex()) flags |= ClientColumnSample.FLAG_BED_PATCH;
         return new ClientColumnSample(s.surfaceY(), s.fluidY(), s.biomeIndex(), top, s.structureIndex(), s.treeKind(), s.treeDensity(),
-                s.treeHeight(), s.fluid(), s.flags(), s.groundFeatureKind(), under, deep, s.surfaceBottom(), s.lowerTop(), s.lowerBottom(),
+                s.treeHeight(), s.fluid(), flags, s.groundFeatureKind(), under, deep, s.surfaceBottom(), s.lowerTop(), s.lowerBottom(),
                 s.spanFloor(), volume);
     }
 
@@ -344,7 +349,7 @@ final class PredictionBedPatches {
             // Neighbours of one kind keep sharing one object, as they came.
             var shared = new HashMap<ClientColumnSample, ClientColumnSample>();
             for (int i = 0; i < samples.length; i++) if (laid[i] != null)
-                samples[i] = shared.computeIfAbsent(withBed(samples[i], laid[i]), sample -> sample);
+                samples[i] = shared.computeIfAbsent(withBed(samples[i], laid[i], true), sample -> sample);
         }
 
         private int nearest(int x, int z) {
