@@ -15,7 +15,7 @@ import net.minecraft.world.level.biome.BiomeManager;
 import net.minecraft.world.level.block.state.BlockState;
 
 /** Source-built Rust terrain, surface and tint backend. Work runs on prediction builders. */
-final class RustTerrainSampler extends ClientTerrainSampler implements AutoCloseable {
+final class RustTerrainSampler extends ClientTerrainSampler implements PredictionExteriorGrid, AutoCloseable {
     @Override boolean supportsFarDecorations() { return !context.interiorTerrain(); }
     static final String ALGORITHM = "vanilla-rust-abi6-chunk-surface-r5";
     private volatile long world;
@@ -472,6 +472,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
         stats.put("compiledClimate", context.compiledClimateStats());
         stats.put("previewRowHits", previewRows.hits());
         stats.put("javaSurfaceNanos", javaSurfaceNanos.sum());
+        if (surfaceStage != null) exterior.describe(stats);
         if (surfaceStage != null) stats.put("surfaceChunks", surfaceStage.performanceSnapshot());
         return stats;
     }
@@ -961,6 +962,13 @@ final class RustTerrainSampler extends ClientTerrainSampler implements AutoClose
                           java.util.function.BooleanSupplier current) {
         if (surfaceStage != null) surfaceStage.reuseGrid(baseX, baseZ, step, grid, samples, current);
     }
+    private final PredictionExteriorBatch exterior = new PredictionExteriorBatch();
+
+    @Override public boolean fillExterior(int x, int z, int chunks, ClientColumnSample[] samples,
+            int offset, int stride, java.util.function.BooleanSupplier current) {
+        return exterior.fill(this, surfaceStage, () -> true, x, z, chunks, samples, offset, stride, current);
+    }
+
     ExteriorRegion exteriorRegion(int x, int z, int chunks, java.util.function.BooleanSupplier current) {
         var data = RustWorldgenBackend.exteriorRegion(handle(), x, z, chunks, current);
         return data == null ? null : new ExteriorRegion(data, chunks, nativeHeight, nativeMinY, states);
