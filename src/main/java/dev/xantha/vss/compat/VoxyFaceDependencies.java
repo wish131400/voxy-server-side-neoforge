@@ -5,6 +5,8 @@ import java.util.concurrent.atomic.AtomicLong;
 /** Keep the proof on the existing section token: removal, version changes and world
  * resets cannot leave a reusable entry behind. Never retain meshes or planes. */
 final class VoxyFaceDependencies extends AtomicLong {
+    // A neighbor proof may be read under the context monitor. Keep composition off that path.
+    final Object composition = new Object();
     private long generation = -1;
     private int reads = -1;
     private int pending;

@@ -856,10 +856,21 @@ public final class VoxyPredictionBridge {
         } catch (ReflectiveOperationException failure) { throw new IllegalStateException(failure); }
     }
 
+    private static boolean canAttach(Context ctx, ResourceKey<Level> dimension) {
+        return enabled() && meshHook && neighborHook && eventHook && detailHook && ctx != null && ctx.supported
+                && !ctx.closed && ctx.level.dimension().equals(dimension);
+    }
+
+    /** Read-only check for the client tick. Null means the manager currently has no attachment. */
+    public static boolean attachmentCurrent(ResourceKey<Level> dimension, Source source) {
+        Context ctx = current;
+        if (!canAttach(ctx, dimension)) return source == null;
+        return source != null && ctx.attachedSource == source && ctx.source == source && !ctx.closed;
+    }
+
     public static boolean attach(ResourceKey<Level> dimension, Source source) {
         Context ctx = current;
-        if (!enabled() || !meshHook || !neighborHook || !eventHook || !detailHook || ctx == null || !ctx.supported || ctx.closed
-                || !ctx.level.dimension().equals(dimension)) return false;
+        if (!canAttach(ctx, dimension)) return false;
         // The overlay worker may hold this monitor for a whole publication batch.
         // Only skip it after the previous attachment has finished invalidating old meshes.
         if (source != null && ctx.attachedSource == source && ctx.source == source && !ctx.closed) return true;
@@ -946,7 +957,9 @@ public final class VoxyPredictionBridge {
         if (ctx.keyPublication) version &= Long.MAX_VALUE;
         try {
             Object result;
-            synchronized (token) { result = composeLocked(ctx, source, token, pos, real, promote); }
+            synchronized (token instanceof VoxyFaceDependencies deps ? deps.composition : token) {
+                result = composeLocked(ctx, source, token, pos, real, promote);
+            }
             if (promote && ctx.keyPublication) ctx.feedback.succeeded(pos, version, false);
             return result;
         } catch (ReflectiveOperationException | RuntimeException failure) {
@@ -1920,9 +1933,6 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
         void schedule() { schedule(0); }
         private void schedule(long delayMillis) {
             if (closed || !(supported || source == null) || !scheduled.compareAndSet(false, true)) return;
-            synchronized (this) {
-                if (closed) { scheduled.set(false); releaseWorld(); return; }
-            }
             UPDATES.schedule(() -> {
                 long started = System.nanoTime();
                 int backlog = -1;
@@ -1932,6 +1942,9 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                 Source claimedOwner = null;
                 boolean withdrawal = true;
                 try {
+                    // A close before the CAS may already have released the world. A later close
+                    // leaves the reference to this task, including the early return through finally.
+                    if (closed) return;
                     backlog = nativeMeshBacklog = VoxyRenderAccess.meshBacklog(renderSystem);
                     int limit = VoxyPublicationFeedback.batchLimit(backlog, NOTIFICATIONS_PER_BATCH);
                     Maintenance camera = view;

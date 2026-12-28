@@ -5,6 +5,10 @@
  * <p><b>生命周期：</b>真实已上传覆盖是边界证据，排队或请求完成不是；重置、移除和资源重载必须撤销旧证据，可选能力未知时保留回退。
  * <p>The client tick clears the unload marker when it sees an active replacement level.
  * Closing a Voxy context clears the weak owner shared by its mesh stamps.
+ * Composition serializes per section token, separately from the short synchronized neighbor proofs.
+ * Frame submission claims the update slot without the context monitor. The worker checks for closure
+ * before accessing the renderer and returns the slot under the lifecycle monitor. A close with a
+ * scheduled batch leaves the world reference for that batch to release.
  * <p>One daemon thread writes the coverage proof journals; closing a Voxy storage waits until its proofs are written.
  */
 package dev.xantha.vss.compat;
