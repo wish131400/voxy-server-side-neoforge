@@ -1080,7 +1080,7 @@ public final class PredictionTileManager implements AutoCloseable {
         this.layout = createLayout();
         this.sampleStore = diskCache == null ? null
                 : new PredictionSampleStore(diskCache.root().resolve("captures.smp"), sampler.cacheFingerprint(), diskCache.mappings());
-        this.capturedTerrain = new PredictionCapturedTerrain(diskCache);
+        this.capturedTerrain = new PredictionCapturedTerrain(diskCache, PredictionCapturedTerrain.MAX_BYTES, sampler);
         // The shared budget also limits simultaneous builders across dimensions.
         int workers = Math.min(memoryBudget.buildLimit(),
                 PredictionMemoryBudget.workerCount(Runtime.getRuntime().availableProcessors()));

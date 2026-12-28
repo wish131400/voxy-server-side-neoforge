@@ -496,6 +496,7 @@ final class PredictionTileBuild implements Runnable {
                     ClientColumnSample retained = replaceWithCache ? null
                             : PredictionGridSampler.retainedSample(reusable, x, z, stepBlocks, (preview || staged), !preview && !staged);
                     if (captureChanged) retained = owner.sampler().retainAfterCapture(retained);
+                    if (retained != null) retained = owner.capturedTerrain.gridSeed(retained);
                     if (captured != null || retained != null) metrics.reusedPointBuilds.increment();
                     int index = z * gridSize + x;
                     if (resumedGrid && samples[index] != null

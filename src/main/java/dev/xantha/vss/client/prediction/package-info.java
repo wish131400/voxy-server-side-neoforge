@@ -5,5 +5,8 @@
  * <p><b>生命周期：</b>ClientPredictionState 管理维度会话，PredictionTileManager 管 CPU 场景/缓存，PredictionPlanningPipeline 管四通道准备任务，Voxy 管全部预测 GPU 资源，PredictionRenderer 只观察视角与帧事件；旧版本结果丢弃但须释放租约和暂存。
  * <p>PredictionPerformanceMonitor 只观察上述计数与采样；客户端持有有界历史，后台服务提供不可变快照，不改变任务准入、并发、上传预算或画质。
  * <p>The prediction disk cache keeps commits and header probes on separate I/O lanes. Region compaction copies and verifies staged data on the maintenance lane. Publication rechecks the index and replaces the file under the region mutation lock only when no reader is pinned. The storage owns per-region retry deadlines and clears them on close; cancellation releases staged handles.
+ * <p>PredictionLodSampler snapshots full-column support when a source opens. Only opted-in sources
+ * get a separate cache namespace. The manager's capture cache uses that choice or built-in floating
+ * terrain for both grid prefill and final overlays. Workers leave incomplete columns to the sampler.
  */
 package dev.xantha.vss.client.prediction;

@@ -10,6 +10,7 @@ import net.minecraft.world.level.biome.Biome;
 /** Direct dispatch to a selected source. Registry checks and JSON parsing never occur in these methods. */
 final class PredictionLodSampler extends ClientTerrainSampler {
     private final PredictionLodSource source;
+    private final boolean fullColumns;
     private final List<Holder<Biome>> sourceBiomes;
     private final List<String> sourceBiomeNames;
     private final Map<net.minecraft.resources.ResourceLocation, Integer> sourceBiomeIndices;
@@ -18,6 +19,7 @@ final class PredictionLodSampler extends ClientTerrainSampler {
     PredictionLodSampler(PredictionLodContext context, PredictionLodSource source) {
         super(base(context), null);
         this.source = source;
+        fullColumns = source.providesFullColumns();
         sourceBiomes = List.copyOf(source.biomes());
         sourceBiomeNames = sourceBiomes.stream()
                 .map(b -> b.unwrapKey().map(k -> k.location().toString()).orElseThrow()).toList();
@@ -28,6 +30,7 @@ final class PredictionLodSampler extends ClientTerrainSampler {
         bindPredictionBackend("kind=LOD_SOURCE,backend=" + context.plan().backend() + ",revision="
                 + context.plan().revision() + ",executor=source,clientRevision=" + source.cacheRevision(),
                 context.plan().backend() + ':' + context.plan().revision() + ':' + source.cacheRevision()
+                        + (fullColumns ? ":full-columns-r1" : "")
                         + ":capture-palette-r2:" + String.join(",", sourceBiomeNames) + ':' + context.cacheIdentity());
     }
     private static ClientTerrainSampler base(PredictionLodContext context) {
@@ -51,6 +54,7 @@ final class PredictionLodSampler extends ClientTerrainSampler {
     @Override boolean interiorTerrain() { return source.interiorTerrain(); }
     // A selected LOD provider owns its spans/volumes; the inherited noise context is only auxiliary.
     @Override boolean floatingTerrain() { return false; }
+    @Override boolean providesFullColumns() { return fullColumns; }
     @Override PredictionColumnVolume exteriorColumn(int x, int z) { return source.column(x, z); }
     @Override ClientColumnSample sampleInterior(int x, int z) { return source.sample(x, z, 1); }
     @Override ClientColumnSample wallEvidence(int x, int z, ClientColumnSample sample) { return sample; }

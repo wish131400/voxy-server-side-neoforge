@@ -449,6 +449,9 @@ public class ClientTerrainSampler implements AutoCloseable {
                 && generator != null && customSurface == null;
     }
 
+    /** A LOD source can supply the same vertical coverage through its own grid dispatch. */
+    boolean providesFullColumns() { return floatingTerrain(); }
+
     int interiorMinY() { return floorY; }
 
     PredictionColumnVolume exteriorColumn(int x, int z) {

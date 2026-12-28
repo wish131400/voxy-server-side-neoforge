@@ -89,13 +89,44 @@ class PredictionEndColumnsTest {
         var result = new ClientColumnSample[9]; Arrays.fill(result, sample); return result;
     }
     private static void assertPublished(ClientColumnSample sample, PredictionColumnVolume expected) {
+        assertPublished(sample, expected, 1);
+    }
+    private static void assertPublished(ClientColumnSample sample, PredictionColumnVolume expected, int step) {
         var runs = new ArrayList<PredictionVoxySource.Run>();
-        PredictionVoxySource.terrain(runs, sample, 1, 0);
+        PredictionVoxySource.terrain(runs, sample, step, 0);
         for (int y = 0; y < 128; y++) {
             final int yy = y;
             var actual = runs.stream().filter(r -> r.bottom() <= yy && yy < r.top()).reduce((a,b) -> b);
             assertEquals(expected.occupied(y, false), actual.isPresent(), "published occupancy at y=" + y);
             if (actual.isPresent()) assertTrue(actual.get().state().is(Blocks.END_STONE), "End material at " + y);
+        }
+    }
+    @Test void capturedFloatingAnchorsKeepProvenSpansAndLeaveCoarsePreviewsToTheGenerator() {
+        try (var sampler = terrain(true)) {
+            var captures = new PredictionCapturedTerrain(null, PredictionCapturedTerrain.MAX_BYTES, sampler);
+            int stone = heightfield(72).topBlockIndex();
+            var expected = PredictionColumnVolume.ofRuns(new int[]{24, 32, stone, 0, 48, 72, stone, 0});
+            var measured = PredictionWallEvidence.inspectCaptured(heightfield(72).withFlags(ClientColumnSample.FLAG_CAPTURED),
+                    0, y -> expected.occupied(y, false));
+            var columns = new ClientColumnSample[256];
+            Arrays.fill(columns, heightfield(40).withFlags(ClientColumnSample.FLAG_CAPTURED));
+            columns[0] = expected.asSample().withFlags(ClientColumnSample.FLAG_CAPTURED);
+            columns[136] = PredictionExteriorColumns.capture(measured, 0, 0, y -> expected.occupied(y, false));
+            captures.put(-1, 0, columns);
+            var seed = captures.gridSeed(columns[136]);
+            assertNotNull(seed);
+            assertSame(seed, captures.gridSeed(seed), "A retained anchor must still prove both spans");
+            var preview = heightfield(60);
+            for (int step : new int[]{1, 2, 4, 8}) {
+                assertSame(columns[0], captures.sample(-16, 0, step, preview));
+                var anchor = captures.sample(-8, 8, step, preview);
+                assertEquals(seed, anchor);
+                assertPublished(anchor, expected, step);
+            }
+            for (int step : new int[]{16, 32, 64, 128}) {
+                assertSame(preview, captures.sample(-16, 0, step, preview));
+                assertEquals(expected, captures.sample(-16, 0, step, expected.asSample()).volume());
+            }
         }
     }
     @Test void flatIslandUndersidesAndStackedAirSurviveEveryPredictionSpacing() {
