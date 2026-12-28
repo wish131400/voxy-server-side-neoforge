@@ -29,7 +29,6 @@ import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.config.VSSServerConfig;
 import dev.xantha.vss.networking.VSSNetworking;
-import dev.xantha.vss.networking.payloads.LodAnchorS2CPayload;
 import dev.xantha.vss.networking.payloads.BandwidthUpdateC2SPayload;
 import dev.xantha.vss.networking.payloads.BatchChunkRequestC2SPayload;
 import dev.xantha.vss.networking.payloads.BatchResponseS2CPayload;
@@ -405,14 +404,7 @@ public final class VSSServerNetworking {
         MinecraftServer server = event.getServer();
         if (!isServerStopping() && VSSServerConfig.CONFIG.enabled && !PLAYER_REGISTRY.isEmpty()) {
             for (ServerPlayer player : server.getPlayerList().getPlayers()) {
-                PlayerRequestState state = PLAYER_REGISTRY.get(player.getUUID());
-                if (state == null || !player.connection.hasChannel(LodAnchorS2CPayload.TYPE)) continue;
-                var dimension = player.serverLevel().dimension();
-                int x = player.getBlockX() >> 4, z = player.getBlockZ() >> 4;
-                if (state.updateAnchor(dimension, x, z, server.getTickCount())) {
-                    VSSNetworking.sendToPlayer(player, new LodAnchorS2CPayload(
-                            dimension.location(), x, z, LodAnchorS2CPayload.UPDATE));
-                }
+                SESSION_MANAGER.sendLodAnchor(server, player);
             }
         }
         SESSION_MANAGER.tickWorldgenProfiles(event.getServer());

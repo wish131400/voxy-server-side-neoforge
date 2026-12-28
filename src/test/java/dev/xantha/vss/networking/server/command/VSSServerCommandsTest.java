@@ -23,6 +23,16 @@ class VSSServerCommandsTest {
                 "test", Component.literal("test"), null, null);
     }
 
+    @Test void radiusSettingUsesTheAdministrativeRootAndAcceptsExactChunkCounts() {
+        CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
+        VSSServerCommands.register(dispatcher);
+        String command = "vss generation set_radius ";
+        assertTrue(dispatcher.parse(command + "47", source(1)).getReader().canRead());
+        assertNotNull(dispatcher.parse(command + "47", source(2)).getContext().getCommand());
+        assertTrue(dispatcher.parse(command + "15", source(2)).getReader().canRead());
+        assertTrue(dispatcher.parse(command + "2049", source(2)).getReader().canRead());
+    }
+
     @Test void coordinateCommandsAndChineseAliasesParseCompletely() {
         CommandDispatcher<CommandSourceStack> dispatcher = new CommandDispatcher<>();
         VSSServerCommands.register(dispatcher);
