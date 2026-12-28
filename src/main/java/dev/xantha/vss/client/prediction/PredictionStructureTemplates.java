@@ -51,15 +51,26 @@ final class PredictionStructureTemplates extends StructureTemplateManager {
 
     static synchronized void clearShared() { shared = null; }
 
-    @Override public synchronized Optional<StructureTemplate> get(ResourceLocation id) {
+    @Override public Optional<StructureTemplate> get(ResourceLocation id) {
+        synchronized (this) {
+            if (repository != null) repository.checkOpen();
+            StructureTemplate cached = decoded.get(id);
+            if (cached != null) return Optional.of(cached);
+        }
+        if (!encoded.has(id.toString())) return Optional.empty();
+        // A worker may wait for local I/O. Other workers must still be able to use the cache.
+        byte[] bytes = repository == null ? null : repository.bytes(id);
+        if (repository != null && bytes == null) return Optional.empty();
+        return decodeIfAbsent(id, bytes);
+    }
+
+    private synchronized Optional<StructureTemplate> decodeIfAbsent(ResourceLocation id, byte[] bytes) {
         if (repository != null) repository.checkOpen();
+        // Another worker may have decoded the same resource during the lookup.
         StructureTemplate template = decoded.get(id);
         if (template != null) return Optional.of(template);
-        if (!encoded.has(id.toString())) return Optional.empty();
         try {
-            byte[] bytes = repository == null
-                    ? java.util.Base64.getDecoder().decode(encoded.get(id.toString()).getAsString()) : repository.bytes(id);
-            if (bytes == null) return Optional.empty();
+            if (repository == null) bytes = java.util.Base64.getDecoder().decode(encoded.get(id.toString()).getAsString());
             var accounting = NbtAccounter.create(MAX_NBT_BYTES);
             var tag = NbtIo.readCompressed(new ByteArrayInputStream(bytes), accounting);
             // Prediction has no entities, block entities, loot or ticking state.

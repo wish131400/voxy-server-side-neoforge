@@ -3,6 +3,7 @@ package dev.xantha.vss.client.prediction;
 import com.google.gson.JsonObject;
 import dev.xantha.vss.common.VSSLogger;
 import dev.xantha.vss.common.worldgen.StructureTemplateDigest;
+import dev.xantha.vss.compat.ClientSplineLookup;
 import dev.xantha.vss.networking.VSSNetworking;
 import dev.xantha.vss.networking.payloads.StructureTemplateFragmentS2CPayload;
 import dev.xantha.vss.networking.payloads.StructureTemplateRequestC2SPayload;
@@ -12,6 +13,7 @@ import java.util.BitSet;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.CancellationException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
@@ -22,9 +24,10 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.resources.ResourceLocation;
 import net.neoforged.fml.loading.FMLPaths;
 
-/** Local lookup and transfer verification never wait on the render thread or a generation worker. */
+/** Only prediction workers may wait for local lookup. Downloads always defer. */
 public final class PredictionTemplateRepository {
     private static final long MEMORY_BYTES = 32L * 1024 * 1024;
+    private static final long LOCAL_LOOKUP_WAIT_NANOS = TimeUnit.MILLISECONDS.toNanos(250);
     private static final long RETRY_NANOS = TimeUnit.SECONDS.toNanos(2);
     private static final long TIMEOUT_NANOS = TimeUnit.SECONDS.toNanos(75);
     private static final ThreadPoolExecutor IO = new ThreadPoolExecutor(1, 1, 30, TimeUnit.SECONDS,
@@ -93,7 +96,7 @@ public final class PredictionTemplateRepository {
         this.clock = clock;
     }
 
-    /** null means absent in the authoritative catalog; a known pending resource defers the entire job. */
+    /** null means absent in the authoritative catalog. */
     synchronized byte[] bytes(ResourceLocation id) {
         checkOpen();
         StructureTemplateDigest digest = catalog.get(id);
@@ -104,14 +107,33 @@ public final class PredictionTemplateRepository {
         long now = clock.getAsLong();
         if (!state.localDone && !state.looking && now >= state.retryAt) {
             state.looking = true;
-            submit(() -> lookup(id, digest, state), () -> { state.looking = false; state.retryAt = now + RETRY_NANOS; });
+            submit(() -> lookup(id, digest, state), () -> { state.looking = false; retryLater(state, now); });
         }
         pump(now);
+        if (ClientSplineLookup.onPredictionWorker()) {
+            // The transfer clock can be virtual. Bound the local wait by real elapsed time.
+            long deadline = System.nanoTime() + LOCAL_LOOKUP_WAIT_NANOS;
+            for (;;) {
+                checkOpen();
+                if (Thread.currentThread().isInterrupted()) throw new CancellationException();
+                if (!state.looking || state.localDone) break;
+                long remaining = deadline - System.nanoTime();
+                if (remaining <= 0) break;
+                try {
+                    TimeUnit.NANOSECONDS.timedWait(this, remaining);
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                    throw new CancellationException();
+                }
+            }
+            bytes = ready.get(id);
+            if (bytes != null) return bytes;
+        }
         throw new PredictionWorkDeferred();
     }
 
     void checkOpen() {
-        if (closed) throw new java.util.concurrent.CancellationException("Expired template catalog");
+        if (closed) throw new CancellationException("Expired template catalog");
     }
 
     private void lookup(ResourceLocation id, StructureTemplateDigest digest, Pending state) {
@@ -126,8 +148,14 @@ public final class PredictionTemplateRepository {
             state.looking = false;
             state.localDone = true;
             if (data != null) publish(id, data);
+            notifyAll();
             pump(clock.getAsLong());
         }
+    }
+
+    private void retryLater(Pending state, long now) {
+        state.retryAt = now + RETRY_NANOS;
+        notifyAll();
     }
 
     private void pump(long now) {
@@ -135,7 +163,7 @@ public final class PredictionTemplateRepository {
         if (downloading != null) {
             Pending state = pending.get(downloading);
             if (state != null && now - state.sent < TIMEOUT_NANOS) return;
-            if (state != null) { state.parts = null; state.retryAt = now + RETRY_NANOS; }
+            if (state != null) { state.parts = null; retryLater(state, now); }
             downloading = null;
         }
         for (var entry : pending.entrySet()) {
@@ -147,7 +175,7 @@ public final class PredictionTemplateRepository {
             try { requests.accept(new StructureTemplateRequestC2SPayload(identity, id, catalog.get(id).sha256())); }
             catch (RuntimeException unavailable) {
                 downloading = null;
-                state.retryAt = now + RETRY_NANOS;
+                retryLater(state, now);
             }
             return;
         }
@@ -192,7 +220,7 @@ public final class PredictionTemplateRepository {
 
     private void retry(Pending state) {
         state.parts = null;
-        state.retryAt = clock.getAsLong() + RETRY_NANOS;
+        retryLater(state, clock.getAsLong());
         downloading = null;
         pump(clock.getAsLong());
     }
@@ -219,6 +247,7 @@ public final class PredictionTemplateRepository {
         ready.clear();
         downloading = null;
         memoryBytes = 0;
+        notifyAll();
     }
 
     public static void reset() {

@@ -8,11 +8,18 @@ import dev.xantha.vss.networking.payloads.StructureTemplateFragmentS2CPayload;
 import dev.xantha.vss.networking.payloads.StructureTemplateRequestC2SPayload;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Duration;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Map;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
+import java.util.concurrent.Executors;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import net.minecraft.resources.ResourceLocation;
 import org.junit.jupiter.api.Test;
@@ -43,10 +50,108 @@ class PredictionTemplateRepositoryTest {
         return root;
     }
 
+    private static final byte[] HOUSE = {3, 6, 9};
+
+    private PredictionTemplateRepository localRepository(Executor io, java.util.function.Supplier<byte[]> read) {
+        return new PredictionTemplateRepository(manifest(Map.of(ID, HOUSE)), directory,
+                (id, digest) -> read.get(), requests::add, io, time::get);
+    }
+
+    private static Thread worker(Runnable task) {
+        return PredictionCoreAffinity.newWorker(task, "template-test");
+    }
+
+    @Test void workerUsesSlowLocalHitInTheFirstCall() throws Exception {
+        try (var io = Executors.newSingleThreadExecutor()) {
+            var repository = localRepository(io, () -> {
+                try { Thread.sleep(20); }
+                catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+                return HOUSE;
+            });
+            var read = new FutureTask<>(() -> repository.bytes(ID));
+            worker(read).start();
+            assertArrayEquals(HOUSE, read.get(5, TimeUnit.SECONDS));
+            assertTrue(requests.isEmpty());
+        }
+    }
+
+    @Test void workerDefersOnLocalMissWithoutWaitingForTheDownload() throws Exception {
+        try (var io = Executors.newSingleThreadExecutor()) {
+            var repository = localRepository(io, () -> null);
+            var read = new FutureTask<>(() -> {
+                assertTimeout(Duration.ofMillis(200), () -> {
+                    assertThrows(PredictionWorkDeferred.class, () -> repository.bytes(ID));
+                    assertEquals(1, requests.size());
+                    assertThrows(PredictionWorkDeferred.class, () -> repository.bytes(ID));
+                });
+                return requests.size();
+            });
+            worker(read).start();
+            assertEquals(1, read.get(5, TimeUnit.SECONDS));
+        }
+    }
+
+    @Test void localWaitExpiresEvenWithAFrozenTransferClock() throws Exception {
+        var repository = localRepository(executor, () -> HOUSE);
+        var read = new FutureTask<>(() -> {
+            long start = System.nanoTime();
+            assertThrows(PredictionWorkDeferred.class, () -> repository.bytes(ID));
+            return System.nanoTime() - start;
+        });
+        worker(read).start();
+        assertTrue(read.get(5, TimeUnit.SECONDS) >= TimeUnit.MILLISECONDS.toNanos(250));
+        executor.drain();
+        assertArrayEquals(HOUSE, repository.bytes(ID));
+    }
+
+    @Test void closeWakesLocalWaitAndInterruptionPreservesTheFlag() throws Exception {
+        for (boolean interrupt : new boolean[]{false, true}) {
+            var submitted = new CountDownLatch(1);
+            var repository = localRepository(task -> submitted.countDown(), () -> HOUSE);
+            var read = new FutureTask<>(() -> {
+                assertThrows(CancellationException.class, () -> repository.bytes(ID));
+                return Thread.currentThread().isInterrupted();
+            });
+            var thread = worker(read);
+            thread.start();
+            assertTrue(submitted.await(5, TimeUnit.SECONDS));
+            synchronized (repository) {
+                // The worker cannot release this monitor until it is waiting.
+                if (interrupt) thread.interrupt();
+                else repository.close();
+            }
+            assertEquals(interrupt, read.get(200, TimeUnit.MILLISECONDS));
+        }
+    }
+
+    @Test void eightWorkersShareOneLocalLookup() throws Exception {
+        var calls = new AtomicInteger();
+        var readers = new CountDownLatch(8);
+        try (var io = Executors.newSingleThreadExecutor();
+             var pool = Executors.newFixedThreadPool(8, PredictionTemplateRepositoryTest::worker)) {
+            var repository = localRepository(io, () -> {
+                calls.incrementAndGet();
+                try { assertTrue(readers.await(5, TimeUnit.SECONDS)); }
+                catch (InterruptedException interrupted) { throw new AssertionError(interrupted); }
+                return HOUSE;
+            });
+            var results = new ArrayList<java.util.concurrent.Future<byte[]>>();
+            for (int i = 0; i < 8; i++) results.add(pool.submit(() -> {
+                synchronized (repository) {
+                    readers.countDown();
+                    return repository.bytes(ID);
+                }
+            }));
+            for (var result : results) assertArrayEquals(HOUSE, result.get(5, TimeUnit.SECONDS));
+            assertEquals(1, calls.get());
+            assertTrue(requests.isEmpty());
+        }
+    }
+
     @Test void matchingLocalResourceNeedsNoDownloadAndDoesNotRunIoOnCaller() {
         byte[] data = {1, 2, 3};
         var repository = repository(data, data);
-        assertThrows(PredictionWorkDeferred.class, () -> repository.bytes(ID));
+        assertTimeout(Duration.ofMillis(200), () -> assertThrows(PredictionWorkDeferred.class, () -> repository.bytes(ID)));
         assertTrue(requests.isEmpty());
         executor.drain();
         assertArrayEquals(data, repository.bytes(ID));
