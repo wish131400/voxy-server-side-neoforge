@@ -72,12 +72,13 @@ public final class NbtSectionSerializer {
             int cz,
             Optional<CompoundTag> optionalTag) {
         return ColumnFilterPipeline.apply(ColumnFilterPipeline.Context.capture(level),
-                serializeTag(level.registryAccess(), level.getMinBuildHeight(), level.getHeight(), cx, cz, optionalTag));
+                serializeTag(level.registryAccess(), level.getMinBuildHeight(), level.getHeight(), cx, cz, optionalTag,
+                        level.dimensionType().hasSkyLight()));
     }
 
     static LoadedColumnData serializeTag(
             RegistryAccess registries, int minY, int height, int cx, int cz,
-            Optional<CompoundTag> optionalTag) {
+            Optional<CompoundTag> optionalTag, boolean requiresSkyLight) {
         if (optionalTag.isEmpty()) {
             return null;
         }
@@ -112,6 +113,12 @@ public final class NbtSectionSerializer {
         int minSectionY = SectionPos.blockToSectionCoord(minY);
         int maxSectionY = minSectionY + (height >> 4);
         boolean skippedUnserializableSection = false;
+        // Some writers omit the flag but supply valid light layers. An explicit
+        // unfinished flag takes precedence over stale arrays from a prior save.
+        boolean invalidLight = chunkNbt.contains("isLightOn") && !chunkNbt.getBoolean("isLightOn");
+        int highestMissingSky = Integer.MIN_VALUE;
+        int highestTerrain = Integer.MIN_VALUE;
+        int lowestLitTerrain = Integer.MAX_VALUE;
         ArrayList<Integer> includedSectionYs = new ArrayList<>(sections.size());
         ArrayList<Integer> includedSectionLengths = new ArrayList<>(sections.size());
         try {
@@ -141,6 +148,8 @@ public final class NbtSectionSerializer {
                 }
 
                 byte[] blockLight = getByteArray(sectionTag, ChunkSerializer.BLOCK_LIGHT_TAG);
+                if (sectionTag.contains(ChunkSerializer.BLOCK_LIGHT_TAG) && blockLight.length != 2048)
+                    invalidLight = true;
                 boolean hasBlockLight = blockLight.length == 2048 && hasNonZeroData(blockLight);
                 if (section.nonEmptyBlockCount() == 0 && !hasBlockLight) {
                     continue;
@@ -148,6 +157,15 @@ public final class NbtSectionSerializer {
 
                 byte[] skyLight = getByteArray(sectionTag, ChunkSerializer.SKY_LIGHT_TAG);
                 boolean hasSkyLight = skyLight.length == 2048 && hasNonZeroData(skyLight);
+                if (requiresSkyLight && section.nonEmptyBlockCount() != 0) {
+                    highestTerrain = Math.max(highestTerrain, sectionY);
+                    if (skyLight.length != 2048) {
+                        if (sectionTag.contains(ChunkSerializer.SKY_LIGHT_TAG)) invalidLight = true;
+                        highestMissingSky = Math.max(highestMissingSky, sectionY);
+                    } else if (hasSkyLight) {
+                        lowestLitTerrain = Math.min(lowestLitTerrain, sectionY);
+                    }
+                }
                 int sectionStart = buf.writerIndex();
                 buf.writeByte(sectionY);
                 writeSection(buf, section);
@@ -163,6 +181,14 @@ public final class NbtSectionSerializer {
                 includedCount++;
                 includedSectionYs.add(sectionY);
             }
+
+            // A missing layer below the lit terrain can be normal underground.
+            // Don't trust an unlit surface or a hole between lit sections. NBT
+            // section order is arbitrary. A correctly sized all-zero layer is present.
+            if (requiresSkyLight && highestMissingSky != Integer.MIN_VALUE
+                    && (highestMissingSky == highestTerrain || highestMissingSky > lowestLitTerrain))
+                invalidLight = true;
+            if (invalidLight) return null;
 
             if (includedCount == 0) {
                 return SectionSerializer.emptyColumn(cx, cz,

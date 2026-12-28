@@ -36,6 +36,7 @@ class NbtSectionSerializerTest {
 
     private static CompoundTag stoneSection(int y) {
         var section = new CompoundTag(); section.putByte("Y", (byte)y);
+        section.putByteArray("SkyLight",new byte[2048]);
         var states = new CompoundTag(); var palette = new ListTag();
         var stone = new CompoundTag(); stone.putString("Name", "minecraft:stone");
         palette.add(stone); states.put("palette", palette); section.put("block_states", states);
@@ -52,7 +53,7 @@ class NbtSectionSerializerTest {
         return tag;
     }
     private static boolean complete(CompoundTag tag, int minY, int height) {
-        var result = NbtSectionSerializer.serializeTag(registries,minY,height,1000,1000,Optional.of(tag));
+        var result = NbtSectionSerializer.serializeTag(registries,minY,height,1000,1000,Optional.of(tag),true);
         assertNotNull(result);return result.completeColumn();
     }
     @Test void paddedVanillaHeightmapAllowsAnExistingSurface() {
@@ -99,7 +100,7 @@ class NbtSectionSerializerTest {
     }
     @Test void protoChunkStillRequiresGeneration() {
         var tag=chunk(-64,384,4,144);tag.putString("Status","minecraft:noise");
-        assertNull(NbtSectionSerializer.serializeTag(registries,-64,384,1,2,Optional.of(tag)));
+        assertNull(NbtSectionSerializer.serializeTag(registries,-64,384,1,2,Optional.of(tag),true));
     }
     @Test void invalidSectionTagTypesStillRejectColumn() {
         var tag=chunk(-64,384,4,144);
@@ -113,7 +114,7 @@ class NbtSectionSerializerTest {
         var tag=chunk(-64,2096,0,2064);var sections=new ListTag();
         for(int y=-4;y<127;y++) sections.add(stoneSection(y));
         tag.put("sections",sections);
-        var result=NbtSectionSerializer.serializeTag(registries,-64,2096,1,2,Optional.of(tag));
+        var result=NbtSectionSerializer.serializeTag(registries,-64,2096,1,2,Optional.of(tag),true);
         assertNotNull(result);assertTrue(result.completeColumn());
         assertEquals(131,result.sectionYs().length);
         var buf=new net.minecraft.network.FriendlyByteBuf(io.netty.buffer.Unpooled.wrappedBuffer(result.sectionBytes()));
@@ -141,5 +142,55 @@ class NbtSectionSerializerTest {
         var tag=chunk(-64,384,0,0);var sections=new ListTag();
         var section=new CompoundTag();section.putByte("Y",(byte)0);sections.add(section);tag.put("sections",sections);
         assertTrue(complete(tag,-64,384));
+    }
+
+    private static boolean deliverable(CompoundTag tag, boolean sky) {
+        var column = NbtSectionSerializer.serializeTag(registries,-64,384,1,2,Optional.of(tag),sky);
+        return column != null && column.isDeliverable();
+    }
+
+    @Test void unfinishedOrMalformedLightingCannotReplaceExistingLod() {
+        var tag = chunk(-64,384,4,144);
+        var top = tag.getList("sections",10).getCompound(0);
+        var light = new byte[2048];
+        java.util.Arrays.fill(light,(byte)-1);
+        top.putByteArray("SkyLight",light);
+        tag.putBoolean("isLightOn",false);
+        assertFalse(deliverable(tag,true));
+        tag.putBoolean("isLightOn",true);
+        assertTrue(deliverable(tag,true));
+        top.putByteArray("SkyLight",new byte[2047]);
+        assertFalse(deliverable(tag,true));
+        top.putString("SkyLight","broken");
+        assertFalse(deliverable(tag,true));
+        top.remove("SkyLight");
+        assertFalse(deliverable(tag,true));
+        assertTrue(deliverable(tag,false));
+        top.putByteArray("SkyLight",new byte[2048]);
+        assertTrue(deliverable(tag,true));
+        top.putByteArray("BlockLight",new byte[2]);
+        assertFalse(deliverable(tag,false));
+    }
+
+    @Test void onlyBuriedDarkLayersMayOmitSkylightRegardlessOfSectionOrder() {
+        var tag = chunk(-64,384,4,144);
+        var sections = tag.getList("sections",10);
+        var buried = stoneSection(2);
+        buried.remove("SkyLight");
+        sections.add(buried);
+        assertTrue(deliverable(tag,true));
+        var lower = stoneSection(1);
+        var light = new byte[2048];
+        light[0]=1;
+        lower.putByteArray("SkyLight",light);
+        sections.add(lower);
+        assertFalse(deliverable(tag,true));
+        sections.remove(2);
+        sections.add(0,lower);
+        assertFalse(deliverable(tag,true));
+        buried.putByteArray("SkyLight",new byte[2048]);
+        assertTrue(deliverable(tag,true));
+        sections.getCompound(1).remove("SkyLight");
+        assertFalse(deliverable(tag,true));
     }
 }

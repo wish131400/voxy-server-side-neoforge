@@ -80,7 +80,8 @@ def verify_high_world_columns(archive):
     if store.get("MAX_COLUMN_BYTES") != 8 * 1024 * 1024:
         raise ValueError("Incorrect packaged persistent-column size limit")
     # Forge 1.20.1 has a separate column layout without a section manifest.
-    expected_versions = (8, 3) if "META-INF/mods.toml" in archive.namelist() else (10, 6)
+    # The column version also identifies the surface lighting checks at admission.
+    expected_versions = (9, 3) if "META-INF/mods.toml" in archive.namelist() else (11, 6)
     if (store.get("FILE_VERSION_CURRENT"), store.get("INDEX_VERSION_CURRENT")) != expected_versions:
         raise ValueError("Incorrect packaged high-world region index format")
     return {"sections": 256, "columnBytes": 8 * 1024 * 1024,

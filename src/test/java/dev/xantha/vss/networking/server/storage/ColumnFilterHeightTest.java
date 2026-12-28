@@ -119,6 +119,7 @@ class ColumnFilterHeightTest {
         var sections = new ListTag(); var section = new CompoundTag(); section.putByte("Y", (byte) -1);
         var states = new CompoundTag(); var palette = new ListTag(); var stone = new CompoundTag();
         stone.putString("Name", "minecraft:stone"); palette.add(stone); states.put("palette", palette);
+        section.putByteArray("SkyLight",new byte[2048]);
         section.put("block_states", states); sections.add(section); tag.put("sections", sections);
         var heightmaps = new CompoundTag(); heightmaps.putLongArray("WORLD_SURFACE", new long[] {0});
         tag.put("Heightmaps", heightmaps);
@@ -157,6 +158,9 @@ class ColumnFilterHeightTest {
 
     private static ServerLevel level() {
         ServerLevel level = mock(ServerLevel.class);
+        var type = mock(net.minecraft.world.level.dimension.DimensionType.class);
+        when(type.hasSkyLight()).thenReturn(true);
+        when(level.dimensionType()).thenReturn(type);
         when(level.dimension()).thenReturn(Level.OVERWORLD); when(level.getMinSection()).thenReturn(-2);
         when(level.getSectionsCount()).thenReturn(5); when(level.getMinBuildHeight()).thenReturn(-32);
         when(level.getHeight()).thenReturn(80);
