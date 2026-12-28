@@ -94,8 +94,9 @@ public final class VoxyPredictionBridge {
             unchangedNotifications=new LongAdder(),blockNotifications=new LongAdder(),childNotifications=new LongAdder(),
             earlyUnchangedNotifications=new LongAdder(), updateBatches=new LongAdder(),
             updateNanos=new LongAdder(), emptyWithdrawals=new LongAdder(), unwatchedNotifications=new LongAdder();
-    private static final int MAX_SNAPSHOTS = Boolean.getBoolean("vss.disableColdFaces") ? 512 : 64;
-    private static final int MAX_COLD = 512 - MAX_SNAPSHOTS;
+    private static final int SNAPSHOT_SLOTS = 512;
+    private static final int FULL_WITH_FACES = 64;
+    private static final boolean DISABLE_COLD_FACES = Boolean.getBoolean("vss.disableColdFaces");
     private static final long FACE_BYTES = 16L + 6L * 1024 * Long.BYTES;
     private static final LongAdder coldHits = new LongAdder(), demotions = new LongAdder();
     private record ColdFaces(Source source, long version, long[] planes, Retention lease) { }
@@ -265,7 +266,7 @@ public final class VoxyPredictionBridge {
             // The native redirect will read the full neighbor instead. A missing optional
             // face layout disables only this shortcut, not the entire overlay.
             if (ctx != null) {
-                if (missingBinding(failure)) ctx.fastFaces = false;
+                if (missingBinding(failure)) ctx.disableFastFaces();
                 ctx.feedback.fallbackFace();
                 if (ctx.feedback.shouldLog()) VSSLogger.warn("VSS neighbor face read failed; using section fallback", failure);
             }
@@ -1613,6 +1614,19 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
         // Guard both tiers with cachedSections. Never release a lease or invoke native methods
         // while holding this lock. A plane remains immutable after eviction.
         private LinkedHashMap<Long, ColdFaces> cold;
+        // Availability-returning meshers acquire whole sections and never consume these planes.
+        private int hotLimit() {
+            return !DISABLE_COLD_FACES && fastFaces && VoxyFaceData.nativeLayoutVerified ? FULL_WITH_FACES : SNAPSHOT_SLOTS;
+        }
+        private void disableFastFaces() {
+            LinkedHashMap<Long, ColdFaces> retired;
+            synchronized (cachedSections) {
+                fastFaces = false;
+                retired = cold;
+                cold = null;
+            }
+            if (retired != null) retired.values().forEach(f -> f.lease.close());
+        }
         int coldCount() { synchronized (cachedSections) { return cold == null ? 0 : cold.size(); } }
         long snapshotBytes() {
             synchronized (cachedSections) { return cachedSections.size() * 262160L + coldCount() * FACE_BYTES; }
@@ -1626,7 +1640,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
         }
         private void demote(long pos, CachedSection entry) throws ReflectiveOperationException {
             try {
-                if (MAX_COLD == 0 || !fastFaces || closed || source != entry.source || version(pos) != entry.version) return;
+                if (hotLimit() == SNAPSHOT_SLOTS || closed || source != entry.source || version(pos) != entry.version) return;
                 Retention lease = entry.source.retainSection(FACE_BYTES);
                 if (lease == null) return;
                 ColdFaces retired = null;
@@ -1635,12 +1649,12 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                     var raw = voxels.read(entry.section);
                     for (int face = 0; face < 6; face++) copyNativeFace(raw, face, planes, face * 1024);
                     synchronized (cachedSections) {
-                        if (closed || source != entry.source || version(pos) != entry.version
-                                || cachedSections.containsKey(pos)) return;
+                        if (hotLimit() == SNAPSHOT_SLOTS || closed || source != entry.source
+                                || version(pos) != entry.version || cachedSections.containsKey(pos)) return;
                         if (cold == null) cold = new LinkedHashMap<>(64, .75f, true);
                         retired = cold.put(pos, new ColdFaces(entry.source, entry.version, planes, lease));
                         lease = null;
-                        if (cold.size() > MAX_COLD) retired = cold.remove(cold.keySet().iterator().next());
+                        if (cold.size() > SNAPSHOT_SLOTS - FULL_WITH_FACES) retired = cold.remove(cold.keySet().iterator().next());
                         demotions.increment();
                     }
                 } finally {
@@ -1676,7 +1690,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                 CachedSection current = cachedSections.get(pos);
                 if (current != null && current.source == owner && current.version == version) return;
                 oldFaces = cold == null ? null : cold.remove(pos);
-                if (current == null && cachedSections.size() >= MAX_SNAPSHOTS)
+                if (current == null && cachedSections.size() >= hotLimit())
                     oldest = cachedSections.keySet().iterator().next();
                 displaced = cachedSections.remove(oldest);
             }
@@ -1703,7 +1717,7 @@ Map.entry("emptyWithdrawals", emptyWithdrawals.sum()),
                     oldFaces = cold == null ? null : cold.remove(pos);
                     CachedSection previous = cachedSections.put(pos, entry);
                     if (previous != null) retired.add(previous);
-                    while (cachedSections.size() > MAX_SNAPSHOTS)
+                    while (cachedSections.size() > hotLimit())
                         retired.add(cachedSections.remove(cachedSections.keySet().iterator().next()));
                 }
             }
