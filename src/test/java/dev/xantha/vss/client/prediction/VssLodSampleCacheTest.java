@@ -43,6 +43,18 @@ class VssLodSampleCacheTest {
         assertEquals(64, level.column(0, 0).surfaceY());
     }
 
+    @Test void aCaptureBatchTrimsPredictionsAfterTheHandoff() {
+        var cache = new VssLodSampleCache(256);
+        var predicted = sampler().sampleSurface(0, 0);
+        var captured = predicted.withFlags(predicted.flags() | ClientColumnSample.FLAG_CAPTURED);
+        for (int i = 0; i < 256; i++) cache.put(i, predicted);
+        for (int i = 256; i < 512; i++) cache.putCaptured(i, captured);
+        assertEquals(512, cache.size());
+        cache.trimOverflow();
+        assertEquals(256, cache.size());
+        for (int i = 256; i < 512; i++) assertSame(captured, cache.get(i));
+    }
+
     @Test void authoritativeColumnArrivingDuringSamplingWins() {
         var cache = new VssLodSampleCache(256);
         var predicted = sampler().sampleSurface(0, 0);
