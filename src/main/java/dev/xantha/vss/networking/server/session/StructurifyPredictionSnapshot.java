@@ -20,14 +20,14 @@ final class StructurifyPredictionSnapshot {
             return captureFrom("com.faboslav.structurify.common.Structurify",
                     "com.faboslav.structurify.common.config.StructurifyConfigSerializer");
         } catch (ReflectiveOperationException | RuntimeException failure) {
-            return unsupported("Structurify runtime rules could not be captured", null);
+            return policy("Structurify runtime rules could not be captured", null);
         }
     }
 
     static JsonObject captureFrom(String ownerName, String serializerName) throws ReflectiveOperationException {
         Class<?> owner = Class.forName(ownerName);
         Object config = owner.getMethod("getConfig").invoke(null);
-        if (config == null) return unsupported("Structurify has no active configuration", null);
+        if (config == null) return policy("Structurify has no active configuration", null);
         Class<?> serializer = Class.forName(serializerName);
         Method save = null;
         for (Method method : serializer.getMethods()) {
@@ -38,22 +38,44 @@ final class StructurifyPredictionSnapshot {
                 break;
             }
         }
-        if (save == null) return unsupported("Structurify configuration serializer is unavailable", null);
-        Object result = save.invoke(null, config, false);
+        if (save == null) return policy("Structurify configuration serializer is unavailable", null);
+        // Full serialization includes default entries even when no placement rule was changed.
+        Object result = save.invoke(null, config, true);
         JsonElement json = result instanceof JsonElement element ? element
                 : result instanceof String string ? JsonParser.parseString(string) : null;
         if (json == null || !json.isJsonObject())
-            return unsupported("Structurify configuration cannot be serialized", null);
+            return policy("Structurify configuration cannot be serialized", null);
         JsonObject copy = json.getAsJsonObject().deepCopy();
         copy.remove("config_datetime");
-        return unsupported("Structurify runtime placement checks are not replayed", digest(canonical(copy)));
+        String reason = supportsPrediction(copy) ? null : "Structurify runtime placement checks are not replayed";
+        return policy(reason, digest(canonical(copy)));
     }
 
-    private static JsonObject unsupported(String reason, String configHash) {
+    private static boolean supportsPrediction(JsonObject config) {
+        JsonElement general = config.get("general");
+        if (general == null || !general.isJsonObject()
+                || !emptyArray(config.get("structures")) || !emptyArray(config.get("structure_namespaces"))
+                || (config.has("structure_template_pools") && !emptyArray(config.get("structure_template_pools")))) return false;
+        // Structure sets are already encoded by StructureSet.DIRECT_CODEC.
+        for (var entry : general.getAsJsonObject().entrySet()) {
+            if (!entry.getValue().isJsonPrimitive()) return false;
+            var value = entry.getValue().getAsJsonPrimitive();
+            if (entry.getKey().equals("overlap_padding") || entry.getKey().equals("global_spacing_and_separation_modifier")) {
+                if (!value.isNumber()) return false;
+            } else if (!value.isBoolean() || value.getAsBoolean()) return false;
+        }
+        return true;
+    }
+
+    private static boolean emptyArray(JsonElement value) {
+        return value != null && value.isJsonArray() && value.getAsJsonArray().size() == 0;
+    }
+
+    private static JsonObject policy(String reason, String configHash) {
         JsonObject result = new JsonObject();
         result.addProperty("provider", "structurify");
-        result.addProperty("prediction_supported", false);
-        result.addProperty("reason", reason);
+        result.addProperty("prediction_supported", reason == null);
+        if (reason != null) result.addProperty("reason", reason);
         if (configHash != null) result.addProperty("config_sha256", configHash);
         return result;
     }
