@@ -222,7 +222,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 if (wx>=t.baseX()+b.minX() && wx<t.baseX()+b.maxX()
                         && wz>=t.baseZ()+b.minZ() && wz<t.baseZ()+b.maxZ()) {
                     if (!f.city() && PredictionPlantSupport.needsCheck(b.state(),f.template())
-                            && PredictionPlantSupport.blocked(column)) continue;
+                            && PredictionPlantSupport.rejects(owner,t,wx,wz,b.state(),b.minY(),f.template(),1)) continue;
                     if(runs==null) runs=new ArrayList<>(base.runs());
                     runs.add(new XaeroPredictionBridge.Run(b.minY(),b.maxY(),b.state()));
                 }
@@ -737,7 +737,7 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 || PredictionWorkOrder.scoped(key,input.layout(),input.focus()) || PredictionVisualQuality.control(key)
                 || PredictionVisualQuality.near(key,input.layout(),input.x(),input.z(),PredictionNearPreload.OFF)) return false;
         var data = parent.data();
-        if (data.visualEvidence == null || !data.visualEvidence.visualSafe() || data.hintedTerrain
+        if (data.visualEvidence == null || !data.visualEvidence.visualSafe() || data.transientTerrain()
                 || data.voxyTile.cityFeatures()!=0 || data.visualEvidence.coast() || data.visualEvidence.needsRefinement()) return false;
         double scale = PredictionVisualQuality.scale(input.view(),key,input.layout(),input.minY(),input.maxY()+64,0);
         return scale > 0 && scale * parent.spacingBlocks() <= input.layout().pixelThreshold()/VssLodLayout.TILE_QUADS;
@@ -2061,7 +2061,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             int tz = Math.max(0, Math.min(tile.axis() - 1, Math.floorDiv(boxes.coordinate(f, 2), tile.step())));
             BlockState state = boxes.state(f);
             if (!city && PredictionPlantSupport.needsCheck(state,tile.template(f))
-                    && PredictionPlantSupport.blocked(owners[column],bx+x*step+step/2,bz+z*step+step/2)) continue;
+                    && PredictionPlantSupport.rejects(owners[column],tile,bx+x*step+step/2,bz+z*step+step/2,
+                            state,boxes.coordinate(f,1),tile.template(f),step)) continue;
             long value = materials.map(state, tile.columns()[tz * tile.axis() + tx].biome());
             long cell = dev.xantha.vss.compat.VoxyFluidSurface.body(value, state, step);
             int top = boxes.coordinate(f, 4);
@@ -2145,9 +2146,10 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
             int fx=features.coordinate(featureIndex,0),fy=features.coordinate(featureIndex,1),fz=features.coordinate(featureIndex,2);
             int ex=features.coordinate(featureIndex,3),ey=features.coordinate(featureIndex,4),ez=features.coordinate(featureIndex,5);
             BlockState state=features.state(featureIndex);
-            if(step>1 && PredictionVegetationTraits.omitGroundCover(state,fy,step))continue;
             boolean city=featureIndex<tile.cityFeatures();
             boolean template=tile.template(featureIndex);
+            if (step > 1 && (template ? PredictionVegetationTraits.groundCover(state)
+                    : PredictionVegetationTraits.omitGroundCover(state,fy,step))) continue;
             boolean checkSoil = !city && PredictionPlantSupport.needsCheck(state,template);
             Tile[] selectedOwners = city ? owners : template ? templateOwners : featureOwners;
             int minX=Math.max(x0,Math.floorDiv(tile.baseX()+fx-bx,step));
@@ -2167,8 +2169,8 @@ final class PredictionVoxySource implements VoxyPredictionBridge.Source, XaeroPr
                 Tile selectedOwner=selectedOwners[columnIndex];
                 if(city || template ? selectedOwner!=tile : !vegetationVisible(tile,selectedOwner,
                         bx+x*step+step/2,bz+z*step+step/2))continue;
-                if (checkSoil && PredictionPlantSupport.blocked(owners[columnIndex],
-                        bx+x*step+step/2,bz+z*step+step/2)) continue;
+                if (checkSoil && PredictionPlantSupport.rejects(owners[columnIndex],tile,
+                        bx+x*step+step/2,bz+z*step+step/2,state,fy,template,step)) continue;
                 for(int y=minY;y<maxY;y++) {
                     int index=outputIndex(width,face,x,y,z);
                     long cell=y==surfaceY ? surface : value;

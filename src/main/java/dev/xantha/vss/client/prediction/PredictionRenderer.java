@@ -37,6 +37,7 @@ public final class PredictionRenderer {
         PredictionFogBridge.beginFrame();
         PredictionRenderCapture.beginFrame();
         PredictionFramePace.recordFrame();
+        GpuPreviewDispatch.frame();
         PredictionPerformanceMonitor.frame();
         PredictionRenderTimings.frame(frameStarts.incrementAndGet());
         if (PredictionDemandProfile.enabled()) PredictionDemandProfile.observeMenu(Minecraft.getInstance().screen != null);

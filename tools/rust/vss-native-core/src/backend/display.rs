@@ -209,10 +209,19 @@ impl World {
     }
 
     pub fn display_points(&self, points: &[(i32, i32)]) -> Result<Vec<SurfaceColumn>> {
-        self.display_points_impl(points)
+        self.display_points_impl(points, None)
     }
 
-    fn display_points_impl(&self, points: &[(i32, i32)]) -> Result<Vec<SurfaceColumn>> {
+    pub fn display_with_heights(&self, points: &[(i32, i32)], heights: &[i32]) -> Result<Vec<SurfaceColumn>> {
+        let t = &self.terrain;
+        if heights.len() != points.len() || heights.iter().any(|&h|
+            h != i32::MIN && (h < t.min_y || h > t.min_y + t.height)) {
+            return Err("display height range".into());
+        }
+        self.display_points_impl(points, Some(heights))
+    }
+
+    fn display_points_impl(&self, points: &[(i32, i32)], heights: Option<&[i32]>) -> Result<Vec<SurfaceColumn>> {
         let _total_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[0]);
         self.check_active()?;
         self.display_queries[0].fetch_add(points.len() as u64, Ordering::Relaxed);
@@ -361,7 +370,12 @@ impl World {
                 // The requested view determines the result. Exact cache warmth must not
                 // change visual ground or the placement of model vegetation.
                 let row = match if eligible {
-                        self.display_record(x, z, &mut job, scratch)?
+                        let hint = heights.map(|hs| hs[i]).filter(|&h| h != i32::MIN);
+                        if hint.is_some() && job.display {
+                            self.display_density_record(x, z, &mut job, scratch, hint)?
+                        } else {
+                            self.display_record(x, z, &mut job, scratch)?
+                        }
                     } else {
                         None
                     } {
@@ -428,7 +442,7 @@ impl World {
     ) -> Result<Option<SurfaceColumn>> {
         let t = &self.terrain;
         if job.display {
-            return self.display_density_record(x, z, job, scratch);
+            return self.display_density_record(x, z, job, scratch, None);
         }
         let Some((mut y, mut block)) = job.surface_top(x, z) else {
             return Ok(None);
@@ -508,12 +522,12 @@ impl World {
     /// rules retain the existing path.
     fn display_density_record(
         &self, x: i32, z: i32, job: &mut Job<'_>,
-        scratch: &mut crate::density::Scratch,
+        scratch: &mut crate::density::Scratch, hint: Option<i32>,
     ) -> Result<Option<SurfaceColumn>> {
         let _record_scope = crate::prof::Scope::new(&crate::prof::DISPLAY[6]);
         let t = &self.terrain;
         let boundary_scope=crate::prof::Scope::new(&crate::prof::DISPLAY[9]);
-        let floor = job.density_surface(x, z).map_or(t.min_y, |y| y + 1);
+        let floor = job.density_surface_guided(x, z, hint).map_or(t.min_y, |y| y + 1);
         boundary_scope.finish();
         let biome_scope=crate::prof::Scope::new(&crate::prof::DISPLAY[10]);
         let (fluid_y, fluid) = t.preview_fluid(floor);
@@ -686,7 +700,7 @@ impl World {
         // A previously exact point has different provenance flags. Evaluate
         // probes consistently under the visual policy; the Java caller still
         // retains its exact cells, and these results never enter exact caches.
-        let values = self.display_points_impl(&probes)?;
+        let values = self.display_points_impl(&probes, None)?;
         let mask = indices.iter().fold(0u64, |bits, &i| bits | (1u64 << i));
         *observed = Some((mask, values));
         let values = &observed.as_ref().unwrap().1;
@@ -962,6 +976,37 @@ mod tests {
         assert!(cache.values.is_empty() && cache.order.is_empty());
         cache.insert((-1, 1), value);
         assert_eq!(cache.get(&(-1, 1)).unwrap().values, [7; 10]);
+    }
+
+    #[test]
+    fn gpu_floor_guesses_never_skip_higher_layers_or_change_cached_rows() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/worldgen");
+        let read = |f: &str| serde_json::from_str::<Value>(&std::fs::read_to_string(root.join(f)).unwrap()).unwrap();
+        let mut doc = read("overworld.json");
+        for (k, f) in [("block_definitions","blocks.json"),("biomes","biomes.json"),
+                       ("grass_colormap","grass.json"),("foliage_colormap","foliage.json")] { doc[k] = read(f); }
+        let w = World::new(42, 42, doc.clone()).unwrap();
+        let cpu = World::new(42, 42, doc).unwrap();
+        let points: Vec<_> = (0..64).map(|i| ((i-32)*128,(i%11-5)*256)).collect();
+        let mut hints = Vec::new();
+        for &(x,z) in &points {
+            let mut job = w.terrain.job(x,z,false).unwrap();
+            job.display = true;
+            let y = job.density_surface(x,z);
+            let h = y.map_or(-64, |v| v+1);
+            for guess in [h,h-1,h+1,h-8,h+8,320,-64,i32::MIN] {
+                let mut check = w.terrain.job(x,z,false).unwrap();
+                check.display = true;
+                assert_eq!(check.density_surface_guided(x,z,Some(guess)),y,"{x}/{z} {guess}");
+            }
+            hints.push(if x == 0 {i32::MIN} else {h + (x/128)%4});
+        }
+        assert!(w.display_with_heights(&points, &[0]).is_err());
+        assert!(w.display_with_heights(&points, &[321;64]).is_err());
+        let expected = cpu.display_points(&points).unwrap();
+        for rows in [w.display_with_heights(&points,&hints).unwrap(), w.display_points(&points).unwrap()] {
+            for (a,b) in rows.iter().zip(&expected) { assert_eq!(a.values,b.values); }
+        }
     }
 
     #[test]

@@ -16,7 +16,7 @@ import net.minecraft.world.level.block.state.BlockState;
 
 /** Source-built Rust terrain, surface and tint backend. Work runs on prediction builders. */
 final class RustTerrainSampler extends ClientTerrainSampler implements PredictionExteriorGrid, AutoCloseable {
-    @Override boolean supportsFarDecorations() { return !context.interiorTerrain(); }
+    @Override boolean supportsFarDecorations() { return !context.interiorTerrain() || context.supportsFarDecorations(); }
     static final String ALGORITHM = "vanilla-rust-abi6-chunk-surface-r5";
     private volatile long world;
     private volatile boolean cancelled;
@@ -68,7 +68,7 @@ final class RustTerrainSampler extends ClientTerrainSampler implements Predictio
     private final it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<int[]> points =
             new it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap<>(1024);
     private final ThreadLocal<ByteBuffer> scratch = ThreadLocal.withInitial(() -> ByteBuffer.allocateDirect(256 * 40).order(ByteOrder.LITTLE_ENDIAN));
-    private final ThreadLocal<ByteBuffer> positions = ThreadLocal.withInitial(() -> ByteBuffer.allocateDirect(64 * 8).order(ByteOrder.LITTLE_ENDIAN));
+    private final ThreadLocal<ByteBuffer> positions = ThreadLocal.withInitial(() -> ByteBuffer.allocateDirect(64 * 12).order(ByteOrder.LITTLE_ENDIAN));
     private final ThreadLocal<int[]> missingScratch = ThreadLocal.withInitial(() -> new int[64]);
     // Native ABI stays at ten ints; the Java cache appends the mapped biome identity.
     private final ThreadLocal<int[]> decodedScratch = ThreadLocal.withInitial(() -> new int[11]);
@@ -675,7 +675,29 @@ final class RustTerrainSampler extends ClientTerrainSampler implements Predictio
     private ClientColumnSample[] sampleGrid(int x,int z,int spacing,int width,int height,
                                             ClientColumnSample[] result,int offset,int rowStride,
                                             boolean preview,boolean display) {
-        if(width<1||width>8||height<1||height>8||spacing<1) throw new IllegalArgumentException("Native grid dimensions");
+        return sampleGrid(x,z,spacing,width,height,result,offset,rowStride,preview,display,null,0);
+    }
+
+    /** Speculative heights never populate the normal preview rows, points or tint caches. */
+    void sampleHeightGrid(GpuPreviewQueue.Grid grid, int[] heights, ClientColumnSample[] draft,
+                          java.util.function.BooleanSupplier current) {
+        int side = GpuTerrainKernel.SIDE;
+        if (heights.length != side * side || draft.length != heights.length)
+            throw new IllegalArgumentException("Preview grid dimensions");
+        for (int row = 0; row < side; row += 64 / side) {
+            if (!current.getAsBoolean()) throw new CancellationException();
+            int offset = row * side;
+            sampleGrid(grid.blockX(offset), grid.blockZ(offset), grid.step(), side, Math.min(64 / side, side - row),
+                    draft, offset, side, true, false, heights, offset);
+        }
+    }
+
+    private ClientColumnSample[] sampleGrid(int x,int z,int spacing,int width,int height,
+                                            ClientColumnSample[] result,int offset,int rowStride,
+                                            boolean preview,boolean display,int[] heights,int hintOffset) {
+        boolean gpuBatch = heights != null && !display;
+        if(width<1 || width>(preview && !display ? GpuTerrainKernel.SIDE : 8) || height<1 || height>8 || width*height>64 || spacing<1)
+            throw new IllegalArgumentException("Native grid dimensions");
         if(offset<0||rowStride<width||(long)offset+(long)(height-1)*rowStride+width>result.length)
             throw new IllegalArgumentException("Retained grid window");
         handle(); // Cached requests must still honor world cancellation.
@@ -684,6 +706,10 @@ final class RustTerrainSampler extends ClientTerrainSampler implements Predictio
         int count=0;
         for(int i=0;i<width*height;i++) {
             int target=offset+i/width*rowStride+i%width;
+            if (gpuBatch) {
+                if (result[target] == null) missing[count++] = i;
+                continue;
+            }
             if (preview && display && result[target] != null && result[target].terrainHint()
                     && result[target].surfacePending()) continue;
             if(result[target]!=null && !(display ? result[target].reusableForDisplay() : result[target].reusableFor(preview))) result[target]=null;
@@ -709,6 +735,11 @@ final class RustTerrainSampler extends ClientTerrainSampler implements Predictio
         for(int n=0;n<count;n++) {
             int i=missing[n],xx=x+i%width*spacing,zz=z+i/width*spacing;
             input.putInt(xx).putInt(zz);
+            if (heights != null) {
+                int stride = display ? GpuTerrainKernel.REGION : rowStride;
+                int h = heights[hintOffset + i / width * stride + i % width];
+                input.putInt(GpuPreviewQueue.needsCpu(h) ? Integer.MIN_VALUE : h);
+            }
         }
         long tintGeneration = tints.generation();
         boolean gridResult = false;
@@ -725,13 +756,13 @@ final class RustTerrainSampler extends ClientTerrainSampler implements Predictio
                 legacyDisplayGrid = true;
             }
         }
-        long reused = preview && !display ? previewRows.gather(input, output, count, tintGeneration) : 0;
+        long reused = preview && !display && !gpuBatch ? previewRows.gather(input, output, count, tintGeneration) : 0;
         int requested = count - Long.bitCount(reused);
-        written=gridResult ? count : display ? timers.displayPoints(handle(),input,output,count)
-                : preview ? (requested == 0 ? 0 : timers.previewPoints(handle(),input,output,requested))
+        written=gridResult ? count : display ? timers.displayPoints(handle(),input,output,count,heights != null)
+                : preview ? (requested == 0 ? 0 : timers.previewPoints(handle(),input,output,requested,gpuBatch))
                 : timers.surfacePoints(handle(),input,output,count);
         if(written!=requested) throw new IllegalStateException("Incomplete native grid");
-        if (preview && !display) {
+        if (preview && !display && !gpuBatch) {
             handle();
             previewRows.scatter(input, output, count, reused, tintGeneration);
             gridCacheHits.add(count - requested);
@@ -753,17 +784,25 @@ final class RustTerrainSampler extends ClientTerrainSampler implements Predictio
             decoded[10]=indices[n];
             int xx=x+i%width*spacing,zz=z+i/width*spacing;
             applyJavaSurface(decoded,xx,zz, display ? SurfacePass.DISPLAY : preview ? SurfacePass.PREVIEW : SurfacePass.EXACT, anchors);
-            rememberColors(xx,zz,decoded,tintGeneration);
+            if (gpuBatch) decoded[3] |= ClientColumnSample.FLAG_SPARSE_PREVIEW;
+            else rememberColors(xx,zz,decoded,tintGeneration);
             boolean cache = !preview && !display && (decoded[3] & ClientColumnSample.FLAG_APPROXIMATE)==0;
             int[] data = cache ? java.util.Arrays.copyOf(decoded, decoded.length) : decoded;
             if(cache) rememberPoint((long)xx<<32|zz&0xffffffffL,data);
             result[offset+i/width*rowStride+i%width]=sampleRecord(data,0);
         }
         // Column lookups use native scratch buffers. Finish decoding the entire batch first.
-        if ((preview || display) && surfaceStage != null && surfaceStage.columns != null)
+        if (!gpuBatch && (preview || display) && surfaceStage != null && surfaceStage.columns != null)
             surfaceStage.columns.preview(x, z, spacing, width, missing, count, result, offset, rowStride);
         return result;
     }
+    void sampleDisplayHeights(int x,int z,int step,ClientColumnSample[] out,int offset,int stride,
+                              int[] heights,int hintOffset) {
+        if (step < 8 || heights.length != GpuTerrainKernel.REGION * GpuTerrainKernel.REGION)
+            throw new IllegalArgumentException("Display height grid");
+        sampleGrid(x,z,step,8,8,out,offset,stride,false,true,heights,hintOffset);
+    }
+
     /** Arbitrary stable display anchors, batched without regular-grid interpolation. */
     void sampleDisplayPoints(int[] xz, int count, ClientColumnSample[] result) {
         if(count<1 || count>64 || xz.length<count*2 || result.length<count)

@@ -421,7 +421,8 @@ public class ClientTerrainSampler implements AutoCloseable {
     boolean supportsFarDecorations() {
         // A height callback alone has no biome feature graph or trustworthy planting surface.
         return generator != null && customSurface == null && surfaceMaterials != null && !biomeIndices.isEmpty()
-                && !interiorTerrain() && (decorationDimensionType == null || !decorationDimensionType.hasCeiling())
+                && (profile.dimension().equals(net.minecraft.world.level.Level.NETHER.location())
+                    || !interiorTerrain() && (decorationDimensionType == null || !decorationDimensionType.hasCeiling()))
                 && decorationAccess != null
                 && decorationAccess.registry(net.minecraft.core.registries.Registries.PLACED_FEATURE).isPresent();
     }
@@ -732,6 +733,32 @@ public class ClientTerrainSampler implements AutoCloseable {
         // sparse probes must never populate the filtered height caches.
         int floor = uncachedPreviewHeight(x, z);
         return previewColumn(x, z, (bx, bz) -> bx == x && bz == z ? floor : uncachedPreviewHeight(bx, bz), true);
+    }
+
+    GpuDensityPlan gpuPlan() throws ReflectiveOperationException {
+        if (customSurface != null || finalDensity == null || initialDensityIsConstant || generator == null
+                || biomeSource == null || climate == null || floorY != -64 || ceilingY != 319 || lavaOcean)
+            throw new IllegalArgumentException("unsupported terrain");
+        return GpuDensityPlan.compile(initialDensity, finalDensity, floorY, ceilingY);
+    }
+
+    final ClientSurfaceResolver.PreviewBatch previewBatch() {
+        return customSurface == null && generator != null && biomeSource != null && climate != null
+                && surfaceMaterials != null && surfaceMaterials.reusablePreview()
+                ? surfaceMaterials.new PreviewBatch(this::uncachedPreviewHeight) : null;
+    }
+
+    final ClientColumnSample batchedPreview(int x, int z, ClientSurfaceResolver.PreviewBatch batch) {
+        batch.column(x, z, previewSurfaceY(x, z));
+        return previewColumn(x, z, batch, false);
+    }
+
+    final ClientColumnSample gpuPreview(int x, int z, int height, ClientSurfaceResolver.PreviewBatch batch) {
+        if (batch != null) {
+            batch.column(x, z, height);
+            return previewColumn(x, z, batch, true);
+        }
+        return previewColumn(x, z, (bx, bz) -> bx == x && bz == z ? height : uncachedPreviewHeight(bx, bz), true);
     }
 
     private int uncachedPreviewHeight(int x, int z) {

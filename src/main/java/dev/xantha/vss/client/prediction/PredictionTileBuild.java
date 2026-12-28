@@ -246,7 +246,8 @@ final class PredictionTileBuild implements Runnable {
         // and the resident preview until the normal exact publisher accepts the result.
         // With no real-chunk ring, only the outer band can finish with templates.
         // Inner previews remain provisional and still promote to exact placement.
-        boolean templateBuild = surface && !cacheOnly && (owner.templatesOnly() || previewSurface && owner.farRegion(key));
+        boolean templateBuild = surface && !cacheOnly && (owner.templatesOnly()
+                || (previewSurface || key.dimension().equals(net.minecraft.world.level.Level.NETHER)) && owner.farRegion(key));
         boolean promote = !templateBuild && !previewSurface && !cacheOnly && buildSlots != null && buildSlots.farCompletion
                 && owner.farCompletion(key) && owner.flight.approaching(owner.cameraBlockX,owner.cameraBlockZ,
                 previousTerrain.baseBlockX(),previousTerrain.baseBlockZ(),previousTerrain.spanBlocks(),
@@ -340,6 +341,7 @@ final class PredictionTileBuild implements Runnable {
         mesh.surfaceRefinement = previousTerrain.data().surfaceRefinement;
         mesh.exteriorOnly = previousTerrain.data().exteriorOnly;
         mesh.hintedTerrain = previousTerrain.data().hintedTerrain;
+        mesh.sparseTerrain = previousTerrain.data().sparseTerrain;
         if (templateBuild) {
             if (previousTerrain.data().completedTemplates) metrics.templateUpgrades.increment();
             if (!mesh.completedTemplates) metrics.templatePartial.increment();
@@ -372,7 +374,7 @@ final class PredictionTileBuild implements Runnable {
         private ClientColumnSample[] batch, samples, capturedOverrides;
         private PredictionParentLod.Result derivedParent;
         private PredictionWorkView buildView;
-        private boolean diskHit, preview, basicSurface, displayGoal, denseUpgrade, hintedTerrain, exteriorOnly;
+        private boolean diskHit, preview, basicSurface, displayGoal, denseUpgrade, hintedTerrain, sparseTerrain, exteriorOnly;
         private dev.xantha.vss.common.worldgen.LostCityPreview.Tile cityBuildings;
         private int cellAxis, gridSize, stepBlocks, baseBlockX, baseBlockZ;
         private int[] heights;
@@ -608,6 +610,7 @@ final class PredictionTileBuild implements Runnable {
                     // Partial capture mips can blend a fallback and replace its flags.
                     exteriorOnly |= sample.exteriorOnly();
                     hintedTerrain |= sample.terrainHint();
+                    sparseTerrain |= sample.sparsePreview();
                     if (!owner.sampler().interiorTerrain())
                         sample = owner.capturedTerrain.sample(blockX, blockZ, stepBlocks, sample, captureReader);
                     samples[sampleIndex] = sample;
@@ -679,6 +682,7 @@ final class PredictionTileBuild implements Runnable {
             // Record provenance before cropping the halo or replacing city ground can hide a hint.
             mesh.exteriorOnly = exteriorOnly;
             mesh.hintedTerrain = hintedTerrain;
+            mesh.sparseTerrain = sparseTerrain;
             if(owner.sampler().stagedSurface() && PredictionSurfaceRefinement.pending(samples))mesh.surfaceRefinement=samples;
             var retainedSamples=mesh.surfaceRefinement==null?new ClientColumnSample[0]:samples;
             mesh.retainedSampleObjects = PredictionSampleCompaction.compact(meshSamples,retainedSamples);
@@ -706,7 +710,7 @@ final class PredictionTileBuild implements Runnable {
                 owner.persistVoxels(completed,revision,captureEpoch,buildSurfaceSettings,voxelIdentity);
                 // An unusually large feature set can exceed the voxel codec's limit.
                 // Keep terrain recovery for that case without writing every grid twice.
-                if (diskLease != null && !diskHit && derivedParent == null && !mesh.hintedTerrain && !mesh.exteriorOnly
+                if (diskLease != null && !diskHit && derivedParent == null && !mesh.transientTerrain() && !mesh.exteriorOnly
                         && completed.data().voxyTile.features().size() > PredictionVoxelCache.MAX_FEATURES
                         && PredictionVoxelCache.persistable(completed, owner.decorationRange).data().voxyTile.features().size()
                         > PredictionVoxelCache.MAX_FEATURES) {

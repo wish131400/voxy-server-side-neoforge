@@ -13,6 +13,9 @@ use rustc_hash::FxHashMap;
 use std::collections::{HashMap, HashSet};
 mod arithmetic_plan;
 mod dense_cell;
+mod interior;
+mod islands;
+mod end_candidates;
 mod preview_sign;
 mod shared_corners;
 #[cfg(test)]
@@ -931,6 +934,17 @@ impl Graph {
             .or_else(||self.first_above_interval(id,x,z,min,middle,step,threshold,s))
     }
 
+    #[inline]
+    fn acquire_corner_lease(&self, s: &mut Scratch) {
+        if s.shared_corner.as_ref().is_some_and(|c| !c.belongs_to(&self.shared_corners)) {
+            s.release_shared_corners();
+        }
+        if !s.shared_attempted {
+            s.shared_attempted = true;
+            s.shared_corner = self.shared_corners.take();
+        }
+    }
+
     pub fn compute(&self, id: Id, p: [i32; 3], mode: Mode, s: &mut Scratch) -> f64 {
         if mode == Mode::Raw {
             if let Some(shared) = &self.horizontal_climate { if let Some(value) = shared.get(id, p) { return value; } }
@@ -980,13 +994,7 @@ impl Graph {
             && (s.origin_x as i64..=s.origin_x as i64 + s.span as i64).contains(&(x as i64))
             && (s.origin_z as i64..=s.origin_z as i64 + s.span as i64).contains(&(z as i64));
         if shared {
-            if s.shared_corner.as_ref().is_some_and(|c| !c.belongs_to(&self.shared_corners)) {
-                s.release_shared_corners();
-            }
-            if !s.shared_attempted {
-                s.shared_attempted = true;
-                s.shared_corner = self.shared_corners.take();
-            }
+            self.acquire_corner_lease(s);
             if let Some(value) = s.shared_corner.as_ref().and_then(|c| c.get(id, p)) { return value; }
             s.shared_suspended = true;
         }
@@ -1169,7 +1177,7 @@ impl Graph {
                     .abs()
             }
             Node::Blended(n) => n.sample(x, y, z),
-            Node::End(n) => end_islands(n, x / 8, z / 8),
+            Node::End(n) => end_candidates::sample(self.seed, n, x / 8, z / 8),
             Node::Spline(sp) => self.spline(sp, p, mode, s) as f64,
             Node::Marker(kind, n) => match kind {
                 Marker::Once

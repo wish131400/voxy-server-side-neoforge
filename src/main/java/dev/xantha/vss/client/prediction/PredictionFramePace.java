@@ -29,6 +29,7 @@ public final class PredictionFramePace {
     }
 
     private static volatile long frameId;
+    static long lastGapNanos() { return publishedGap; }
     static long frameId() { return frameId; }
 
     static void recordFrame(long now) {

@@ -46,6 +46,55 @@ mod exterior_tests {
     }
 
     #[test]
+    fn overworld_cpu_preview_matches_guided_gpu_fallback() {
+        let world = World::new(42, 0, document()).unwrap();
+        let t = &world.terrain;
+        assert!(t.supports_guided_preview());
+        let points: Vec<_> = (-32..32).map(|i| (i * 257, -i * 193)).collect();
+        let cpu = world.preview_points(&points).unwrap();
+        let guided = world.preview_with_heights(&points, Some(&[i32::MIN; 64])).unwrap();
+        let mut differs_from_coarse = false;
+        for ((&(x, z), row), expected) in points.iter().zip(cpu).zip(guided) {
+            assert_eq!(row.values, expected.values, "preview at {x},{z}");
+            let mut s = t.graph.scratch(x & !15, z & !15, t.cell_width, t.cell_height).unwrap();
+            differs_from_coarse |= row.values[0] >= t.sea_level
+                && row.values[0] != t.preview_height(x, z, &mut s);
+        }
+        assert!(differs_from_coarse);
+    }
+
+    #[test]
+    fn cpu_preview_keeps_coarse_search_without_a_supported_estimator() {
+        let mut doc = document();
+        for fluid in ["minecraft:lava", "minecraft:air"] {
+            doc["settings"]["default_fluid"]["Name"] = json!(fluid);
+            assert!(!Terrain::from_document(42, &doc).unwrap().supports_guided_preview());
+        }
+        doc["settings"]["default_fluid"]["Name"] = json!("minecraft:water");
+        doc["settings"]["noise_router"]["initial_density_without_jaggedness"] = json!(0.);
+        assert!(!Terrain::from_document(42, &doc).unwrap().supports_guided_preview());
+    }
+
+    #[test]
+    fn supplied_heights_are_used_only_for_preview() {
+        let mut doc = document();
+        doc["settings"]["noise_router"]["final_density"] = json!({"type":"minecraft:y_clamped_gradient",
+            "from_y":0,"to_y":142,"from_value":1.,"to_value":-1.});
+        let world = World::new(42, 0, doc).unwrap();
+        let points = [(0, 0), (-16, 16), (512, 512)];
+        assert!(!world.terrain.supports_guided_preview());
+        assert_eq!(world.preview_points(&points).unwrap()[1].values[0], 68);
+        let original = world.surface_point(0, 0).unwrap().values;
+        let rows = world.preview_with_heights(&points, Some(&[97, i32::MIN, -64])).unwrap();
+        assert_eq!(rows[0].values[0], 97);
+        assert_eq!(rows[1].values[0], 71);
+        assert_ne!(rows[2].values[3] & (1 << 29), 0);
+        assert_eq!(world.surface_point(0, 0).unwrap().values, original);
+        assert!(world.preview_with_heights(&points, Some(&[71])).is_err());
+        assert!(world.preview_with_heights(&points, Some(&[71, -65, 321])).is_err());
+    }
+
+    #[test]
     fn preview_preserves_world_material_rules_and_empty_columns() {
         let mut doc = document();
         doc["settings"]["noise_router"]["final_density"] = json!({"type":"minecraft:y_clamped_gradient",
@@ -1050,24 +1099,43 @@ impl World {
     /// Approximate exterior records have their own API and never enter the
     /// exact point/chunk caches used by terrain and vegetation generation.
     pub fn preview_points(&self, points: &[(i32, i32)]) -> Result<Vec<SurfaceColumn>> {
+        self.preview_with_heights(points, None)
+    }
+
+    /// Select the CPU search once per batch. Supplied GPU heights take
+    /// precedence, with i32::MIN requesting guided CPU fallback.
+    pub(crate) fn preview_with_heights(&self, points: &[(i32, i32)], heights: Option<&[i32]>)
+        -> Result<Vec<SurfaceColumn>> {
         self.check_active()?;
         if points.len() > 64 || points.iter().any(|&(x, z)| x.abs_diff(0) > 29999990 || z.abs_diff(0) > 29999990) {
             return Err("preview batch outside range".into());
         }
         let t = &self.terrain;
+        if let Some(h) = heights {
+            let range = t.min_y..=t.min_y + t.height;
+            if h.len() != points.len() || h.iter().any(|&y| y != i32::MIN && !range.contains(&y)) {
+                return Err("invalid preview heights".into());
+            }
+        }
         // Adjacent wet samples share aquifer locations and status calculations.
         let mut water_job: Option<Job<'_>> = None;
         let mut water_chunk = None;
         if points.is_empty() { return Ok(Vec::new()); }
         // Retain graph-specific cell dimensions. Reset all per-point memo
         // state between coordinates but keep the allocation for this batch.
+        let guided = heights.is_none() && t.supports_guided_preview();
         let (x0, z0) = points[0];
         let mut scratch = t.graph.scratch(x0 & !15, z0 & !15, t.cell_width, t.cell_height)?;
         let mut result = Vec::with_capacity(points.len());
         for (index, &(x, z)) in points.iter().enumerate() {
             self.check_active()?;
             if index != 0 { scratch.reset_chunk(x & !15, z & !15); }
-            let floor = t.preview_height(x, z, &mut scratch);
+            let floor = match heights {
+                None if guided => t.guided_preview_height(x, z, &mut scratch),
+                None => t.preview_height(x, z, &mut scratch),
+                Some(h) if h[index] == i32::MIN => t.guided_preview_height(x, z, &mut scratch),
+                Some(h) => h[index],
+            };
             let (fluid_y, fluid) = t.preview_fluid(floor);
             if fluid == 1 {
                 let chunk = (x >> 4, z >> 4);
@@ -1081,7 +1149,7 @@ impl World {
                     water_chunk = Some(chunk);
                 }
                 if !water_job.as_mut().unwrap().preview_has_water(x, fluid_y - 1, z) {
-                    // The coarse height can land in a cave below a dry basin.
+                    // The approximate height can land in a cave below a dry basin.
                     // Recompute only disputed columns, retaining preview provenance.
                     let mut row = self.display_points(&[(x, z)])?[0];
                     row.values[3] |= (1 << 27) | (1 << 28);

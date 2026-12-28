@@ -4,6 +4,33 @@ import static org.junit.jupiter.api.Assertions.*;
 import org.junit.jupiter.api.Test;
 
 class RustGridReuseTest {
+    @Test void overworldCpuPreviewMatchesDeferredHeightsAcrossNativeBatches() throws Exception {
+        ClientTerrainSamplerTest.bootstrapMinecraft();
+        assertTrue(RustTerrainSampler.available());
+        var doc = LithostitchedNativeTest.document();
+        doc.add("possible_biomes", new com.google.gson.JsonArray());
+        long world = RustWorldgenBackend.create(42L, 0L, doc.toString());
+        try {
+            var order = java.nio.ByteOrder.LITTLE_ENDIAN;
+            for (int count : new int[]{1, 64}) {
+                var coords = java.nio.ByteBuffer.allocateDirect(count * 8).order(order);
+                var deferred = java.nio.ByteBuffer.allocateDirect(count * 12).order(order);
+                var cpu = java.nio.ByteBuffer.allocateDirect(count * 40).order(order);
+                var guided = java.nio.ByteBuffer.allocateDirect(count * 40).order(order);
+                for (int i = 0; i < count; i++) {
+                    int x = (i - 32) * 257, z = (32 - i) * 193;
+                    coords.putInt(x).putInt(z);
+                    deferred.putInt(x).putInt(z).putInt(Integer.MIN_VALUE);
+                }
+                assertEquals(count, RustWorldgenBackend.previewPoints(world, coords.flip(), cpu, count));
+                assertEquals(count, RustWorldgenBackend.previewHeightPoints(world, deferred.flip(), guided, count));
+                assertEquals(-1, cpu.mismatch(guided), "first different byte in preview records");
+            }
+        } finally {
+            RustWorldgenBackend.close(world);
+        }
+    }
+
     @Test void overlappingPreviewsMatchColdBatchAcrossWorkersWithoutDowngradingExactData() throws Exception {
         ClientTerrainSamplerTest.bootstrapMinecraft();
         var profile = new dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile(

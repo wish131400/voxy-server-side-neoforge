@@ -12,21 +12,23 @@ final class PredictionVegetationTraits {
     // plant would also lose the supporting block. Y is world-aligned, even on faces.
     static boolean omitGroundCover(BlockState state, int bottom, int step) {
         if (step <= 1) return false;
-        if (tallGroundCover(state)) {
-            if (step >= 4) return true;
-            if (state.getValue(net.minecraft.world.level.block.state.properties.BlockStateProperties.DOUBLE_BLOCK_HALF)
-                    == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER) bottom--;
-        }
+        bottom = rootY(state, bottom);
         // At step 2 only an odd root shares its voxel with the support immediately below.
         if (step == 2 && (bottom & 1) == 0) return false;
         return groundCover(state);
     }
 
-    private static boolean tallGroundCover(BlockState state) {
+    static int rootY(BlockState state, int bottom) {
+        return tallGroundCover(state) && state.getValue(
+                net.minecraft.world.level.block.state.properties.BlockStateProperties.DOUBLE_BLOCK_HALF)
+                == net.minecraft.world.level.block.state.properties.DoubleBlockHalf.UPPER ? bottom - 1 : bottom;
+    }
+
+    static boolean tallGroundCover(BlockState state) {
         var block = state.getBlock();
         return block == Blocks.TALL_GRASS || block == Blocks.LARGE_FERN
                 || block == Blocks.SUNFLOWER || block == Blocks.LILAC
-                || block == Blocks.ROSE_BUSH || block == Blocks.PEONY;
+                || block == Blocks.ROSE_BUSH || block == Blocks.PEONY || block == Blocks.PITCHER_PLANT;
     }
 
     static boolean groundCover(BlockState state) {
@@ -38,7 +40,8 @@ final class PredictionVegetationTraits {
                 || block == Blocks.ALLIUM || block == Blocks.AZURE_BLUET || block == Blocks.OXEYE_DAISY
                 || block == Blocks.CORNFLOWER || block == Blocks.LILY_OF_THE_VALLEY
                 || block == Blocks.RED_TULIP || block == Blocks.ORANGE_TULIP
-                || block == Blocks.WHITE_TULIP || block == Blocks.PINK_TULIP;
+                || block == Blocks.WHITE_TULIP || block == Blocks.PINK_TULIP
+                || block == Blocks.PINK_PETALS || block == Blocks.TORCHFLOWER;
     }
 
     record Traits(boolean woody, boolean vegetation, boolean solid, boolean renderable) { }
@@ -59,7 +62,8 @@ final class PredictionVegetationTraits {
                 || state.is(Blocks.MUSHROOM_STEM) || state.is(Blocks.RED_MUSHROOM_BLOCK)
                 || state.is(Blocks.BROWN_MUSHROOM_BLOCK) || state.is(Blocks.CRIMSON_STEM) || state.is(Blocks.WARPED_STEM)
                 || state.is(Blocks.NETHER_WART_BLOCK) || state.is(Blocks.WARPED_WART_BLOCK);
-        boolean vegetation = woody || state.getBlock() instanceof net.minecraft.world.level.block.GrowingPlantBlock
+        boolean chorus = state.is(Blocks.CHORUS_PLANT) || state.is(Blocks.CHORUS_FLOWER);
+        boolean vegetation = woody || chorus || state.getBlock() instanceof net.minecraft.world.level.block.GrowingPlantBlock
                 || state.getBlock() instanceof net.minecraft.world.level.block.BushBlock
                 && !state.is(Blocks.LILY_PAD) || state.is(BlockTags.FLOWERS) || state.is(BlockTags.SAPLINGS)
                 || state.is(Blocks.SHORT_GRASS) || state.is(Blocks.TALL_GRASS)
@@ -70,7 +74,7 @@ final class PredictionVegetationTraits {
                 || state.is(Blocks.WEEPING_VINES) || state.is(Blocks.WEEPING_VINES_PLANT)
                 || state.is(Blocks.TWISTING_VINES) || state.is(Blocks.TWISTING_VINES_PLANT)
                 || state.is(Blocks.SEAGRASS) || state.is(Blocks.TALL_SEAGRASS);
-        boolean solid = !PredictionVegetation.fire(state) && (woody || !vegetation || state.is(Blocks.CACTUS));
+        boolean solid = !PredictionVegetation.fire(state) && (woody || chorus || !vegetation || state.is(Blocks.CACTUS));
         boolean renderable = !state.isAir() && !state.is(Blocks.BARRIER) && !state.is(Blocks.STRUCTURE_BLOCK)
                 && !state.is(Blocks.STRUCTURE_VOID) && !state.is(Blocks.JIGSAW)
                 && !(state.getBlock() instanceof net.minecraft.world.level.block.LiquidBlock);

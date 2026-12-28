@@ -134,3 +134,28 @@ fn dimension_write_height_is_independent_of_noise_height() {
     assert_eq!(air,surface.get([1,-1,1]));assert_eq!(air,surface.get([1,160,1]));
     surface.set([1,160,1],rock);assert_eq!(rock,surface.get([1,160,1]));
 }
+
+#[test]
+fn horizontal_and_vertical_climate_match_full_surface_at_quart_boundaries() {
+    for vertical in [false, true] {
+        let mut doc = document();
+        if vertical {
+            doc["settings"]["noise_router"]["temperature"] = json!({
+                "type":"minecraft:y_clamped_gradient","from_y":0,"to_y":128,
+                "from_value":-1.0,"to_value":1.0
+            });
+        }
+        let world = Arc::new(World::new(-4419, 7301, doc).unwrap());
+        for (cx,cz) in [(-28,25), (0,-1), (95,-93)] {
+            let mut dense = world.surface_region(cx, cz, 1).unwrap();
+            for x in cx*16..cx*16+16 {
+                for z in cz*16..cz*16+16 {
+                    let column = world.interior_column(x,z).unwrap();
+                    for (y, &state) in column.iter().enumerate() {
+                        assert_eq!(state, dense.get([x,y as i32,z]), "vertical={vertical} {x},{y},{z}");
+                    }
+                }
+            }
+        }
+    }
+}

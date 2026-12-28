@@ -180,6 +180,10 @@ final class PredictionGridSampler {
                     });
             return samples;
         }
+        boolean firstFarGrid = preview && !display && allowSparse && allowHints && stepBlocks >= 32
+                && gridSize == GpuTerrainKernel.SIDE && !strictDisplaySampling();
+        if (firstFarGrid && owner.gpuPreviews.fill(baseBlockX, baseBlockZ, stepBlocks, samples,
+                staged, captureCurrent)) return samples;
         if (!(owner.sampler() instanceof RustTerrainSampler rust)) {
             if (display && stepBlocks >= 4 && !strictDisplaySampling()) {
                 return sampleJavaDisplayGrid(baseBlockX, baseBlockZ, stepBlocks, gridSize, samples,
@@ -187,6 +191,9 @@ final class PredictionGridSampler {
             }
             if (!preview) return samples;
             long revision = owner.meshRevision.get();
+            var terrain = owner.sampler();
+            var materials = firstFarGrid && terrain.getClass() == ClientTerrainSampler.class
+                    && ((baseBlockX | baseBlockZ | stepBlocks) & 15) == 0 ? terrain.previewBatch() : null;
             // Keep each 16x16 surface context hot across adjacent preview rows.
             // Never reorder unknown samplers, sparse one-point chunks or small grids.
             boolean group = staged && owner.sampler() instanceof PredictionSurfaceTerrainSampler
@@ -201,28 +208,36 @@ final class PredictionGridSampler {
                             throw new java.util.concurrent.CancellationException();
                         }
                         if (samples[z * gridSize + x] == null) {
-                            samples[z * gridSize + x] = owner.sampler().samplePreview(
-                                    baseBlockX + (x - VssLodLayout.SAMPLE_MARGIN) * stepBlocks,
-                                    baseBlockZ + (z - VssLodLayout.SAMPLE_MARGIN) * stepBlocks, stepBlocks);
+                            int bx = baseBlockX + (x - VssLodLayout.SAMPLE_MARGIN) * stepBlocks;
+                            int bz = baseBlockZ + (z - VssLodLayout.SAMPLE_MARGIN) * stepBlocks;
+                            samples[z * gridSize + x] = materials == null ? terrain.samplePreview(bx, bz, stepBlocks)
+                                    : terrain.batchedPreview(bx, bz, materials);
                         }
                     }
                 }
             }
             return samples;
         }
-        // Near staged previews need interpolated density. The raw height search
-        // stops at four-block intervals even when adjacent columns are closer.
+        // Near staged previews still need interpolated density.
         boolean displayGrid = display || staged && basicSurface && stepBlocks <= 4;
         long revision = owner.meshRevision.get();
+        if (displayGrid && !hintPreview && !strictDisplaySampling()
+                && owner.gpuPreviews.display.fill(owner,rust,baseBlockX,baseBlockZ,stepBlocks,
+                        gridSize,samples,captureCurrent)) return samples;
+        // A distant 10x10 preview fits in two full-width JNI calls. Preserve
+        // aligned 8x8 windows for staged surfaces, display and exact data.
+        boolean wide = firstFarGrid && !staged;
+        int batchWidth = wide ? gridSize : 8;
+        int batchHeight = 64 / batchWidth;
         int region = displayGrid ? rust.displayRegionSize(gridSize) : gridSize;
         for (int bz = 0; bz < gridSize; bz += region) for (int bx = 0; bx < gridSize; bx += region) {
-            for (int z = bz; z < Math.min(gridSize, bz + region); z += 8) {
-                for (int x = bx; x < Math.min(gridSize, bx + region); x += 8) {
+            for (int z = bz; z < Math.min(gridSize, bz + region); z += batchHeight) {
+                for (int x = bx; x < Math.min(gridSize, bx + region); x += batchWidth) {
                     if (!captureCurrent.getAsBoolean()) return samples;
                     if (owner.closed || owner.paused || revision != owner.meshRevision.get() || Thread.currentThread().isInterrupted()) {
                         throw new java.util.concurrent.CancellationException();
                     }
-                    int width = Math.min(8, gridSize - x), height = Math.min(8, gridSize - z);
+                    int width = Math.min(batchWidth, gridSize - x), height = Math.min(batchHeight, gridSize - z);
                     int originX = baseBlockX + (x - VssLodLayout.SAMPLE_MARGIN) * stepBlocks;
                     int originZ = baseBlockZ + (z - VssLodLayout.SAMPLE_MARGIN) * stepBlocks;
                     if (displayGrid && hintPreview) rust.sampleBasicPreviewGridInPlace(originX, originZ, stepBlocks,
@@ -262,7 +277,7 @@ final class PredictionGridSampler {
         }
     }
 
-    private static boolean strictDisplaySampling() {
+    static boolean strictDisplaySampling() {
         return Boolean.getBoolean("vss.strictDisplay")
                 || System.getenv("VSS_STRICT_DISPLAY") != null;
     }

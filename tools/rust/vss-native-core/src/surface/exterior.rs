@@ -39,13 +39,29 @@ impl Surface {
     ) -> Result<()> {
         let graph = &job.terrain.graph;
         let depth = self.depth(graph, x, z);
-        let secondary = graph.noise(self.secondary, x as f64, 0., z as f64);
-        let min_surface = self.min_surface(job, x, z, depth);
+        let buried = if exterior { None } else {
+            self.buried.as_ref().and_then(|plan| plan.column(depth))
+        };
+        let (secondary, min_surface) = if buried.is_some() {
+            (0., 0) // The verified rule set reads neither value.
+        } else {
+            (graph.noise(self.secondary, x as f64, 0., z as f64), self.min_surface(job, x, z, depth))
+        };
         let [north, south, west, east] = neighbours;
         let steep = south >= north + 4 || west >= east + 4;
         let mut above = 0;
         let mut water = i32::MIN;
         let mut floor = i32::MAX;
+        // Noise thresholds are defined at (x, 0, z) even on cave ceilings.
+        // A collision just replaces a slot. No data escapes this column.
+        let mut samples = [(usize::MAX, 0.); 8];
+        let mut sample = |id: usize| {
+            let slot = &mut samples[id & 7];
+            if slot.0 != id {
+                *slot = (id, graph.noise(id, x as f64, 0., z as f64));
+            }
+            slot.1
+        };
         let mut output_floor = None;
         for y in (column.bottom..column.top).rev() {
             let state = column.get(y, palette.air);
@@ -69,24 +85,32 @@ impl Surface {
                 above += 1;
                 if state == self.default {
                     let p = [x, y, z];
+                    // Keep biome queries in order, including any tied climate results.
                     let (name, data) = biome(p)?;
+                    let below = y - floor + 1;
+                    if buried.is_some_and(|(lo, hi, floor_depth, ceiling_depth)| {
+                        y >= lo && y <= hi && above > floor_depth && below > ceiling_depth
+                    }) {
+                        continue;
+                    }
                     let c = Context {
                         p,
                         biome: name,
-                        cold: colors.temperature(data, p) < 0.15,
+                        cold: buried.is_none() && colors.temperature(data, p) < 0.15,
                         steep: super::Steepness::Known(steep),
                         depth,
                         secondary,
                         above,
-                        below: y - floor + 1,
+                        below,
                         water,
                         min_surface,
                     };
-                    if let Some(id) = self.rule(&self.rule, graph, &c) {
+                    if let Some(id) = self.rule_with_noise(&self.rule, graph, &c, &mut sample) {
                         column.blocks[(y - column.bottom) as usize] = id;
                     }
                 }
             }
+            if !exterior { continue; }
             // Rules above have already committed the actual block, including
             // air/water replacements. Once seven layers below the first final
             // solid are known, deeper surface writes cannot affect the record.
@@ -94,7 +118,7 @@ impl Surface {
             if output_floor.is_none() && !palette.is_air(result) && !palette.fluid(result) {
                 output_floor = Some(y + 1);
             }
-            if exterior && output_floor.is_some_and(|top| y <= top - 7) {
+            if output_floor.is_some_and(|top| y <= top - 7) {
                 break;
             }
         }

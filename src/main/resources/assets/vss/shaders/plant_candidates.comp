@@ -1,0 +1,41 @@
+#version 430 core
+layout(local_size_x=32) in;
+layout(std430,binding=0) readonly buffer Seed { uint seed[]; };
+layout(std430,binding=2) readonly buffer Grids { ivec4 grid[]; };
+layout(std430,binding=3) writeonly buffer Result { int result[]; };
+uniform ivec3 window;
+
+// Java's wrapping long arithmetic expressed with core GL 4.3 operations.
+uvec2 mul64(uvec2 a,uvec2 b) {
+    uint hi,lo;
+    umulExtended(a.x,b.x,hi,lo);
+    return uvec2(lo,hi+a.x*b.y+a.y*b.x);
+}
+uvec2 shift64(uvec2 h,uint n) {
+    return h^uvec2((h.x>>n)|(h.y<<(32u-n)),h.y>>n);
+}
+uvec2 hash64(uvec2 h) {
+    h=mul64(shift64(h,30u),uvec2(0x1ce4e5b9u,0xbf58476du));
+    h=mul64(shift64(h,27u),uvec2(0x133111ebu,0x94d049bbu));
+    return shift64(h,31u);
+}
+
+int offset5(uvec2 h) {
+    // 2^32 == 1 mod 5. Avoid a 64-bit division.
+    return int((h.x%5u+h.y%5u)%5u);
+}
+void main() {
+    int i=int(gl_GlobalInvocationID.x);
+    ivec4 tile=grid[0];
+    if (i>=tile.w*tile.w) return;
+    int gx=tile.x+i%tile.w, gz=tile.y+i/tile.w;
+    uvec2 root=hash64(uvec2(seed[0],seed[1])
+        ^mul64(uvec2(gx,gx>>31),uvec2(0x7f4a7c15u,0x9e3779b9u))
+        ^mul64(uvec2(gz,gz>>31),uvec2(0x27d4eb4fu,0xc2b2ae3du)));
+    int x=offset5(hash64(root^uvec2(11,0))), z=offset5(hash64(root^uvec2(17,0)));
+    bool corner=((gx*5+2)&15)<=4 && ((gz*5+2)&15)<=4;
+    ivec2 delta=ivec2(gx*5+x-2,gz*5+z-2)-window.xy;
+    dvec2 d=dvec2(max(ivec2(0),max(delta,-delta-1)));
+    double reach=double(window.z)+16.0;
+    result[i]=x+z*5+(corner?32:0)+(dot(d,d)>reach*reach?64:0);
+}

@@ -53,6 +53,7 @@ public final class PredictionTileManager implements AutoCloseable {
      */
     private static final int MAX_PENDING = 512;
     final PredictionBuildMetrics metrics = new PredictionBuildMetrics();
+    final GpuPreviewQueue gpuPreviews = new GpuPreviewQueue(this);
     final PredictionGridSampler gridSampler = new PredictionGridSampler(this);
     final PredictionDetailSampler detailSampler = new PredictionDetailSampler(this);
     final ResourceKey<Level> dimension;
@@ -344,6 +345,7 @@ public final class PredictionTileManager implements AutoCloseable {
         if (prepared != null) {
             // The mailbox transfers ownership. Only reconcile events newer than the snapshot.
             voxyDetailWork = prepared.terrainQueue();
+            gpuPreviews.offer(voxyDetailWork);
             rendererTurns = prepared.rendererTurns();
             if (rendererTurnCursor >= rendererTurns.size()) rendererTurnCursor = 0;
             nearbyRendererWork = prepared.nearbyQueue();
@@ -352,6 +354,7 @@ public final class PredictionTileManager implements AutoCloseable {
             nearbyRendererGridWork = sampler.stagedSurface() ? prepared.gridQueue() : new ArrayDeque<>();
             visibleSurfaceWork = visibleSurfaceWork.replaceWith(prepared.plants());
             canopyWork = canopyWork.replaceWith(prepared.previews());
+            if (!canopyWork.isEmpty()) gpuPreviews.plants.anticipate(canopyWork);
             for (var key : prepared.promotions()) {
                 if (ready.get(key)==prepared.input().residents().tiles().get(key) && needsExactSurface(key))
                     surfaceReady.remove(key);
@@ -407,7 +410,8 @@ public final class PredictionTileManager implements AutoCloseable {
     }
 
     boolean templatesOnly() {
-        return nearPreload.radius() > 0 && templatesEnabled() && PredictionFarDecorations.supported(sampler);
+        // A Nether preview cannot replace full cavern placement in the exact band.
+        return !dimension.equals(Level.NETHER) && nearPreload.radius() > 0 && templatesEnabled() && PredictionFarDecorations.supported(sampler);
     }
 
     boolean restoreTemplates() {
@@ -468,7 +472,7 @@ public final class PredictionTileManager implements AutoCloseable {
         var current=farDecorations;
         if(current!=null)return current;
         synchronized(surfaceContextLock) {
-            if(farDecorations==null)farDecorations=new PredictionFarDecorations(sampler);
+            if(farDecorations==null)farDecorations=new PredictionFarDecorations(sampler,gpuPreviews.plants);
             return farDecorations;
         }
     }
@@ -1738,10 +1742,17 @@ public final class PredictionTileManager implements AutoCloseable {
                 clearValidatedReclaim(); reclaimTarget = null;
                 scheduledHints = result.hints(); queuedRefresh = executor.getQueue().toArray(Runnable[]::new); queuedRefreshIndex = 0;
                 cacheCandidates.addAll(result.cached());
+                int gpuCandidates = gpuPreviews.accepting() ? 256 : 0;
                 for (var request : result.work()) {
                     if (PredictionWorkOrder.scoped(request.key(), layout, buildFocus))
                         scopeCandidates.add(new BuildRequest(request.key(), request.surface(), request.priority(), request.distance()));
-                    else preparedWork.add(request);
+                    else {
+                        preparedWork.add(request);
+                        if (gpuCandidates > 0 && !request.surface()) {
+                            gpuPreviews.offerShared(request.key());
+                            gpuCandidates--;
+                        }
+                    }
                 }
             }
         }
@@ -2281,7 +2292,7 @@ public final class PredictionTileManager implements AutoCloseable {
 
     void persistVoxels(PredictionTile tile, long revision, long captureEpoch,
                                             int settings, byte[] identity) {
-        if (diskCache == null || tile.data().hintedTerrain || tile.data().exteriorOnly) return;
+        if (diskCache == null || tile.data().transientTerrain() || tile.data().exteriorOnly) return;
         var window = decorationRange;
         PredictionDiskCache.Lease lease;
         synchronized(this) {
@@ -2373,6 +2384,7 @@ public final class PredictionTileManager implements AutoCloseable {
         if (closed || generationReady) return false;
         var previous = sampler;
         synchronized (surfaceContextLock) {
+            gpuPreviews.clear();
             sampler = replacement;
             farDecorations = null;
             vegetation = preparedVegetation;
@@ -3538,7 +3550,7 @@ public final class PredictionTileManager implements AutoCloseable {
         var parent = new PredictionTileKey(key.dimension(), key.tileX() >> 1, key.tileZ() >> 1, key.lod() + 1);
         var tile = ready.get(parent);
         return tile != null && !tile.scopeOnly() && !dirtyTiles.contains(parent) && tile.data() != null
-                && !tile.data().hintedTerrain && tile.data().voxyTile.cityFeatures() == 0;
+                && !tile.data().transientTerrain() && tile.data().voxyTile.cityFeatures() == 0;
     }
 
     int visualTarget(PredictionTileKey key, PredictionTile tile, boolean record) {
@@ -3739,6 +3751,7 @@ public final class PredictionTileManager implements AutoCloseable {
         var currentSampler = sampler;
         java.util.Map<String, ?> terrainStats = currentSampler == null ? java.util.Map.of() : currentSampler.samplingPerformance();
         if (currentSampler != null) result.put("terrainSampling", terrainStats);
+        result.put("gpuPreview", gpuPreviews.snapshot());
         result.put("nativeNanos", terrainStats.get("nativeNanos") instanceof Number n ? n.longValue() : 0L);
         result.put("sampleNanos",metrics.samplingNanos.sum()); result.put("surfaceNanos",metrics.decorationNanos.sum());
         result.put("meshNanos",metrics.meshingNanos.sum());
@@ -4109,6 +4122,8 @@ public final class PredictionTileManager implements AutoCloseable {
             Gate.LEASE_YIELD.hit();
             return Admission.DEFERRED;
         }
+        if (!cacheOnly && !surface && !scoped && current == null && !fairGenerationAdmission
+                && !key.equals(reservedRendererTurn) && gpuPreviews.yieldToGpu(key)) return Admission.DEFERRED;
         failedAt.remove(key);
         deferredUntil.remove(key);
         // A reserved fair turn must survive both the executor heap and later
@@ -4425,6 +4440,7 @@ public final class PredictionTileManager implements AutoCloseable {
 
     @Override
     public synchronized void close() {
+        gpuPreviews.clear();
         previews.close();
         dispatch.close();
         canopyWork.clear(); visibleSurfaceWork.clear(); surfaceHandoffs.clear(); refinableSurfaces.clear();

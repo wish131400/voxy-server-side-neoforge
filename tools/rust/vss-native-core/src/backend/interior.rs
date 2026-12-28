@@ -3,6 +3,36 @@ use super::*;
 use crate::surface::ExteriorColumn;
 
 impl World {
+    // Vanilla zoom chooses among two quart coordinates per axis. Only
+    // eliminate Y when all climate inputs are horizontal and all four
+    // possible X/Z winners agree, including every tied RTree leaf.
+    fn uniform_interior_biome(
+        &self,
+        x: i32,
+        z: i32,
+        scratch: &mut crate::density::Scratch,
+    ) -> Option<(&str, &Biome)> {
+        let graph = &self.terrain.graph;
+        let name = match &self.source {
+            BiomeSource::Fixed(name) => name.as_str(),
+            BiomeSource::Multi(_, ids) if ids.iter().all(|&id| graph.raw_y_independent(id)) => {
+                let (qx, qz) = ((x - 2) >> 2, (z - 2) >> 2);
+                let at = |dx, dz, s: &mut crate::density::Scratch| {
+                    self.source.unambiguous(graph, [qx + dx, 0, qz + dz], s)
+                };
+                let first = at(0, 0, scratch)?;
+                for (dx, dz) in [(0, 1), (1, 0), (1, 1)] {
+                    if at(dx, dz, scratch)? != first {
+                        return None;
+                    }
+                }
+                first
+            }
+            _ => return None,
+        };
+        Some((name, self.biomes.get(name)?))
+    }
+
     pub fn interior_column(&self, x: i32, z: i32) -> Result<Arc<Vec<StateId>>> {
         self.check_active()?;
         let key = (x, z);
@@ -17,25 +47,33 @@ impl World {
         }
         let t = &self.terrain;
         let mut job = t.job(x, z, true)?;
-        let base = job.column(x, z)?;
+        let (top, blocks) = job.interior_base(x, z)?;
         let mut column = ExteriorColumn {
             bottom: t.min_y,
-            top: base.surface_height,
-            blocks: base
-                .blocks
+            top,
+            blocks: blocks
                 .into_iter()
                 .map(|b| self.base_ids[b as usize])
                 .collect(),
         };
-        // Empty columns cannot match a surface rule. Keep their exact air
-        // volume without building biome scratch state or sampling neighbours.
-        if column.top > t.min_y {
+        // A single identity rule cannot change any material. Restrict the
+        // bypass to sources without cross-column biome tie state.
+        let unchanged = self.surface.preserves_default()
+            && matches!(
+                self.source,
+                BiomeSource::End(_) | BiomeSource::Fixed(_) | BiomeSource::Multi(..)
+            );
+        if column.top > t.min_y && !unchanged {
             let mut scratch = t
                 .graph
                 .scratch(x & !15, z & !15, t.cell_width, t.cell_height)?;
+            let uniform = self.uniform_interior_biome(x, z, &mut scratch);
             let mut last = None;
             let mut cache = HashMap::new();
             let biome = |p| {
+                if let Some(pair) = uniform {
+                    return Ok(pair);
+                }
                 let mut q = zoom_quart(self.zoom_seed, p);
                 q[1] = q[1].clamp(t.min_y >> 2, (t.min_y + t.height - 1) >> 2);
                 let name = *cache
@@ -113,7 +151,11 @@ impl World {
         )?;
         v.write_bounds = Some((
             [cx * 16 - 16, self.decoration_min_y, cz * 16 - 16],
-            [cx * 16 + 32, self.decoration_min_y + self.decoration_height, cz * 16 + 32],
+            [
+                cx * 16 + 32,
+                self.decoration_min_y + self.decoration_height,
+                cz * 16 + 32,
+            ],
         ));
         v.proxy_base_bounds(t.min_y, t.height);
         v.write_budget = 65536;

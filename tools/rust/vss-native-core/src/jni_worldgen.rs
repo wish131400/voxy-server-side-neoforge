@@ -843,6 +843,14 @@ pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend
     surface_points_jni(e, id, input, out, count, 1)
 }
 #[no_mangle]
+pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend_previewHeightPoints(
+    e: JNIEnv, _c: JClass, id: jlong, input: JByteBuffer, out: JByteBuffer, count: jint,
+) -> jint { surface_points_jni(e, id, input, out, count, 4) }
+#[no_mangle]
+pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend_displayHeightPoints(
+    e: JNIEnv, _c: JClass, id: jlong, input: JByteBuffer, out: JByteBuffer, count: jint,
+) -> jint { surface_points_jni(e,id,input,out,count,5) }
+#[no_mangle]
 pub extern "system" fn Java_dev_xantha_vss_client_prediction_RustWorldgenBackend_displayPoints(
     e: JNIEnv, _c: JClass, id: jlong, input: JByteBuffer, out: JByteBuffer, count: jint,
 ) -> jint { surface_points_jni(e,id,input,out,count,2) }
@@ -866,13 +874,17 @@ fn surface_points_jni(mut e: JNIEnv, id: jlong, input: JByteBuffer, out: JByteBu
         if !(0..=64).contains(&count) {
             return Err("surface batch count".into());
         }
-        let ptr = buffer(&mut e, &input, count as usize * 8, false)?;
+        let stride = if matches!(mode, 4 | 5) { 12 } else { 8 };
+        let len = count as usize * stride;
+        let ptr = buffer(&mut e, &input, len, false)?;
         buffer(&mut e, &out, count as usize * 40, true)?;
-        let bytes = unsafe { std::slice::from_raw_parts(ptr, count as usize * 8) };
-        let mut points = vec![];
-        for row in bytes.chunks_exact(8) {
+        let bytes = unsafe { std::slice::from_raw_parts(ptr, len) };
+        let mut points = Vec::with_capacity(count as usize);
+        let mut heights = [0; 64];
+        for (i, row) in bytes.chunks_exact(stride).enumerate() {
             let x = i32::from_le_bytes(row[..4].try_into().unwrap());
-            let z = i32::from_le_bytes(row[4..].try_into().unwrap());
+            let z = i32::from_le_bytes(row[4..8].try_into().unwrap());
+            if stride == 12 { heights[i] = i32::from_le_bytes(row[8..].try_into().unwrap()); }
             if x.abs_diff(0) > 29999990 || z.abs_diff(0) > 29999990 {
                 return Err("surface batch coordinates".into());
             }
@@ -881,7 +893,10 @@ fn surface_points_jni(mut e: JNIEnv, id: jlong, input: JByteBuffer, out: JByteBu
         let w = world(id)?;
         let mut result = Vec::with_capacity(count as usize * 40);
         let columns = match mode {1=>w.preview_points(&points)?,2=>w.display_points(&points)?,
-            3=>w.decoration_points(&points,true)?,_=>w.surface_points(&points)?};
+            3=>w.decoration_points(&points,true)?,
+            5=>w.display_with_heights(&points, &heights[..points.len()])?,
+            4=>w.preview_with_heights(&points, Some(&heights[..points.len()]))?,
+            _=>w.surface_points(&points)?};
         for column in columns {
             for n in column.values {
                 result.extend(n.to_le_bytes());

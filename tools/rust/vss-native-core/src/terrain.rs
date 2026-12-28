@@ -162,6 +162,14 @@ impl SurfaceWork {
 }
 const WAY_BELOW_MIN_Y: i32 = -32512;
 impl Terrain {
+    fn global_fluid(&self, y: i32, lava: i32) -> Fluid {
+        if y < lava.min(self.sea_level) {
+            Fluid { level: lava, kind: Substance::Lava }
+        } else {
+            Fluid { level: self.sea_level, kind: self.fluid }
+        }
+    }
+
     /// Preview-only exterior search. Raw density bypasses interpolation arrays,
     /// aquifers, ores and structure blending; exact columns never call this.
     pub fn preview_height(&self, x: i32, z: i32, scratch: &mut Scratch) -> i32 {
@@ -186,6 +194,68 @@ impl Terrain {
             air = y;
             y = (y - 16).max(self.min_y);
         }
+    }
+
+    /// Only use the initial density as a surface estimate for recognized
+    /// overworld graphs with order-independent sampling.
+    pub(crate) fn supports_guided_preview(&self) -> bool {
+        if self.sky.is_none() || self.ftf.is_some() || self.fluid != Substance::Water
+            || !self.graph.can_defer_display_slope()
+        {
+            return false;
+        }
+        let (min, max) = self.graph.global_range(self.initial);
+        // Global bounds include rounding padding even for constants.
+        !self.graph.raw_y_independent(self.initial) && min <= 0. && max > 0.
+    }
+
+    /// CPU preview and GPU fallback share the initial-density estimate,
+    /// eight-block march and one-block refinement.
+    pub(crate) fn guided_preview_height(&self, x: i32, z: i32, s: &mut Scratch) -> i32 {
+        let bottom = self.min_y;
+        let top = bottom + self.height - 1;
+        let mut lo = bottom;
+        let mut hi = top + 1;
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if self.graph.compute(self.initial, [x, mid, z], Mode::Raw, s) > 0.0 {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        let correction = self.graph.preview_correction(self.final_density);
+        // Near the estimated floor the upper bound rarely proves air.
+        // Evaluate the density once instead of redoing the same noise work.
+        let mut solid = |y| {
+            if y <= lo + 8 {
+                self.graph.compute(self.final_density, [x, y, z], Mode::Raw, s) > 0.
+            } else {
+                self.graph.raw_positive(self.final_density, [x, y, z], s, correction)
+            }
+        };
+        'march: for (start, stop) in [((lo + 40).min(top), (lo - 40).max(bottom)), (top, bottom)] {
+            let mut y = start;
+            if solid(y) {
+                while y < top && solid((y + 8).min(top)) {
+                    y = (y + 8).min(top);
+                }
+                if y == top { return top + 1; }
+            } else {
+                loop {
+                    if y - 8 < stop { continue 'march; }
+                    y -= 8;
+                    if solid(y) { break; }
+                }
+            }
+            let mut air = (y + 8).min(top);
+            while air - y > 1 {
+                let mid = y + (air - y) / 2;
+                if solid(mid) { y = mid; } else { air = mid; }
+            }
+            return air;
+        }
+        bottom
     }
 
     pub fn preview_fluid(&self, floor: i32) -> (i32, i32) {
@@ -415,11 +485,7 @@ impl Job<'_> {
     fn global(&mut self, p: [i32; 3]) -> Fluid {
         let t = self.terrain;
         let lava = t.ftf.as_ref().map_or(-54, |cells| cells.lava_level(&mut self.scratch.ftf, p, t.sea_level));
-        if p[1] < lava.min(t.sea_level) {
-            Fluid { level: lava, kind: Substance::Lava }
-        } else {
-            Fluid { level: t.sea_level, kind: t.fluid }
-        }
+        t.global_fluid(p[1], lava)
     }
 
     /// Batch-local sparse display reuse. Exact and order-sensitive routes keep
@@ -709,6 +775,28 @@ impl Job<'_> {
         }
         h
     }
+    /// Exact base material for interior consumers. Leave custom fluids,
+    /// ore veins, structure adjustments and general density graphs untouched.
+    pub(crate) fn interior_base(&mut self, x: i32, z: i32) -> Result<(i32, Vec<Substance>)> {
+        let t = self.terrain;
+        if !t.aquifers && !t.ores && t.ftf.is_none() && self.beard.is_none() && self.scratch.beard == 0. {
+            let mut top = t.min_y;
+            let mut blocks = vec![Substance::Air; t.height as usize];
+            if t.graph.interior_density(
+                t.final_density, x, z, t.min_y, t.height, &mut self.scratch,
+                |y, solid| {
+                    let block = if solid { Substance::Default } else { t.global_fluid(y, -54).at(y) };
+                    blocks[(y - t.min_y) as usize] = block;
+                    if block != Substance::Air { top = top.max(y + 1); }
+                },
+            ) {
+                return Ok((top, blocks));
+            }
+        }
+        let column = self.column(x, z)?;
+        Ok((column.surface_height, column.blocks))
+    }
+
     pub fn column(&mut self, x: i32, z: i32) -> Result<Column> {
         self.column_view(x, z).map(std::borrow::Cow::into_owned)
     }
@@ -863,19 +951,23 @@ impl Job<'_> {
     /// Highest positive final-density integer. Unknown intervals are searched
     /// in descending order; this does not assume a monotone vertical column.
     pub fn density_surface(&mut self, x: i32, z: i32) -> Option<i32> {
+        self.density_surface_guided(x, z, None)
+    }
+
+    pub(crate) fn density_surface_guided(&mut self, x: i32, z: i32, floor: Option<i32>) -> Option<i32> {
         let t = self.terrain;
         if t.graph.requires_complete_column_order() || self.beard.is_some() || self.scratch.beard != 0. { return None; }
         if let Some((point, height)) = self.density_height {
             if point == (x,z) { return height; }
         }
-        let height = self.search_density_surface(x,z);
+        let height = self.search_density_surface(x,z,floor);
         // Both a top and a fully empty column are proven by the descending
         // search. Reuse only at exactly the same coordinate, never next door.
         self.density_height = Some(((x,z), height));
         height
     }
 
-    fn search_density_surface(&mut self, x: i32, z: i32) -> Option<i32> {
+    fn search_density_surface(&mut self, x: i32, z: i32, floor: Option<i32>) -> Option<i32> {
         let t = self.terrain;
         // Reuse a proof for the entire horizontal cell, never a sampled height.
         // Every cell above this ceiling was proven non-positive at every X/Z;
@@ -918,7 +1010,20 @@ impl Job<'_> {
                     proved_ceiling = true;
                 }
             }
-            if let Some(y) = self.density_interval(x, z, bottom, bottom+t.cell_height-1) { return Some(y); }
+            let top = bottom + t.cell_height - 1;
+            // A GPU boundary only splits the search in this cell. Prove every
+            // block above it, including detached layers, using the native DAG.
+            // Even a wrong or stale hint cannot change the highest solid block.
+            if let Some(h) = floor.filter(|&h| h > bottom && h <= top + 1) {
+                if h <= top {
+                    if let Some(y) = self.density_interval(x, z, h, top) { return Some(y); }
+                }
+                self.scratch.advance_block();
+                if self.compute(t.final_density, [x,h-1,z], Mode::Cell) > 0. { return Some(h-1); }
+                if h > bottom + 1 {
+                    if let Some(y) = self.density_interval(x, z, bottom, h-2) { return Some(y); }
+                }
+            } else if let Some(y) = self.density_interval(x, z, bottom, top) { return Some(y); }
         }
         if self.reuse_density_cells && !proved_ceiling && self.density_ceiling.len() < 256 {
             self.density_ceiling.insert(horizontal, t.min_y);

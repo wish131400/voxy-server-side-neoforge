@@ -1,0 +1,211 @@
+#version 430 core
+// Private compute pass. All code indices and octave ranges come from GpuDensityPlan.
+layout(local_size_x=32) in;
+layout(std430,binding=0) readonly buffer Code { int code[]; };
+layout(std430,binding=1) readonly buffer Table { int data[]; };
+layout(std430,binding=2) readonly buffer Grids { ivec4 grid[]; };
+layout(std430,binding=3) writeonly buffer Heights { int height[]; };
+
+float reg[1024];
+float num(int x) { return intBitsToFloat(x); }
+float lerp(float a, float b, float t) { return a + t * (b - a); }
+
+// Signed integer times Q8.56, modulo 256. Take the high 32 bits before
+// converting the local fraction to FP32. No FP32 absolute world coordinates.
+uint scaled(int x, int k) {
+    uint hi, lo;
+    umulExtended(uint(abs(x)), uint(data[k+1]), hi, lo);
+    uint v = uint(abs(x)) * uint(data[k]) + hi;
+    return x < 0 ? -v - uint(lo != 0u) : v;
+}
+int perm(int o, int i) { return data[o + (i & 255)]; }
+float grad(int h, vec3 p) {
+    h &= 15;
+    float a = h < 8 ? p.x : p.y;
+    float b = h < 4 ? p.y : (h == 12 || h == 14 ? p.x : p.z);
+    return ((h & 1) == 0 ? a : -a) + ((h & 2) == 0 ? b : -b);
+}
+float octave(int k, ivec3 pos, vec3 shift) {
+    uvec3 q = uvec3(scaled(pos.x,k),scaled(pos.y,k+2),scaled(pos.z,k));
+    q += uvec3(data[k+4],data[k+5],data[k+6]);
+    vec3 r = vec3(q & 0xffffffu) * (1.0 / 16777216.0) + shift * num(data[k+7]);
+    ivec3 i = ivec3(q >> 24) + ivec3(floor(r));
+    r = fract(r);
+    vec3 t = r*r*r*(r*(r*6.0-15.0)+10.0);
+    float smear = num(data[k+9]);
+    if (smear != 0.0) {
+        // Divide Y by the original smear multiplier before rounding. Dividing two
+        // rounded octave products can turn an exact integer into the preceding cell.
+        float units = r.y / smear;
+        if (pos.y >= 0) units = min(units, float(pos.y) / num(data[k+10]));
+        r.y -= floor(units + 1e-7) * smear;
+    }
+    int o = k+11;
+    int l = perm(o,i.x)+i.y, h = perm(o,i.x+1)+i.y;
+    int a = perm(o,l)+i.z, b = perm(o,h)+i.z, c = perm(o,l+1)+i.z, d = perm(o,h+1)+i.z;
+    float low = lerp(lerp(grad(perm(o,a),r),grad(perm(o,b),r-vec3(1,0,0)),t.x),
+                     lerp(grad(perm(o,c),r-vec3(0,1,0)),grad(perm(o,d),r-vec3(1,1,0)),t.x),t.y);
+    r.z -= 1.0;
+    float high = lerp(lerp(grad(perm(o,a+1),r),grad(perm(o,b+1),r-vec3(1,0,0)),t.x),
+                      lerp(grad(perm(o,c+1),r-vec3(0,1,0)),grad(perm(o,d+1),r-vec3(1,1,0)),t.x),t.y);
+    return lerp(low, high, t.z) * num(data[k+8]);
+}
+
+float sampleNoise(int op, int k, ivec3 pos, vec3 shift) {
+    float blend = 0.0, low = 0.0, total = 0.0;
+    int groups = op == 23 ? 3 : 1;
+    for (int g=0; g<groups; g++) {
+        total = 0.0;
+        int end = data[k];
+        if (!(g==1 && blend>=1.0) && !(g==2 && blend<=0.0))
+            for (int j=k+1; j<end; j+=267) total += octave(j,pos,shift);
+        if (g==0) blend = clamp(total*0.05+0.5,0.0,1.0);
+        if (g==1) low = total;
+        k = end;
+    }
+    return op == 23 ? lerp(low,total,blend)/65536.0 : total;
+}
+
+float spline(float x, int p, int n) {
+    int end = p+3*(n-1);
+    while (p<end && x>=num(data[p+3])) p+=3;
+    float dx = x-num(data[p]), a = reg[data[p+1]], m = num(data[p+2]);
+    if (p==end || dx<0.0) return a+dx*m;
+    float span = num(data[p+3])-num(data[p]);
+    float t = dx/span, b = reg[data[p+4]], d = b-a;
+    return lerp(a,b,t)+t*(1.0-t)*lerp(m*span-d,d-num(data[p+5])*span,t);
+}
+
+void evaluate(ivec3 pos, int start, int end) {
+    for (int i=start; i<end; i+=8) {
+        int dst=code[i], op=code[i+1], a=code[i+2], b=code[i+3], c=code[i+4], d=code[i+5];
+        float v;
+        if (op>=15) {
+            ivec3 p=pos;
+            vec3 delta=vec3(0);
+
+            if (op==16) p.y=0;
+            if (op==17) p=ivec3(pos.z,pos.x,0);
+            if (op==19) delta=vec3(reg[b],reg[c],reg[d]);
+            v=sampleNoise(op,a,p,delta);
+            if (op<=17) v*=4.0;
+
+        } else if (op==0) v=num(a);
+        else if (op==1) v=lerp(num(c),num(d),clamp((float(pos.y)-num(a))/(num(b)-num(a)),0.0,1.0));
+        else {
+            float x=reg[a];
+            switch(op) {
+                case 2: v=clamp(x,num(b),num(c)); break;
+                case 3: v=abs(x); break;
+                case 4: v=x*x; break;
+                case 5: v=x*x*x; break;
+                case 6: v=max(x,x*.5); break;
+                case 7: v=max(x,x*.25); break;
+                case 8: x=clamp(x,-1.0,1.0); v=x*.5-x*x*x/24.0; break;
+                case 9: v=x+reg[b]; break;
+                case 10: v=x*reg[b]; break;
+                case 11: v=min(x,reg[b]); break;
+                case 12: v=max(x,reg[b]); break;
+                case 13: v=reg[x>=num(d) && x<num(code[i+6]) ? b : c]; break;
+                default: v=spline(x,b,c); break;
+            }
+        }
+        reg[dst]=v;
+    }
+}
+
+float squeeze(float x) {
+    x=clamp(x,-1.0,1.0);
+    return x*.5-x*x*x/24.0;
+}
+
+float weird(int op, int i, float x, ivec3 pos) {
+    int j = op==20 ? (x<-.5?0:x<0.0?1:x<.5?2:3) : (x<-.75?0:x<-.5?1:x<.5?2:x<.75?3:4);
+    float ratio = op==20 ? (j==0?.75:j==1?1.0:j==2?1.5:2.0) : (j==0?.5:j==1?.75:j==2?1.0:j==3?2.0:3.0);
+    return ratio*abs(sampleNoise(op,code[i+3+j],pos,vec3(0)));
+}
+
+#ifdef LANES
+float lowKnot[LANES], highKnot[LANES];
+float cellDensity(float t) {
+    // INTERPOLATION
+}
+#endif
+
+float verticalDensity(ivec3 pos, bool initial) {
+    // VERTICAL
+}
+
+#ifdef LANES
+// The sparse display grid is aligned to 4x8x4 noise cells. X and Z lie
+// on knots. Evaluate each 3D noise knot once, interpolate its marked
+// inputs along Y, then apply the remaining graph at each integer Y.
+void main() {
+    ivec4 tile=grid[gl_WorkGroupID.y];
+    int idx=int(gl_GlobalInvocationID.x);
+    if (idx>=tile.w*tile.w) return;
+    ivec2 xz=tile.xy+ivec2(idx%tile.w,idx/tile.w)*tile.z;
+    int at=int(gl_WorkGroupID.y)*tile.w*tile.w+idx;
+    height[at]=-2147483646;
+    if (((xz.x|xz.y)&3)!=0) return;
+    evaluate(ivec3(xz.x,0,xz.y),8,code[4]);
+    // Only propose a local split. Rust proves the full upper interval,
+    // including any isolated solids above this window.
+    int lo=code[0], hi=code[1]+1;
+    while (hi-lo>1) {
+        int y=lo+(hi-lo)/2;
+        float estimate=verticalDensity(ivec3(xz.x,y,xz.y),true);
+        if (isnan(estimate) || isinf(estimate)) return;
+        if (estimate>0.0) lo=y; else hi=y;
+    }
+    int start=min(code[1]+1,(lo+24)&~7);
+    for (int y=start;y>=max(code[0],start-64);y-=8) {
+        verticalDensity(ivec3(xz.x,y,xz.y),false);
+        if (y<start) {
+            for (int k=7;k>=0;k--) {
+                float d=cellDensity(float(k)*0.125);
+                if (isnan(d) || isinf(d) || abs(d)<0.00001) return;
+                if (d>0.0) { height[at]=y+k+1; return; }
+            }
+        }
+        for (int j=0;j<LANES;j++) highKnot[j]=lowKnot[j];
+    }
+}
+#else
+// Same guided search and fallback march as ClientTerrainSampler.
+void main() {
+    ivec4 tile=grid[gl_WorkGroupID.y];
+    int idx=int(gl_GlobalInvocationID.x);
+    if (idx>=tile.w*tile.w) return;
+    ivec2 xz=tile.xy+(ivec2(idx%tile.w,idx/tile.w)-1)*tile.z;
+    int bottom=code[0], top=code[1], lo=bottom, hi=top+1, stop=bottom;
+    evaluate(ivec3(xz.x,0,xz.y),8,code[4]);
+    int y=lo+(hi-lo)/2, phase=1, answer=-2147483646;
+    // Exceptionally deep searches would stall a whole wave. Defer them to the CPU.
+    for (int roundId=0; roundId<26; roundId++) {
+        float density=verticalDensity(ivec3(xz.x,y,xz.y),phase==1);
+        if (isnan(density) || isinf(density) || abs(density)<0.00001) break;
+        bool solid=density>0.0;
+        if (phase==1 || phase==5) {
+            if (solid) lo=y; else hi=y;
+            if (hi-lo>1) { y=lo+(hi-lo)/2; continue; }
+            if (phase==5) { answer=hi; break; }
+            stop=max(bottom,lo-40);
+            y=min(top,lo+40);
+            phase=2;
+        } else if (phase==2 && solid || phase==3 && solid) {
+            if (y==top) { answer=top+1; break; }
+            lo=y; y=min(top,y+8); phase=3;
+        } else if (phase==3 || phase==4 && solid) {
+            if (phase==3) hi=y; else lo=y;
+            if (hi-lo==1) { answer=hi; break; }
+            y=lo+(hi-lo)/2; phase=5;
+        } else if (y-8>=stop) {
+            hi=y; y-=8; phase=4;
+        } else {
+            break;
+        }
+    }
+    height[int(gl_WorkGroupID.y)*tile.w*tile.w+idx]=answer;
+}
+#endif

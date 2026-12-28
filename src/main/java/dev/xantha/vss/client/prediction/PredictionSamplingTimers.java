@@ -45,9 +45,16 @@ final class PredictionSamplingTimers {
         finally { nativeGrid.add(System.nanoTime() - start); }
     }
 
-    int previewPoints(long world, ByteBuffer xz, ByteBuffer output, int count) {
+    int previewPoints(long world, ByteBuffer input, ByteBuffer output, int count) {
+        return previewPoints(world, input, output, count, false);
+    }
+
+    int previewPoints(long world, ByteBuffer input, ByteBuffer output, int count, boolean withHeights) {
         long start = System.nanoTime();
-        try { return RustWorldgenBackend.previewPoints(world, xz, output, count); }
+        try {
+            return withHeights ? RustWorldgenBackend.previewHeightPoints(world, input, output, count)
+                    : RustWorldgenBackend.previewPoints(world, input, output, count);
+        }
         finally {
             long elapsed = System.nanoTime() - start;
             nativeGrid.add(elapsed);
@@ -83,8 +90,13 @@ final class PredictionSamplingTimers {
     }
 
     int displayPoints(long world, ByteBuffer xz, ByteBuffer output, int count) {
+        return displayPoints(world,xz,output,count,false);
+    }
+
+    int displayPoints(long world, ByteBuffer xz, ByteBuffer output, int count, boolean guided) {
         long start = System.nanoTime();
-        try { return RustWorldgenBackend.displayPoints(world, xz, output, count); }
+        try { return guided ? RustWorldgenBackend.displayHeightPoints(world, xz, output, count)
+                : RustWorldgenBackend.displayPoints(world, xz, output, count); }
         finally { nativeGrid.add(System.nanoTime() - start); }
     }
 

@@ -246,6 +246,11 @@ public final class VSSVoxyOptionsIntegration {
                             "vss.voxy_options.performance_tier.tooltip",
                             "HIGH",
                             VSSVoxyOptionsIntegration::saveClientConfig),
+                    sodium08IntOption(configBuilder, "prediction_gpu_mode", "vss.voxy_options.prediction_gpu_mode",
+                            "vss.voxy_options.prediction_gpu_mode.tooltip", "HIGH", 0, 0, 3, 1,
+                            value -> VSSClientConfig.CONFIG.predictionGpuMode = VSSClientConfig.gpuModeName(value),
+                            () -> VSSClientConfig.CONFIG.gpuModeIndex(), VSSVoxyOptionsIntegration::formatGpuMode,
+                            VSSVoxyOptionsIntegration::saveClientConfig),
                     sodium08IntOption(configBuilder, "prediction_worker_threads",
                             "vss.voxy_options.prediction_worker_threads", "vss.voxy_options.prediction_worker_threads.tooltip",
                             "HIGH", predictionThreads(), 1, maximumPredictionThreads(), 1,
@@ -599,6 +604,10 @@ public final class VSSVoxyOptionsIntegration {
     private static dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode coreMode(int index) {
          return dev.xantha.vss.client.prediction.PredictionCoreAffinity.Mode.values()[Math.max(0, Math.min(3, index))];
      }
+
+    private static Component formatGpuMode(int mode) {
+        return Component.translatable("vss.voxy_options.gpu_mode_" + VSSClientConfig.gpuModeName(mode));
+    }
 
     private static int maxCoreMode() {
         return Boolean.TRUE.equals(dev.xantha.vss.client.prediction.PredictionCoreAffinity.diagnostics().get("hybrid")) ? 3 : 2;
@@ -960,6 +969,11 @@ public final class VSSVoxyOptionsIntegration {
                             VSSVoxyOptionsIntegration::formatPredictionDetail,
                             (VSSClientConfig config, Integer value) -> config.predictionDetail = PredictionDetail.option(value).configName(),
                             config -> PredictionDetail.fromName(config.predictionDetail).ordinal()),
+                    oldIntOption(clientStorage, "vss.voxy_options.prediction_gpu_mode",
+                            "vss.voxy_options.prediction_gpu_mode.tooltip", "HIGH", 0, 3, 1,
+                            VSSVoxyOptionsIntegration::formatGpuMode,
+                            (VSSClientConfig config, Integer value) -> config.predictionGpuMode = VSSClientConfig.gpuModeName(value),
+                            VSSClientConfig::gpuModeIndex),
                     tierOption, threadOption));
 
             if (canEditLocalServerConfig()) {

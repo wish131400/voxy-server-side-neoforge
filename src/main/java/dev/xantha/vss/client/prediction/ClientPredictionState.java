@@ -36,6 +36,8 @@ import dev.xantha.vss.api.VoxelColumnData;
  */
 public final class ClientPredictionState {
     private static Object resourceAtlasToken;
+    static PredictionTileManager gpuManager(ResourceKey<Level> dimension) { return MANAGERS.get(dimension); }
+
     private static final Map<ResourceKey<Level>, PredictionTileManager> MANAGERS = new ConcurrentHashMap<>();
     private static volatile long seed;
     private static volatile long revision;

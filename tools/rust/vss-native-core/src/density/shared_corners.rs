@@ -96,6 +96,22 @@ pub(super) struct Lease {
     table: Option<Table>,
 }
 impl Lease {
+    // The parser admits at most 65536 node IDs. Keep air certificates
+    // in a disjoint key space so a density lookup can only see exact values.
+    // A bit at i proves negativity at min + i * step. Shorter scans simply
+    // leave the unseen high bits clear. Up to 53 integer bits fit exactly.
+    fn mask_key(node: Id, step: i32) -> Id {
+        debug_assert!(node < 65536 && (4..=64).contains(&step));
+        (1 << 31) | ((step as usize) << 16) | node
+    }
+    pub fn air_mask(&self, node: Id, step: i32, point: [i32; 3]) -> Option<u64> {
+        self.get(Self::mask_key(node, step), point).map(|v| v as u64)
+    }
+    pub fn insert_air_mask(&mut self, node: Id, step: i32, point: [i32; 3], bits: u64) {
+        debug_assert!(bits < 1 << 53);
+        self.insert(Self::mask_key(node, step), point, bits as f64);
+    }
+
     pub fn belongs_to(&self, pool: &Arc<Pool>) -> bool {
         Arc::ptr_eq(&self.pool, pool)
     }
@@ -149,6 +165,12 @@ mod tests {
         leases[0].insert(7, p, -0.);
         assert_eq!(leases[0].get(7, p).unwrap().to_bits(), (-0f64).to_bits());
         assert!(leases[0].get(8, p).is_none());
+        let mask = (1u64 << 53) - 1;
+        leases[0].insert_air_mask(7, 4, p, mask);
+        assert_eq!(leases[0].air_mask(7, 4, p), Some(mask));
+        assert_eq!(leases[0].air_mask(7, 8, p), None);
+        assert_eq!(leases[0].air_mask(8, 4, p), None);
+        assert_eq!(leases[0].get(7, p).unwrap().to_bits(), (-0f64).to_bits());
         let collision = (0..1_000_000)
             .map(|x| [x, 7, 8])
             .find(|&q| Lease::index(7, q) == Lease::index(7, p))

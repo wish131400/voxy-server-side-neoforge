@@ -97,6 +97,7 @@ class PredictionPlantingSoilTest {
             for (var soil : List.of(Blocks.DIRT, Blocks.COARSE_DIRT, Blocks.PODZOL, Blocks.ROOTED_DIRT, Blocks.MOSS_BLOCK))
                 assertEquals(onGrass, planted(catalog, soil), tree.location() + " on " + soil);
             assertEquals(List.of(), planted(catalog, Blocks.SAND), tree.location() + " on sand");
+            assertEquals(List.of(), planted(catalog, Blocks.STONE), tree.location() + " on bare rock");
         }
     }
 

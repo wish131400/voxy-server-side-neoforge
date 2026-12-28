@@ -221,7 +221,9 @@ class PredictionVoxelCacheTest {
 
     @Test void oldTemplateCachesReopenDecorationsButPreserveAllTerrain() throws Exception {
         try (var disk = new PredictionDiskCache(directory,77)) {
+            for (var dimension : java.util.List.of(Level.OVERWORLD, Level.END, Level.NETHER))
             for (int axis : new int[]{8, 16, 32, 64}) for (int cities : new int[]{0, 1}) {
+                var key = new PredictionTileManager.PredictionTileKey(dimension, 0, 0, 0);
                 var original = tile(key, axis, true);
                 var v = original.data().voxyTile;
                 original.data().voxyTile = new PredictionVoxySource.Tile(key,v.baseX(),v.baseZ(),v.span(),v.axis(),
@@ -233,7 +235,7 @@ class PredictionVoxelCacheTest {
                 for (int version = 13; version <= PredictionVoxelCache.TEMPLATE_VERSION; version++) {
                     var restored = PredictionVoxelCache.read(new java.io.DataInputStream(
                             new java.io.ByteArrayInputStream(bytes.toByteArray())),key,3,identity,null,disk,version);
-                    boolean reopen = version < PredictionVoxelCache.TEMPLATE_VERSION;
+                    boolean reopen = version < (dimension == Level.OVERWORLD ? 23 : 22);
                     assertEquals(!reopen, restored.completedTemplates());
                     assertEquals(!reopen, restored.voxels().surfaceComplete());
                     assertEquals(reopen ? cities : 2, restored.voxels().features().size());

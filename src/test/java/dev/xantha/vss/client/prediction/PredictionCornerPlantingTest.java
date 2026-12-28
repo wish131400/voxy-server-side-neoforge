@@ -149,6 +149,30 @@ class PredictionCornerPlantingTest {
         assertTrue(found.size() - atCorners.size() > 60, "the birches: " + found.size());
     }
 
+    @Test void repeatedTreeSelectorAttemptsShareOneRootAfterScattering() {
+        var choice = new ConfiguredFeature<>(Feature.SIMPLE_RANDOM_SELECTOR,
+                new net.minecraft.world.level.levelgen.feature.configurations.SimpleRandomFeatureConfiguration(
+                        net.minecraft.core.HolderSet.direct(Holder.direct(oak()),
+                                Holder.direct(new PlacedFeature(tree(TreeFeatures.BIRCH),List.of())))));
+        var repeated = new PlacedFeature(Holder.direct(choice),
+                List.of(net.minecraft.world.level.levelgen.placement.CountPlacement.of(64)));
+        var outer = new ConfiguredFeature<>(Feature.RANDOM_SELECTOR, new RandomFeatureConfiguration(
+                List.of(new WeightedPlacedFeature(Holder.direct(repeated),.75f)),Holder.direct(oak())));
+        var layer = new PlacedFeature(Holder.direct(outer),List.of(InSquarePlacement.spread(),onGround));
+        var catalog = catalog(layer);
+        assertEquals(1.0,catalog.parsed.get(layer).stream().mapToDouble(PredictionFarDecoration.Choice::weight).sum(),1e-6);
+        var found = planted(catalog,4,true,c -> false);
+        assertTrue(found.size() > 150 && found.size() < 350);
+        assertTrue(planted(catalog,4,true,c -> true).isEmpty());
+    }
+
+    @Test void opposingNoiseGatesMustAcceptTheSameSite() {
+        var positive = net.minecraft.world.level.levelgen.placement.NoiseBasedCountPlacement.of(1,80,0);
+        var negative = net.minecraft.world.level.levelgen.placement.NoiseBasedCountPlacement.of(-1,80,0);
+        var layer = oak(InSquarePlacement.spread(),positive,negative,onGround);
+        assertTrue(planted(catalog(layer),4,true,c -> false).isEmpty());
+    }
+
     @Test void inlineRulesMustNotCancelEachOther() {
         for(boolean registered : new boolean[]{true,false}) {
             var rare = oak(onGround, RarityFilter.onAverageOnceEvery(4));

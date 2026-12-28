@@ -20,8 +20,9 @@ final class PredictionVoxelCache {
     static final int VERSION = 12;
     // Only final templates use this schema. Bump it if placement semantics change.
     static final int CROWNS_ONLY_VERSION = 13;
-    // Version 20 replants weighted selectors, including on tiles without cities.
-    static final int TEMPLATE_VERSION = 20;
+    static final int DIMENSION_CANOPY_VERSION = 22;
+    // Rebuild old surface selectors without discarding terrain or completed Nether/End work.
+    static final int TEMPLATE_VERSION = 23;
     static boolean templateVersion(int version) {
         return version >= CROWNS_ONLY_VERSION && version <= TEMPLATE_VERSION;
     }
@@ -447,8 +448,10 @@ final class PredictionVoxelCache {
         if (templates && !validTemplates(tile)) throw new IOException("invalid template partition or resolution");
         var data = new Data(tile,heights,ground,samples,bounds,null,refinement,templates);
         if (!in.ended()) throw new IOException("voxel record has trailing data");
-        // Version 19 plants trees in other places than all earlier ones, with or without a city.
-        if (templates && version < TEMPLATE_VERSION)
+        // Keep terrain and refinement progress when replacing outdated decoration geometry.
+        boolean interior = key.dimension().equals(net.minecraft.world.level.Level.END)
+                || key.dimension().equals(net.minecraft.world.level.Level.NETHER);
+        if (templates && version < (interior ? DIMENSION_CANOPY_VERSION : TEMPLATE_VERSION))
             return data.forMode(false);
         // Templates are scattered without the numbers. Of other records the structure prefix, terrain and refinement
         // progress stay; the samples never hold anything a plant left.

@@ -28,7 +28,7 @@ record PredictionRelief(int maxStep, boolean structure, int spacing, boolean vis
             return new PredictionRelief(0, false, spacing);
         var first = samples[0];
         boolean safe = first != null && tile.cellAxis() >= MIN_CELLS && spacing > 0 && spacing <= MAX_SPACING
-                && (tile.data() == null || (!tile.data().hintedTerrain && tile.data().parentLod == null));
+                && (tile.data() == null || (!tile.data().transientTerrain() && tile.data().parentLod == null));
         boolean exactVolumes = false;
         boolean coast = false;
         int waterLevel = Integer.MIN_VALUE;

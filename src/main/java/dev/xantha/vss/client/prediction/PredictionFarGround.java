@@ -5,10 +5,13 @@ final class PredictionFarGround {
     private final ClientTerrainSampler sampler;
     private final PredictionSharedCache<Long,ClientColumnSample[]> pages = new PredictionSharedCache<>(2048);
     private final PredictionSharedCache<Long,ClientColumnSample> points = new PredictionSharedCache<>(32768);
-    private final long seed;
+    final long seed;
     PredictionFarGround(ClientTerrainSampler sampler) {
         this.sampler = sampler;
-        seed = sampler.profile().seed() ^ PredictionFarDecoration.stringHash(sampler.profile().dimension().toString());
+        seed = seed(sampler);
+    }
+    static long seed(ClientTerrainSampler sampler) {
+        return sampler.profile().seed() ^ PredictionFarDecoration.stringHash(sampler.profile().dimension().toString());
     }
     long root(int gx, int gz) {
         return PredictionFarDecoration.mix(seed ^ ((long)gx * 0x9e3779b97f4a7c15L) ^ ((long)gz * 0xc2b2ae3d27d4eb4fL));

@@ -119,7 +119,11 @@ public final class RustWorldgenBackend {
     /** Sparse XZ int32 input, at most 64 records, same ten-int32 output as surfaceColumns. */
     public static native int surfacePoints(long world, ByteBuffer xz, ByteBuffer output, int count);
     public static native int previewPoints(long world, ByteBuffer xz, ByteBuffer output, int count);
+    /** Optional ABI 6 extension. Up to 64 little-endian X,Z,height triples.
+     * MIN_VALUE requests the guided native search. Output matches previewPoints. */
+    static native int previewHeightPoints(long world, ByteBuffer xzh, ByteBuffer output, int count);
     /** Display-only approximation, including visual vegetation; never seed exact caches. */
+    static native int displayHeightPoints(long world, ByteBuffer xzh, ByteBuffer output, int count);
     public static native int displayPoints(long world, ByteBuffer xz, ByteBuffer output, int count);
     /** Additive ABI 6 entry: complete 8x8 shape plus missing bits (row-major).
      * Writes 64 ten-int records; callers consume only missing cells and keep known exact values.

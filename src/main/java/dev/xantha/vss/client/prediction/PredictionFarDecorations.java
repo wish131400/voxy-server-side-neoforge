@@ -28,7 +28,10 @@ final class PredictionFarDecorations {
     private final java.util.concurrent.atomic.LongAdder nanos=new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder previews=new java.util.concurrent.atomic.LongAdder();
     private final java.util.concurrent.atomic.LongAdder previewNanos=new java.util.concurrent.atomic.LongAdder();
-    PredictionFarDecorations(ClientTerrainSampler terrain) {
+    private final GpuPlantQueue gpuPlants;
+    PredictionFarDecorations(ClientTerrainSampler terrain) { this(terrain,null); }
+    PredictionFarDecorations(ClientTerrainSampler terrain,GpuPlantQueue gpuPlants) {
+        this.gpuPlants=gpuPlants;
         this.terrain=terrain;
     }
     private PredictionVegetation vegetation() {
@@ -55,7 +58,10 @@ final class PredictionFarDecorations {
     PredictionVoxySource.Tile build(PredictionVoxySource.Tile base,
             dev.xantha.vss.common.worldgen.LostCityPreview.Tile cities,boolean trees,
             LongPredicate captured,BooleanSupplier current) {
-        return build(base,cities,trees,captured,current,true,null,false);
+        // Interior templates already cover every sampled floor. Full placement uses
+        // its own volume outside this approximation scope when the tile moves closer.
+        return build(base,cities,trees,captured,current,true,null,
+                base.key().dimension().equals(net.minecraft.world.level.Level.NETHER));
     }
     /** Publish template coverage without executing the remaining exact placement graph. */
     PredictionVoxySource.Tile preview(PredictionVoxySource.Tile base,
@@ -91,11 +97,13 @@ final class PredictionFarDecorations {
             if (trees && regenerate) {
                 // Java has no batched anchor sampler. Reuse this tile's materials and biomes
                 // at every spacing instead of running the density graph for each candidate.
-                if (templatesOnly || !(terrain instanceof RustTerrainSampler rust) || !complete && base.step() >= 4)
+                if (templatesOnly || terrain.floatingTerrain() || !(terrain instanceof RustTerrainSampler rust) || !complete && base.step() >= 4)
                     session.usePreviewGround();
                 else if (!complete && ground != null)
                     session.useAnchorGrid(rust, ground);
             }
+            if (gpuPlants!=null && trees && regenerate && base.span()==GpuPlantQueue.SPAN)
+                session.gpuCandidates=gpuPlants.consume(base,session.anchorGround);
             var scattered=trees && regenerate ? session.generateForDisplay(base.baseX(),base.baseZ(),base.span(),Math.min(16,base.step())) : null;
             var retained=base.withVegetation(fallback,cities,complete);
             if(scattered!=null) {
