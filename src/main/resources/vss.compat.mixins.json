@@ -8,6 +8,13 @@
   "mixins": [
     "worldgen.LithostitchedBiomeInjectorMixin",
     "ftbessentials.TeleportCommandsNoBlockingMixin",
+    "minecraft.FlightChunkMapMixin",
+    "minecraft.FlightSableMixin",
+    "minecraft.FlightTravelMixin",
+    "minecraft.FlightRiderMixin",
+    "minecraft.PlayerFlightPacketMixin",
+    "minecraft.PlayerFlightMovementMixin",
+    "minecraft.PlayerFlightTravelMixin",
     "minecraft.ChunkMapEntityTrackingAccessor",
     "minecraft.LevelBlockEntityTickerCompactionMixin",
     "minecraft.LevelBlockUpdateDirtyColumnMixin",

@@ -94,7 +94,7 @@ public final class TerrainHintService {
             demands = new LongAdder(), dropped = new LongAdder(), returned = new LongAdder(), misses = new LongAdder();
     public static String diagnostics() {
         var regionNoise = regions.noise();
-        return " hintWorkers=" + WORKERS + " hintActive=" + pool.getActiveCount() + " hintsBuilt=" + SAMPLER.generated.sum() + " hintEstimates=" + SAMPLER.estimates.sum()
+        return PlayerFlight.diagnostics() + FlightCruise.diagnostics() + " hintWorkers=" + WORKERS + " hintActive=" + pool.getActiveCount() + " hintsBuilt=" + SAMPLER.generated.sum() + " hintEstimates=" + SAMPLER.estimates.sum()
                 + " hintsSent=" + sentHints.sum() + " hintsRevoked=" + withdrawals.sum() + " hintWireBytes=" + wire.sum()
                 + " hintDemands=" + demands.sum() + " hintDropped=" + dropped.sum() + " hintPoints=" + returned.sum()
                 + " hintRemoteRequested=" + remoteRequested.sum() + " hintRemoteReturned=" + remoteReturned.sum()
@@ -112,6 +112,8 @@ public final class TerrainHintService {
     private TerrainHintService() {}
 
     public static void reset() {
+        PlayerFlight.reset();
+        FlightCruise.reset();
         interested = false;
         regions.reset();
         batchTurn = false;
@@ -128,12 +130,16 @@ public final class TerrainHintService {
         nextSend = 0;
     }
     public static void forget(UUID id) {
+        PlayerFlight.forget(id);
+        FlightCruise.forget(id);
         regions.removeIf(sub -> sub.handle.player().equals(id));
         var old = pending.remove(id);
         if (old != null) old.queue.cancelled = true;
         sent.remove(id);
     }
     public static void prune(MinecraftServer server, PlayerRequestRegistry registry) {
+        PlayerFlight.tick(server, registry);
+        FlightCruise.tick(server, registry);
         pending.entrySet().removeIf(item -> {
             var player = server.getPlayerList().getPlayer(item.getKey());
             var inbox = item.getValue();

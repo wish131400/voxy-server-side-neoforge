@@ -1,5 +1,7 @@
 package dev.xantha.vss.networking.server.request;
 
+import dev.xantha.vss.networking.server.hints.PlayerFlight;
+import dev.xantha.vss.networking.server.hints.FlightCruise;
 import dev.xantha.vss.common.VSSConstants;
 import dev.xantha.vss.config.VSSServerConfig;
 import net.minecraft.server.level.ServerPlayer;
@@ -13,6 +15,8 @@ enum LiveColumnMode {
     }
 
     LiveColumnMode limit(ServerPlayer player, int cx, int cz) {
+        if (this == GENERATE && FlightCruise.outside(player.getUUID(), player.serverLevel(), cx, cz)) return RADIUS_LIMITED;
+        if (this == GENERATE && PlayerFlight.outside(player.getUUID(), player.level())) return RADIUS_LIMITED;
         if (this != GENERATE) return this;
         return limit(VSSServerConfig.usesMultiplayerRadius(player.serverLevel().getServer(), player),
                 player.getBlockX() >> 4, player.getBlockZ() >> 4, cx, cz);

@@ -11,6 +11,17 @@ import org.junit.jupiter.api.io.TempDir;
 class JsonConfigStoreTest {
     @TempDir Path directory;
 
+    @Test void playerFlightDefaultsOnButRespectsExistingOptOut() throws Exception {
+        var store = new JsonConfigStore(directory);
+        String name = "vss-server-config.json";
+        assertTrue(store.load(VSSServerConfig.class, name).playerFlightSkip);
+        Files.writeString(directory.resolve(name), "{}");
+        assertTrue(store.load(VSSServerConfig.class, name).playerFlightSkip);
+        Files.writeString(directory.resolve(name), "{\"playerFlightSkip\":false}");
+        assertFalse(store.load(VSSServerConfig.class, name).playerFlightSkip);
+        assertFalse(store.load(VSSServerConfig.class, name).playerFlightSkip);
+    }
+
     @Test void missingFileCreatesValidatedDefaultsAndHelp() throws Exception {
         var config = new JsonConfigStore(directory).load(Fixture.class, "fixture.json");
         assertEquals(8, config.limit);

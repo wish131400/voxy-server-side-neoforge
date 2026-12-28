@@ -109,7 +109,12 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
     private static boolean method(ClassNode node, String name, String desc) {
         return node.methods.stream().anyMatch(m -> m.name.equals(name) && m.desc.equals(desc));
     }
+    private Boolean flightHooks;
     @Override public boolean shouldApplyMixin(String target, String mixin) {
+        if (mixin.contains(".minecraft.PlayerFlight") || mixin.contains(".minecraft.Flight")) {
+            if (flightHooks == null) flightHooks = dev.xantha.vss.compat.transform.FlightCompatibility.allowHooks();
+            return flightHooks;
+        }
         if (mixin.endsWith(".VoxyColdSectionMixin")) {
             try {
                 return dev.xantha.vss.compat.transform.VoxyResidencyTransformer.supportsSection(

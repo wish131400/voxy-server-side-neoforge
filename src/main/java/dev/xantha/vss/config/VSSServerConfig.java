@@ -98,6 +98,8 @@ public class VSSServerConfig extends JsonConfig {
     public int maxConcurrentNbtReads = 2;
     public int nbtReadQueueLimit = 256;
     public boolean enableChunkNbtColumnSync = true;
+    public boolean sableFlightCruise = false;
+    public boolean sableFlightSkip = false;
     // Missing real chunks only; existing-column sync and dirty refresh stay enabled.
     public boolean enableChunkGeneration = true;
     // Read once: missing and explicit zero have different meanings in older files.
@@ -159,6 +161,7 @@ public class VSSServerConfig extends JsonConfig {
     @SerializedName("enablePredictionSync")
     public boolean enablePredictionSync = true;
     public volatile boolean enableTerrainHints = true;
+    public boolean playerFlightSkip = true;
     public boolean enableMissingTerrainHints = true;
     public int persistentColumnCacheMaxMiB = 10240;
     public int persistentColumnCacheRetentionDays = 7;
@@ -202,6 +205,8 @@ public class VSSServerConfig extends JsonConfig {
         help.put("maxConcurrentNbtReads", "昂贵区块 NBT 读取/转码的最大并发；默认 2；范围 1-16。");
         help.put("nbtReadQueueLimit", "昂贵区块 NBT 读取的有界等待队列；默认 256；范围 0-4096。");
         help.put("enableChunkNbtColumnSync", "是否允许从区块 NBT 读取 LOD；默认 true。");
+        help.put("sableFlightSkip", "实验性高空跨区块飞行，默认关闭。可独立启用，优先于 sableFlightCruise。仅支持具备乘员防卸载保护的 Sable 和 VSS 预测。稳定直飞时跳过沿途真实地形，减速、转向或下降时恢复。未加载的建筑、山峰和其他障碍物可能被穿过，抵达新区域时可能停顿。");
+        help.put("sableFlightCruise", "实验性高速巡航，默认关闭。仅 1.21.1 的 Sable 乘员在高空直飞且预测可用时缩小真实区块范围，保留机身附近物理区。转向、下降或预测失效时恢复。");
         help.put("enableChunkGeneration", "默认开启。允许生成缺失的真实区块并制作 LOD。关闭后，近场只同步已有区块及其变更，无法生成缺失区块或手动预生成。预测 LOD 仍可用。");
         help.put("singleplayerGenerationConcurrencyLimit", "单人游戏（含开放局域网）每名玩家在途真实区块生成任务数，不是预测线程数；默认 2；范围 1-" + MAX_GENERATION_CONCURRENCY_LIMIT_PER_PLAYER + "。不影响独立服务器或 /vss chunky。");
         String radiusHelp = "默认 " + VSSConstants.NEAR_PRELOAD_RADIUS_CHUNKS + " 区块，最大值 " + MAX_LOD_DISTANCE_CHUNKS + " 表示同步距离内不限。";
@@ -230,6 +235,7 @@ public class VSSServerConfig extends JsonConfig {
         help.put("enablePersistentColumnCache", "是否启用世界持久化 .vcl 缓存；默认 true。");
         help.put("enableNetworkColumnCompression", "是否压缩网络 LOD 数据；默认 true。");
         help.put("enableTerrainHints", "独立服务器地形协同开关，默认 true。用 /vss coop enable 或 disable 切换。关闭后客户端自行计算预览，真实区块同步和生成设置保持不变。启用列过滤时不可用。");
+        help.put("playerFlightSkip", "高速飞行跳过沿途区块，默认开启。服务端装有马赫计划时自动让路，其他模组通过原版玩家区块判定暂停加载时也会让路。仅限主世界未骑乘的玩家，需启用地形预测和生成。鞘翅或飞行能力水平速度至少 1.5 格/刻，其他装备需持续平飞至少 2.4 格/刻。预测净空至少 112 格时跳过沿途区块，减速、急转或下降时恢复。可能穿过未加载的建筑，降落前请提前减速。");
         help.put("enableMissingTerrainHints", "空闲时为缺少真实数据的远处主世界预览网格估算高度、水面和生物群系；不读取未知存档、不生成区块。");
         help.put("enablePredictionSync", "是否同步种子和维度生成元数据，让客户端生成远处预测地形；默认 true。");
         help.put("persistentColumnCacheMaxMiB", "持久化列缓存大小，单位 MiB；默认 10240（10 GiB）；范围 64-65536。");

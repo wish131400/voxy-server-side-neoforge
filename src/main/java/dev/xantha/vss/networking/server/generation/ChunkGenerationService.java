@@ -1,7 +1,9 @@
 package dev.xantha.vss.networking.server.generation;
 
 
+import dev.xantha.vss.networking.server.hints.PlayerFlight;
 import java.util.concurrent.CompletableFuture;
+import dev.xantha.vss.networking.server.hints.FlightCruise;
 import dev.xantha.vss.networking.server.compat.DcSharpTickets;
 import dev.xantha.vss.networking.server.state.PlayerRequestState;
 import dev.xantha.vss.networking.server.storage.ColumnRegistryIdentity;
@@ -207,6 +209,8 @@ public final class ChunkGenerationService {
             return true;
         }
 
+        if (!backgroundOwners.contains(playerUuid) && FlightCruise.outside(playerUuid, level, cx, cz)) return false;
+        if (!backgroundOwners.contains(playerUuid) && PlayerFlight.outside(playerUuid, level)) return false;
         ChunkPos pos = new ChunkPos(cx, cz);
         PendingGeneration generation = new PendingGeneration(pos, level, minimumTimestamp);
         generation.callbacks.add(callback);
@@ -1415,9 +1419,11 @@ public final class ChunkGenerationService {
             int distance = PositionUtil.chebyshevDistance(key.cx(), key.cz(),
                     player.getBlockX() >> 4, player.getBlockZ() >> 4);
             int radius = config.generationRadiusChunks(generation.level.getServer(), player);
-            radiusLimited = !ticketWait && radius != VSSServerConfig.MAX_LOD_DISTANCE_CHUNKS
+            radiusLimited = !ticketWait
                     && !backgroundOwners.contains(requestKey.playerUuid())
-                    && distance > radius;
+                    && ((radius != VSSServerConfig.MAX_LOD_DISTANCE_CHUNKS && distance > radius)
+                        || PlayerFlight.outside(requestKey.playerUuid(), player.level())
+                        || FlightCruise.outside(requestKey.playerUuid(), player.serverLevel(), key.cx(), key.cz()));
             if (!radiusLimited && distance <= maxSyncDistance()) return false;
         }
 
