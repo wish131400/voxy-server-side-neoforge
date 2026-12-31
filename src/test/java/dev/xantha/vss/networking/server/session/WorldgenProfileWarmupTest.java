@@ -59,6 +59,7 @@ class WorldgenProfileWarmupTest {
         when(player.getUUID()).thenReturn(id);
         when(player.getGameProfile()).thenReturn(new GameProfile(id, "test"));
         when(player.level()).thenReturn(level);
+        when(player.serverLevel()).thenReturn(level);
         when(players.getPlayer(id)).thenReturn(player);
         var state = new PlayerRequestState();
         state.setClientCapabilities(VSSConstants.CAPABILITY_PREDICTIVE_WORLDGEN);

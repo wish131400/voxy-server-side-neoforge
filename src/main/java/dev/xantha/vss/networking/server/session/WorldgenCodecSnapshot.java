@@ -72,8 +72,14 @@ final class WorldgenCodecSnapshot {
         dependencies.requireIfPresent(ResourceLocation.parse("reterraforged:worldgen/structure_rule"));
         JsonObject root = new JsonObject();
         root.add("density_functions", WorldgenSectionCache.densities(access, dependencies, references, WorldgenCodecSnapshot::encodeDensities));
+        JsonObject densities = root.getAsJsonObject("density_functions");
+        var registry = access.registryOrThrow(Registries.DENSITY_FUNCTION);
+        var missing = new java.util.HashSet<String>();
+        if (densities.size() != registry.size()) {
+            for (var id : registry.keySet()) if (!densities.has(id.toString())) missing.add(id.toString());
+        }
         for (var entry : references.definitions().entrySet()) {
-            root.getAsJsonObject("density_functions").add(entry.getKey(), entry.getValue());
+            densities.add(entry.getKey(), entry.getValue());
         }
         root.add("noises", WorldgenSectionCache.section(
                 access, dependencies, Registries.NOISE, NormalNoise.NoiseParameters.DIRECT_CODEC, WorldgenCodecSnapshot::encodeRegistry));
@@ -101,6 +107,7 @@ final class WorldgenCodecSnapshot {
         if (resources != null) root.add("structure_templates", encodeTemplates(resources));
         root.add("custom_registries", dependencies.encode());
         root.add("registry_tags", dependencies.encodeTags());
+        if (!missing.isEmpty()) DensitySnapshotEntries.prune(root, missing);
         if (dev.xantha.vss.config.VSSClientConfig.CONFIG.debugLogging) {
             var parts = new java.util.ArrayList<String>();
             for (String key : root.keySet().stream().sorted().toList())
@@ -178,11 +185,7 @@ final class WorldgenCodecSnapshot {
         boolean inheritedNoise = freeTerraRuntime || stages.isolated() && !stages.originalStages();
         RegistryOps<JsonElement> ops = dependencies.ops();
         JsonObject root = new JsonObject();
-        NoiseGeneratorSettings settings = noise.generatorSettings().value();
-        if (requiresAppliedDensityGraph()) settings = DensityFunctionSnapshot.applied(settings);
-        JsonObject encodedSettings = NoiseGeneratorSettings.DIRECT_CODEC
-                .encodeStart(ops, settings)
-                .getOrThrow().getAsJsonObject();
+        JsonObject encodedSettings = encodeSettings(noise.generatorSettings().value(), ops);
         root.add("settings", requiresAppliedDensityGraph() ? references.settings(encodedSettings) : encodedSettings);
         if (!freeTerraRuntime && !stages.isolated()) {
             root.addProperty("vss_unsupported_reason", "Generator requires an initialized world/region stage: "
@@ -365,10 +368,7 @@ final class WorldgenCodecSnapshot {
             JsonElement encoded = ChunkGenerator.CODEC.encodeStart(dependencies.ops(), generator).getOrThrow();
             if (generator instanceof NoiseBasedChunkGenerator noise && encoded.isJsonObject()) {
                 // The client does not necessarily have the server's noise-settings registry.
-                var settings = noise.generatorSettings().value();
-                if (requiresAppliedDensityGraph()) settings = DensityFunctionSnapshot.applied(settings);
-                encoded.getAsJsonObject().add("settings", NoiseGeneratorSettings.DIRECT_CODEC
-                        .encodeStart(dependencies.ops(), settings).getOrThrow());
+                encoded.getAsJsonObject().add("settings", encodeSettings(noise.generatorSettings().value(), dependencies.ops()));
                 encoded.getAsJsonObject().add("biome_source", encodeBiomeSource(noise.getBiomeSource(), access, dependencies.ops()));
             }
             if (root.has("vss_original_stages")) {
@@ -432,6 +432,11 @@ final class WorldgenCodecSnapshot {
         return TectonicNoiseSeeds.noiseSeedAliases(noiseIds, tectonicLoaded);
     }
 
+    private static JsonObject encodeSettings(NoiseGeneratorSettings settings, RegistryOps<JsonElement> ops) {
+        return DensitySnapshotEntries.encode(settings, requiresAppliedDensityGraph(), DensityFunctionSnapshot::applied,
+                value -> encodeEntry(ops, NoiseGeneratorSettings.DIRECT_CODEC, value)).getAsJsonObject();
+    }
+
     private static boolean requiresAppliedDensityGraph() {
         var mods = net.neoforged.fml.ModList.get();
         return mods != null && (mods.isLoaded("tectonic") || mods.isLoaded("lithostitched"));
@@ -439,18 +444,12 @@ final class WorldgenCodecSnapshot {
 
     private static JsonObject encodeDensities(RegistryAccess access, RegistryOps<JsonElement> ops,
                                               DensityFunctionReferences references) {
-        if (!requiresAppliedDensityGraph()) {
-            return encodeRegistry(access, ops, Registries.DENSITY_FUNCTION, DensityFunction.DIRECT_CODEC);
-        }
+        boolean applied = requiresAppliedDensityGraph();
         JsonObject result = new JsonObject();
         for (var entry : access.registryOrThrow(Registries.DENSITY_FUNCTION).entrySet()) {
-            try {
-                var encoded = DensityFunction.DIRECT_CODEC.encodeStart(ops,
-                        DensityFunctionSnapshot.applied(entry.getValue())).getOrThrow();
-                result.add(entry.getKey().location().toString(), references.compact(encoded));
-            } catch (RuntimeException failure) {
-                throw new IllegalStateException("Cannot snapshot density " + entry.getKey().location(), failure);
-            }
+            String id = entry.getKey().location().toString();
+            DensitySnapshotEntries.add(result, id, entry.getValue(), applied, DensityFunctionSnapshot::applied,
+                    value -> encodeEntry(ops, DensityFunction.DIRECT_CODEC, value), references);
         }
         return result;
     }
