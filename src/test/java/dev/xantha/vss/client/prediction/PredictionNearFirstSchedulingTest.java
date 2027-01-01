@@ -19,6 +19,22 @@ class PredictionNearFirstSchedulingTest {
     @BeforeAll static void bootstrap() { ClientTerrainSamplerTest.bootstrapMinecraft(); }
     @AfterEach void cleanup() throws Exception { PredictionCacheTestFiles.awaitBackgroundClose(); }
 
+    @Test void coveredNearGridGetsExtraTurnsOnlyWhileProgressIsRecent() throws Exception {
+        try (var manager = manager(sampler(new AtomicInteger(),null,null),null,PredictionCpuBudget.fixed(8))) {
+            var near = key(2,0);
+            set(manager,"nearTerrainGoals",List.of(near));
+            set(manager,"ordinaryTargets",Map.of(near,64));
+            set(manager,"terrainTargets",Map.of(near,64));
+            set(manager,"nearGridProgress",1L);
+            assertFalse(manager.preferNearGrid(2L));
+            manager.ready.put(near,tile(near,32,manager.layout()));
+            assertTrue(manager.preferNearGrid(2L));
+            assertFalse(manager.preferNearGrid(15_000_000_001L));
+            manager.ready.put(near,tile(near,64,manager.layout()));
+            assertFalse(manager.preferNearGrid(2L));
+        }
+    }
+
     @Test void nearTerrainAndPlantsBeatDistantMediumEvenWhileMoving() {
         var layout=VssLodLayout.of(65536,6,true,false);
         var near=key(2,0); var far=key(2,5);

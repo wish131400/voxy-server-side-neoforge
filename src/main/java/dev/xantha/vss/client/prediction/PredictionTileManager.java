@@ -617,20 +617,24 @@ public final class PredictionTileManager implements AutoCloseable {
             // First fix actual near gaps; give the second geometry turn to the horizon and
             // the third to unfinished materials. Empty/blocked lanes always lend their turn.
             Admission near = Admission.DEFERRED;
-            if (coverage && nearGenerationAdmissions == 0)
+            // Lend reserved turns only after initial coverage. The fair turn and in-flight work stay intact.
+            boolean refine = coverage && nearGenerationAdmissions > 0 && preferNearGrid(System.nanoTime());
+            if (coverage && (nearGenerationAdmissions == 0 || refine))
                 near = serviceNearTerrainGoals(cx, cz, until);
-            if (coverage && nearGenerationAdmissions == 1) {
+            if (refine && near == Admission.DEFERRED)
+                near = serviceNearbyRendererWork(nearbyRendererGridWork, true, cx, cz, until, false);
+            if (!refine && coverage && nearGenerationAdmissions == 1) {
                 near = serviceNearbyRendererWork(expansionWork, true, cx, cz, until, true);
                 if (generationEnqueues != generationBefore) expansionAdmissions++;
             }
-            if (coverage && stagedSurface && nearGenerationAdmissions == 2) {
+            if (!refine && coverage && stagedSurface && nearGenerationAdmissions == 2) {
                 near = serviceNearbyRendererWork(materialWork, false, cx, cz, until, true);
                 if (generationEnqueues != generationBefore) materialAdmissions++;
             }
-            if (near == Admission.DEFERRED && stagedSurface && nearGenerationAdmissions < 2)
+            if (!refine && near == Admission.DEFERRED && stagedSurface && nearGenerationAdmissions < 2)
                 near = serviceNearbyRendererWork(nearbyRendererGridWork, true, cx, cz, until, coverage);
             if (near == Admission.DEFERRED)
-                near = serviceNearbyRendererWork(nearbyRendererWork, false, cx, cz, until, coverage);
+                near = serviceNearbyRendererWork(nearbyRendererWork, false, cx, cz, until, coverage && !refine);
             if (near == Admission.CPU_BUSY) return false;
             if (near == Admission.QUEUED) {
                 if (generationEnqueues != generationBefore) nearGenerationAdmissions++;
@@ -705,6 +709,21 @@ public final class PredictionTileManager implements AutoCloseable {
             }
         }
         return Admission.DEFERRED;
+    }
+
+    private static final long NEAR_GRID_TIMEOUT = 15_000_000_000L;
+    private long nearGridProgress;
+
+    boolean preferNearGrid(long now) {
+        if (!dimension.equals(net.minecraft.world.level.Level.OVERWORLD)
+                || now - nearGridProgress >= NEAR_GRID_TIMEOUT) return false;
+        for (var key : nearTerrainGoals) {
+            var tile = ready.get(key);
+            if (tile != null && tile.cellAxis() < ordinaryTargets.getOrDefault(key, 0)
+                    && !PredictionWorkOrder.scoped(key, layout, buildFocus)
+                    && viewWork(key, false) && tile.cellAxis() < targetCellAxis(key)) return true;
+        }
+        return false;
     }
 
     Admission serviceNearTerrainGoals(int cx, int cz, long until) {
@@ -1580,12 +1599,14 @@ public final class PredictionTileManager implements AutoCloseable {
         // Only legacy peers speculate here; region peers wait for actual admission.
         if (!scheduledPlan.isEmpty()) previews.anticipatePreviews(now);
         double nearRadius = PredictionDetailBands.fineRadius(layout.maxDistanceBlocks(), dimension);
+        var previousNear = new HashSet<>(nearTerrainGoals);
         nearTerrainGoals = scheduledLeaves.stream()
                 .filter(key -> PredictionWorkOrder.distanceSquared(key, layout, cameraBlockX, cameraBlockZ)
                         <= nearRadius * nearRadius)
                 .sorted(Comparator.comparingDouble(key ->
                         PredictionWorkOrder.distanceSquared(key, layout, cameraBlockX, cameraBlockZ)))
                 .toList();
+        if (!previousNear.containsAll(nearTerrainGoals)) nearGridProgress = System.nanoTime();
         foregroundWorkPending = true; previewWorkPending = surfacePreviewWorkPending = true;
         loadingProgress = PredictionLoadingProgress.INITIALIZING;
         requestViewWork(now); return true;
@@ -2207,6 +2228,9 @@ public final class PredictionTileManager implements AutoCloseable {
         PredictionMemoryBudget.Reservation previous = residentMemory.put(tile.key(), reservation);
         if (previous != null) previous.close();
         ready.put(tile.key(), tile);
+        int nearGoal = ordinaryTargets.getOrDefault(tile.key(), 0);
+        if (nearGoal > 0 && tile.cellAxis() >= nearGoal && (current == null || current.cellAxis() < nearGoal)
+                && nearTerrainGoals.contains(tile.key())) nearGridProgress = System.nanoTime();
         if (tile.cellAxis() == layout.cellAxis(tile.key().lod())) denseAdmission.release(tile.key());
         var residentSurface = tile.data().voxyTile;
         if (residentSurface != null && (residentSurface.approximateDecorations() || tile.spacingBlocks() <= 16
