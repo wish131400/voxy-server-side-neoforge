@@ -96,8 +96,14 @@ record PredictionCacheStorage(Path base, Path legacyBase) {
         var profile = sampler.profile();
         Path dimension = base.resolve(profile.dimension().getNamespace()).resolve(profile.dimension().getPath())
                 .resolve("seed-" + Long.toUnsignedString(profile.seed(), 16));
-        String backend = sampler.predictionCacheNamespace();
+        String backend = cacheBackend(sampler);
         return backend == null ? dimension : dimension.resolve("backend-" + digest(backend.getBytes(StandardCharsets.UTF_8)));
+    }
+
+    // Keep both early and live readers away from height-only tiles, including legacy imports.
+    static String cacheBackend(ClientTerrainSampler sampler) {
+        String id = sampler.predictionCacheNamespace();
+        return sampler.floatingTerrain() ? (id == null ? "builtin" : id) + ":full-columns-r1" : id;
     }
 
     static long fingerprint(dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile profile) {
@@ -138,7 +144,7 @@ record PredictionCacheStorage(Path base, Path legacyBase) {
 
     private PredictionDiskCache openWorld(ClientTerrainSampler sampler, Path target) throws IOException {
         if (!Files.exists(target, LinkOption.NOFOLLOW_LINKS)) {
-            var source = sampler.predictionCacheNamespace() == null ? PredictionCacheMigration.find(base, legacyBase, sampler) : null;
+            var source = cacheBackend(sampler) == null ? PredictionCacheMigration.find(base, legacyBase, sampler) : null;
             if (source != null) {
                 writeWorld(source.directory(), sampler, source.fingerprint(), true);
                 migrate(source.directory(), target);

@@ -276,12 +276,17 @@ class PredictionEndColumnsTest {
         return hash.digest(PredictionVoxelCache.currentTagIdentity());
     }
 
-    @Test void finishedEndVoxelCachesInvalidateWithoutChangingOtherDimensionsOrCachePaths(@TempDir Path directory) throws Exception {
+    @Test void finishedEndVoxelCachesInvalidateWithoutChangingOverworldCache(@TempDir Path directory) throws Exception {
         var end = terrain(true);
         var overworld = terrain(false);
+        PredictionVegetationTraits.invalidate(); // Rebind the tag digest after registry fixtures.
         assertFalse(Arrays.equals(heightfieldIdentity(end), PredictionVoxelCache.identity(end)), "Reject filled End geometry");
         assertArrayEquals(heightfieldIdentity(overworld), PredictionVoxelCache.identity(overworld));
         var storage=new PredictionCacheStorage(directory,null);
-        assertTrue(storage.directory(end).endsWith(Path.of("minecraft/the_end/seed-2a")));
+        assertTrue(storage.directory(overworld).endsWith(Path.of("minecraft/overworld/seed-2a")));
+        var path = storage.directory(end);
+        assertTrue(path.getParent().endsWith(Path.of("minecraft/the_end/seed-2a")));
+        assertTrue(path.getFileName().toString().startsWith("backend-"));
+        assertEquals("builtin:full-columns-r1", PredictionCacheStorage.cacheBackend(end));
     }
 }
