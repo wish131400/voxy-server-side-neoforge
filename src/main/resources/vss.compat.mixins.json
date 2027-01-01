@@ -14,7 +14,6 @@
     "minecraft.FlightRiderMixin",
     "minecraft.PlayerFlightPacketMixin",
     "minecraft.PlayerFlightMovementMixin",
-    "minecraft.PlayerFlightInBlockMixin",
     "minecraft.PlayerFlightTravelMixin",
     "minecraft.ChunkMapEntityTrackingAccessor",
     "minecraft.LevelBlockEntityTickerCompactionMixin",

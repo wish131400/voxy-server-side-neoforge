@@ -42,7 +42,7 @@ tasks.register('moduleRegressionTest', Test) {
     include '**/LegacyRtfRuntimeTest.class'
     include '**/RtfTerraBlenderRegionsTest.class', '**/TerraBlenderRegionSourceTest.class'
     include '**/PredictionFarDecorationTest.class', '**/PredictionFarDecorationNativeTest.class', '**/PredictionFarPlacementCountTest.class'
-    include '**/TheBeyondStructureStartGuardTest.class'
+    include '**/TheBeyondStructureStartGuardTest.class', '**/PlayerFlightMovementMixinTest.class'
     // These fixtures configure static loader / Minecraft registries. Isolate test classes,
     // rather than making the result depend on the order in which classes run.
     maxHeapSize = '3G'
@@ -128,7 +128,7 @@ tasks.register('voxyFluidTransitionsTest', Test) {
 
 tasks.named('test', Test).configure {
     exclude '**/architecture/*Test.class', '**/CappedProcessorPredictionSeedTest.class', '**/RoadWeaverPredictionRoadQueryTest.class', '**/VoxyRootOrderMixinTest.class'
-    exclude '**/LithostitchedPredictionNoiseTest.class', '**/PredictionNoiseSlopeTest.class'
+    exclude '**/LithostitchedPredictionNoiseTest.class', '**/PredictionNoiseSlopeTest.class', '**/PlayerFlightMovementMixinTest.class'
     // The profile writer needs an isolated directory, supplied by planningConsumerTest.
     exclude '**/PredictionDemandProfileTest.class'
     if (providers.gradleProperty('vssBenchmarks').getOrElse('false').toBoolean()) {
