@@ -1493,7 +1493,8 @@ class VoxyPredictionNotificationTest {
             awaitLatch(resume);
             return new long[32768];
         });
-        try (var pool = Executors.newFixedThreadPool(2)) {
+        var pool = Executors.newFixedThreadPool(2);
+        try {
             var mesh = pool.submit(() -> (Section) VoxyPredictionBridge.compose(engine, pos, null));
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
@@ -1503,7 +1504,7 @@ class VoxyPredictionNotificationTest {
                 resume.countDown();
                 mesh.get(5, TimeUnit.SECONDS).release();
             }
-        }
+        } finally { pool.shutdownNow(); }
     }
 
     @Test void levelUnloadCancelsAQueuedBatchWithoutRebuildingTheOldScene() throws Exception {
