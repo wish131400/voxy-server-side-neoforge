@@ -61,9 +61,11 @@ public final class PredictionTileManager implements AutoCloseable {
     private volatile boolean generationReady;
     volatile PredictionNearPreload nearPreload = PredictionNearPreload.OFF;
 
-    synchronized void setNearPreload(int x, int z, int radius) {
+    void setNearPreload(int x, int z, int radius) {
         var next = radius > 0 ? new PredictionNearPreload(x, z, radius) : PredictionNearPreload.OFF;
-        updatePreviewWindow(next.withTransit(nearPreload.transit()));
+        var current = nearPreload;
+        if (current.x() == next.x() && current.z() == next.z() && current.radius() == next.radius()) return;
+        synchronized (this) { updatePreviewWindow(next.withTransit(nearPreload.transit())); }
     }
 
     private void updatePreviewWindow(PredictionNearPreload next) {
@@ -138,8 +140,8 @@ public final class PredictionTileManager implements AutoCloseable {
     private static final int MAX_PENDING_CAPTURES = 32;
     private static final long MAX_PENDING_CAPTURE_BYTES = 16L * PredictionMemoryBudget.MIB;
     private static final int CAPTURES_PER_COMMIT = 4;
-    private long pendingCaptureBytes;
-    private boolean captureDrainQueued;
+    private volatile long pendingCaptureBytes;
+    private volatile boolean captureDrainQueued;
     // Columns of the running drain. It alone removes their queue entries.
     private final it.unimi.dsi.fastutil.longs.LongOpenHashSet activeCaptures = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
     private final Set<Long> captureEdits = new HashSet<>();
@@ -791,7 +793,12 @@ public final class PredictionTileManager implements AutoCloseable {
     }
     volatile boolean unifiedVoxy;
 
-    synchronized void connectVoxy() {
+    void connectVoxy() {
+        if (!dev.xantha.vss.compat.VoxyPredictionBridge.attachmentCurrent(dimension, unifiedVoxy ? voxySource : null))
+            refreshVoxyConnection();
+    }
+
+    private synchronized void refreshVoxyConnection() {
         // Prediction-to-Xaero projection is temporarily suspended; retain the Voxy source.
         boolean connected = dev.xantha.vss.compat.VoxyPredictionBridge.attach(dimension, voxySource);
         if (connected != unifiedVoxy) {
@@ -886,6 +893,7 @@ public final class PredictionTileManager implements AutoCloseable {
     final PredictionDispatch<PredictionTileKey> dispatch = new PredictionDispatch<>(MAX_PENDING * 2,
             PredictionTileManager::postCompletion, this::serviceCompletions);
     private long budgetFrame = -1, frameBudget;
+    private volatile long exhaustedFrame = -1;
     private boolean refillGeneration, refillCache;
     private static void postCompletion(Runnable task) {
         var client = net.minecraft.client.Minecraft.getInstance();
@@ -914,7 +922,7 @@ public final class PredictionTileManager implements AutoCloseable {
     private final Set<PredictionTileKey> backgroundPending = tileStates.flag(1);
     private final Set<PredictionTileKey> surfacePending = tileStates.flag(2);
     final Set<PredictionTileKey> refinementPending = tileStates.flag(3);
-    private RenderSnapshot renderSnapshot;
+    private volatile RenderSnapshot renderSnapshot;
     private PredictionTileTable<PredictionTile> publishedTiles;
     private PredictionTileTable<Long> publishedEpochs;
     private final Set<PredictionTileKey> snapshotChanges = new HashSet<>();
@@ -1104,7 +1112,9 @@ public final class PredictionTileManager implements AutoCloseable {
         this.cacheExecutor.allowCoreThreadTimeOut(true);
     }
 
-    void serviceCaptures() { queueCaptureDrain(); }
+    void serviceCaptures() {
+        if (!captureDrainQueued && !pendingCaptures.isEmpty()) queueCaptureDrain();
+    }
 
     void setWorkView(PredictionWorkView view) {
         // Render projection includes zoom/bob/tilt; the tick camera is a startup fallback.
@@ -1695,7 +1705,13 @@ public final class PredictionTileManager implements AutoCloseable {
         }
     }
 
-    private synchronized void serviceCompletions() {
+    private void serviceCompletions() {
+        if (closed || paused || (exhaustedFrame == PredictionFramePace.frameId()
+                && net.minecraft.client.Minecraft.getInstance() != null)) return;
+        drainCompletions();
+    }
+
+    private synchronized void drainCompletions() {
         if (closed || paused || admissionBatch) return;
         boolean standalone = net.minecraft.client.Minecraft.getInstance() == null;
         long frame = PredictionFramePace.frameId();
@@ -1724,6 +1740,7 @@ public final class PredictionTileManager implements AutoCloseable {
             admissionBatch = false;
             long elapsed = System.nanoTime() - start;
             frameBudget -= elapsed;
+            if (!standalone && frameBudget <= 0) exhaustedFrame = frame;
             dispatch.record(elapsed);
             if (standalone && (dispatch.pending() || refillCache || refillGeneration)) dispatch.signal();
         }
@@ -3034,7 +3051,7 @@ public final class PredictionTileManager implements AutoCloseable {
                         changed |= supersededCaptures.remove(captureKey);
                         for (int index = 0; index < samples.length; index++) {
                             long sampleKey = pack(chunkX * 16 + (index & 15), chunkZ * 16 + (index >>> 4));
-                            sampleCache.put(sampleKey, samples[index]);
+                            sampleCache.putCaptured(sampleKey, samples[index]);
                             if (sampleStore != null) sampleStore.remove(sampleKey);
                         }
                         boolean edited = captureEdits.contains(captureKey);
@@ -3050,6 +3067,8 @@ public final class PredictionTileManager implements AutoCloseable {
                         pendingCaptureBytes -= captureBytes(current);
                         captureRetryAfter.remove(captureKey);
                     }
+                    // The handoff commits under the manager lock. The eviction scan only needs the cache.
+                    sampleCache.trimOverflow();
                 } catch (java.util.concurrent.CancellationException failure) {
                     retryCapture(captureKey, version);
                     if (Thread.currentThread().isInterrupted()) return;
@@ -3081,8 +3100,9 @@ public final class PredictionTileManager implements AutoCloseable {
     }
 
     boolean acceptsLocalCapture() {
-        synchronized (this) { return !closed && pendingCaptures.size() < MAX_PENDING_CAPTURES
-                && pendingCaptureBytes < MAX_PENDING_CAPTURE_BYTES - 2L * PredictionMemoryBudget.MIB; }
+        // Advisory only. captureExactColumn rechecks both limits under the manager lock.
+        return !closed && pendingCaptures.size() < MAX_PENDING_CAPTURES
+                && pendingCaptureBytes < MAX_PENDING_CAPTURE_BYTES - 2L * PredictionMemoryBudget.MIB;
     }
 
     final PredictionLocalCaptures localCaptures = new PredictionLocalCaptures();
@@ -3326,7 +3346,12 @@ public final class PredictionTileManager implements AutoCloseable {
     }
 
     /** Mesh contents and ownership epochs must describe the same rendered frame. */
-    synchronized RenderSnapshot renderSnapshot() {
+    RenderSnapshot renderSnapshot() {
+        var current = renderSnapshot;
+        return current != null && current.layout().equals(layout) ? current : refreshRenderSnapshot();
+    }
+
+    private synchronized RenderSnapshot refreshRenderSnapshot() {
         if (renderSnapshot == null || !renderSnapshot.layout().equals(layout)) {
             // Meshes and epochs are published under the same lock. Unchanged hash
             // pages remain shared with older, immutable frame snapshots.

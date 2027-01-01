@@ -14,6 +14,25 @@ import org.junit.jupiter.api.*;
 import org.junit.jupiter.api.io.TempDir;
 
 class PredictionVoxyLoadingIntegrationTest {
+    @Test void unchangedTickInputsAndPublishedSnapshotDoNotWaitForABusyManager() {
+        try (var manager = manager(sampler(new AtomicInteger()), null)) {
+            manager.setNearPreload(3, 4, 8);
+            var window = manager.nearPreload;
+            var snapshot = manager.renderSnapshot();
+            synchronized (manager) {
+                assertTimeoutPreemptively(java.time.Duration.ofSeconds(1), () -> {
+                    manager.setNearPreload(3, 4, 8);
+                    manager.serviceCaptures();
+                    assertTrue(manager.acceptsLocalCapture());
+                    assertSame(snapshot, manager.renderSnapshot());
+                });
+            }
+            assertSame(window, manager.nearPreload);
+            manager.setNearPreload(5, 4, 8);
+            assertEquals(5, manager.nearPreload.x());
+        }
+    }
+
     @Test void unchangedPauseStateDoesNotWaitForABusyManager() {
         try(var manager=manager(sampler(new AtomicInteger()),null)) {
             synchronized(manager) {

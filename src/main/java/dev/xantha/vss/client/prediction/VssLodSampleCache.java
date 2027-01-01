@@ -82,13 +82,20 @@ public final class VssLodSampleCache {
     private ClientColumnSample retain(long key, ClientColumnSample sample) {
         ClientColumnSample selected = entries.compute(key, (ignored, previous) ->
                 previous != null && previous.captured() && !sample.captured() ? previous : sample);
-        if (entries.size() > capacity) {
-            evictOverflow();
-        }
+        trimOverflow();
         // Overflow eviction or another worker may remove this key immediately.
         // The caller still owns the selected immutable sample; rereading the
         // cache here can return null and discard an otherwise completed tile.
         return selected;
+    }
+
+    // One chunk from the serialized capture lane. Its caller trims after releasing the manager lock.
+    void putCaptured(long key, ClientColumnSample sample) {
+        entries.put(key, sample);
+    }
+
+    void trimOverflow() {
+        if (entries.size() > capacity) evictOverflow();
     }
 
     private void evictOverflow() {
