@@ -30,6 +30,13 @@ abstract class PlayerFlightMovementMixin {
         return original.call(level, ray);
     }
 
+    // Match FlightRiderMixin: higher-priority @Overwrite mixins (e.g. Sable) reject @At("INVOKE") in getInBlockState.
+    @Inject(method = "getInBlockState", at = @At("HEAD"), cancellable = true)
+    private void vss$flightFeet(CallbackInfoReturnable<BlockState> result) {
+        if ((Object)this instanceof ServerPlayer player && PlayerFlight.skipping(player)
+                && !player.level().hasChunkAt(player.blockPosition())) result.setReturnValue(Blocks.AIR.defaultBlockState());
+    }
+
     @Inject(method = "isInWall", at = @At("HEAD"), cancellable = true)
     private void vss$flightWall(CallbackInfoReturnable<Boolean> result) {
         if ((Object)this instanceof ServerPlayer player && PlayerFlight.skipping(player)
@@ -37,7 +44,7 @@ abstract class PlayerFlightMovementMixin {
     }
 
     // Keep vanilla movement, collision resolution and validation. Only missing cells read as air.
-    @WrapOperation(method = {"move", "getOnPos", "getBlockSpeedFactor", "getBlockStateOnLegacy", "getBlockStateOn", "getInBlockState"},
+    @WrapOperation(method = {"move", "getOnPos", "getBlockSpeedFactor", "getBlockStateOnLegacy", "getBlockStateOn"},
             at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
     private BlockState vss$flightBlock(Level level, BlockPos pos, Operation<BlockState> original) {
         if ((Object)this instanceof ServerPlayer player && PlayerFlight.skipping(player)
