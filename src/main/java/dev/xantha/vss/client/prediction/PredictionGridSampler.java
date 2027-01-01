@@ -346,10 +346,14 @@ final class PredictionGridSampler {
 
     ClientColumnSample sampleAt(int blockX, int blockZ, int lod, int stepBlocks) {
         if (owner.sampler().interiorTerrain()) return owner.sampler().sampleInterior(blockX, blockZ);
-        ClientColumnSample captured = cachedSample(blockX, blockZ);
-        if (captured != null && stepBlocks == 1) return captured;
+        ClientColumnSample point = cachedSample(blockX, blockZ);
+        // Four supersampled heights cannot stand in for the missing anchor's runs.
+        if (point == null && owner.sampler().providesFullColumns())
+            point = owner.sampler().floatingTerrain() ? owner.sampler().sampleInterior(blockX, blockZ)
+                    : owner.sampler().sampleForLod(blockX, blockZ, stepBlocks);
+        if (point != null && stepBlocks == 1) return point;
         if (stepBlocks > 1) {
-            ClientColumnSample base = captured != null ? captured : owner.sampler().sampleForLod(blockX, blockZ, stepBlocks);
+            ClientColumnSample base = point != null ? point : owner.sampler().sampleForLod(blockX, blockZ, stepBlocks);
             return owner.capturedTerrain.sample(blockX, blockZ, stepBlocks, base);
         }
         // Keep the LOD hook for custom backends. Both Java paths sample only
@@ -382,15 +386,16 @@ final class PredictionGridSampler {
     ClientColumnSample cachedGridSample(int blockX, int blockZ, int step, PredictionCapturedTerrain.GridReader reader) {
         if (step < 16) {
             ClientColumnSample real = reader.exact(blockX, blockZ);
-            return real != null ? real : cachedPrediction(blockX, blockZ);
+            return owner.capturedTerrain.gridSeed(real != null ? real : cachedPrediction(blockX, blockZ));
         }
         // Coarse grids read area mips later, without probing thousands of unrelated fine chunk records.
-        return owner.sampleStore == null ? null : owner.sampleStore.get(PredictionTileManager.pack(blockX, blockZ));
+        return owner.sampleStore == null ? null
+                : owner.capturedTerrain.gridSeed(owner.sampleStore.get(PredictionTileManager.pack(blockX, blockZ)));
     }
 
     private ClientColumnSample cachedSample(int blockX, int blockZ) {
         ClientColumnSample real = owner.capturedTerrain.exact(blockX, blockZ);
-        return real != null ? real : cachedPrediction(blockX, blockZ);
+        return owner.capturedTerrain.gridSeed(real != null ? real : cachedPrediction(blockX, blockZ));
     }
 
     private ClientColumnSample cachedPrediction(int blockX, int blockZ) {

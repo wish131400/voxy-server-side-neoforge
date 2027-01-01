@@ -30,6 +30,12 @@ public interface PredictionLodSource extends AutoCloseable {
     default int surfaceY(int x, int z) { return sample(x, z, 1).surfaceY(); }
     /** Increment when the client evaluator's semantics change independently of server parameters. */
     default int cacheRevision() { return 1; }
+    /**
+     * Opt in only if sample, preview and grid queries return complete vertical runs at every
+     * spacing, including a non-null sample for an all-air column. Incomplete captures then
+     * leave the point to this source. This choice is fixed on open and isolates its disk cache.
+     */
+    default boolean providesFullColumns() { return false; }
     /** Sample biomeIndex values refer to this stable list, or the supplied noise context's list. */
     default List<Holder<Biome>> biomes() { return List.of(); }
     default Holder<Biome> biome(int quartX, int quartY, int quartZ) { return null; }

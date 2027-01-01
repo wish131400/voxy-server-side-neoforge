@@ -2,12 +2,14 @@ package dev.xantha.vss.client.prediction;
 
 import static org.junit.jupiter.api.Assertions.*;
 import com.google.gson.JsonObject;
+import dev.xantha.vss.api.VoxelColumnData;
 import dev.xantha.vss.common.worldgen.TerrainPredictionPlan;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload;
 import dev.xantha.vss.networking.payloads.WorldgenProfileS2CPayload.DimensionProfile;
 import dev.xantha.vss.testutil.TerrainPredictionFixtures;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import net.minecraft.resources.ResourceLocation;
@@ -104,6 +106,102 @@ class PredictionLodBackendsTest {
         assertEquals(36, target[7].surfaceY());
         assertTrue(sampler.sampleLodGrid(-32, 64, 32, 1, 1, target, 0, 4, true));
         assertEquals(90, target[0].surfaceY()); assertEquals(32, steps.get()); sampler.close();
+    }
+    @Test void fullColumnGridResamplesPartialCliffsAndEmptyCapturesAfterReload() throws Exception {
+        int gravel = net.minecraft.core.registries.BuiltInRegistries.BLOCK.getId(Blocks.GRAVEL);
+        var ledges = PredictionColumnVolume.ofRuns(new int[]{
+                17, 18, gravel, 0, 193, 195, gravel, 0, 202, 204, gravel, 0}).asSample();
+        var air = PredictionColumnVolume.empty().asSample();
+        var queriedStep = new AtomicInteger();
+        PredictionLodBackends.register("example:lod", 1, 1, ignored -> new PredictionLodSource() {
+            @Override public boolean providesFullColumns() { return true; }
+            @Override public ClientColumnSample sample(int x, int z, int step) {
+                if (x != 0 || z != 0) return air;
+                queriedStep.set(step);
+                return ledges;
+            }
+        });
+        var sampler = PredictionLodBackends.open(context(generator(1, 90)));
+        var budget = new PredictionMemoryBudget(256L * PredictionMemoryBudget.MIB, 0, () -> Long.MAX_VALUE, System::nanoTime, 1);
+        try (var disk = new PredictionDiskCache(cache, 77);
+             var manager = new PredictionTileManager(sampler.profile().levelKey(), sampler, budget, disk)) {
+            var upper = ClientCaptureExtractorTest.section();
+            for (int y : new int[]{1, 2, 10, 11}) upper.setBlockState(0, y, 0, Blocks.GRAVEL.defaultBlockState());
+            for (int x : new int[]{1, 2, 4, 8}) upper.setBlockState(x, 1, 1, Blocks.GRAVEL.defaultBlockState());
+            upper.setBlockState(0, 1, 8, Blocks.GRAVEL.defaultBlockState());
+            var lower = ClientCaptureExtractorTest.section();
+            lower.setBlockState(0, 1, 0, Blocks.GRAVEL.defaultBlockState());
+            var data = new VoxelColumnData(new VoxelColumnData.SectionData[]{
+                    new VoxelColumnData.SectionData(1, lower, null, null),
+                    new VoxelColumnData.SectionData(12, upper, null, null)}, 1L, true);
+            var real = ClientCaptureExtractor.extractAll(0, 0, data, sampler);
+            assertTrue(real[0].hasLowerSpan() && PredictionExteriorColumns.profiled(real[0]));
+            assertTrue(real[0].volume().occupied(0, false), "The cliff probe assumed rock below its floor");
+            assertFalse(real[1].hasSurface());
+            var captures = manager.capturedTerrain;
+            assertTrue(captures.put(0, 0, real));
+            captures.clear();
+            var reader = captures.new GridReader();
+            assertEquals(real[0], reader.exact(0, 0));
+            manager.sampleStore.put(PredictionTileManager.pack(0, 0), real[0]);
+            for (int step : new int[]{1, 2, 4, 8, 16, 32, 64, 128}) {
+                var grid = new ClientColumnSample[9];
+                grid[4] = manager.gridSampler.cachedGridSample(0, 0, step, reader);
+                grid[5] = manager.gridSampler.cachedGridSample(step, 0, step, reader);
+                assertNull(grid[4]);
+                assertNull(grid[5]);
+                manager.gridSampler.sampleGridFast(0, 0, step, 3, grid, step > 1, false, false, () -> true);
+                assertEquals(step, queriedStep.get(), "Custom grids keep the requested spacing");
+                assertSame(ledges, captures.sample(0, 0, step, grid[4], reader));
+                assertSame(air, captures.sample(step, 0, step, grid[5], reader));
+                assertSame(ledges, manager.gridSampler.sampleAt(0, 0, 0, step));
+                if (step >= 16) continue;
+                // The single detached span at the next anchor was measured all the way down.
+                var anchor = manager.gridSampler.cachedGridSample(0, 8, step, reader);
+                assertNotNull(anchor);
+                assertTrue(anchor.captured());
+                var runs = new ArrayList<PredictionVoxySource.Run>();
+                PredictionVoxySource.terrain(runs, captures.sample(0, 8, step, air, reader), step, sampler.profile().minY());
+                assertEquals(List.of(new PredictionVoxySource.Run(193, 194, Blocks.GRAVEL.defaultBlockState())), runs);
+            }
+        } finally {
+            PredictionCacheTestFiles.awaitBackgroundClose();
+        }
+    }
+    @Test void onlyOptedInSourcesChangeCaptureReductionAndDiskIdentity() throws Exception {
+        var original = context(generator(1, 90));
+        var storage = new PredictionCacheStorage(cache, null);
+        var volume = PredictionColumnVolume.ofRuns(new int[]{90, 96, sample(96).topBlockIndex(), 0}).asSample();
+        PredictionLodBackends.register("example:lod", 1, 1, ignored -> (x, z, step) -> volume);
+        var legacy = PredictionLodBackends.open(original);
+        PredictionLodBackends.register("example:lod", 1, 1, ignored -> new PredictionLodSource() {
+            @Override public boolean providesFullColumns() { return true; }
+            @Override public ClientColumnSample sample(int x, int z, int step) { return volume; }
+        });
+        try (var manager = PredictionEditedTerrainTest.manager(legacy);
+             var full = PredictionLodBackends.open(context(generator(1, 90)))) {
+            assertEquals("example:lod:1:1:capture-palette-r2::" + original.cacheIdentity(), legacy.predictionCacheNamespace());
+            assertNotEquals(storage.directory(legacy), storage.directory(full));
+            var columns = PredictionEditedTerrainTest.craterSamples();
+            columns[0] = volume.withFlags(ClientColumnSample.FLAG_CAPTURED);
+            var captures = manager.capturedTerrain;
+            captures.put(0, 0, columns);
+            assertSame(columns[0], manager.gridSampler.cachedGridSample(0, 0, 2, captures.new GridReader()));
+            assertSame(columns[0], captures.sample(0, 0, 1, volume));
+            assertEquals(72, captures.sample(0, 0, 2, volume).surfaceY());
+            assertEquals(61, captures.sample(0, 0, 16, volume).surfaceY());
+            var key = new PredictionTileManager.PredictionTileKey(legacy.profile().levelKey(), 0, 0, 0);
+            try (var disk = new PredictionDiskCache(storage.directory(legacy), 77);
+                 var lease = disk.lease(PredictionDiskCache.Key.voxels(0, 0, 0))) {
+                var oldIdentity = PredictionVoxelCache.identity(legacy);
+                assertTrue(disk.writeVoxelsLater(lease, PredictionVoxelCacheTest.tile(key, 8, true), 3, oldIdentity)
+                        .get(10, java.util.concurrent.TimeUnit.SECONDS));
+                assertNull(disk.readVoxels(lease, key, 3, PredictionVoxelCache.identity(full)));
+                assertNotNull(disk.readVoxels(lease, key, 3, oldIdentity));
+            }
+        } finally {
+            PredictionCacheTestFiles.awaitBackgroundClose();
+        }
     }
     @Test void providerClientAndParameterVersionsIsolatePersistentMeshes() {
         PredictionLodBackends.register("example:lod", 1, 5, ignored -> (x, z, step) -> sample(120));
