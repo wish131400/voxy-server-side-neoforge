@@ -37,7 +37,7 @@ abstract class PlayerFlightMovementMixin {
     }
 
     // Keep vanilla movement, collision resolution and validation. Only missing cells read as air.
-    @WrapOperation(method = {"move", "getOnPos", "getBlockSpeedFactor", "getBlockStateOnLegacy", "getBlockStateOn", "getInBlockState"},
+    @WrapOperation(method = {"move", "getOnPos", "getBlockSpeedFactor", "getBlockStateOnLegacy", "getBlockStateOn"},
             at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/Level;getBlockState(Lnet/minecraft/core/BlockPos;)Lnet/minecraft/world/level/block/state/BlockState;"))
     private BlockState vss$flightBlock(Level level, BlockPos pos, Operation<BlockState> original) {
         if ((Object)this instanceof ServerPlayer player && PlayerFlight.skipping(player)

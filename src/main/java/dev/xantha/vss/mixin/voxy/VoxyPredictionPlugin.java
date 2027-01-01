@@ -113,6 +113,15 @@ public final class VoxyPredictionPlugin implements IMixinConfigPlugin {
     @Override public boolean shouldApplyMixin(String target, String mixin) {
         if (mixin.contains(".minecraft.PlayerFlight") || mixin.contains(".minecraft.Flight")) {
             if (flightHooks == null) flightHooks = dev.xantha.vss.compat.transform.FlightCompatibility.allowHooks();
+            if (flightHooks && mixin.endsWith(".PlayerFlightInBlockMixin")) {
+                // Sable owns this read in sublevels. Do not override its collision semantics.
+                try (var owner = org.spongepowered.asm.service.MixinService.getService().getResourceAsStream(
+                        "dev/ryanhcode/sable/mixin/entity/entity_sublevel_collision/EntityMixin.class")) {
+                    return owner == null;
+                } catch (java.io.IOException | RuntimeException unavailable) {
+                    return false;
+                }
+            }
             return flightHooks;
         }
         if (mixin.endsWith(".VoxyColdSectionMixin")) {
